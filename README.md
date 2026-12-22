@@ -56,7 +56,7 @@ The response curve is drawn on a `Canvas` from the same RBJ formulas the plugin 
 
 ### Requirements
 
-- Sailfish OS 5.x on aarch64 with PulseAudio and the `sink.deep_buffer` / `sink.primary_output` sinks of current Jolla devices.
+- Sailfish OS 5.x on aarch64 with PulseAudio 17. The `.pa` file attaches the equalizer to `sink.deep_buffer`, the main media output of current Jolla devices. On a device without it, that load fails harmlessly (`.nofail`) and the service loads the equalizer once on the detected main output instead: `sink.primary_output` or `sink.primary` if present, else the first droid sink that is not a special-purpose one (fast, low latency, VoIP, raw, offload, MMAP, haptic, call, USB). If there is none, the app says the phone is not supported and the sound is left unchanged. The output the equalizer plays on is read back from the sink's `device.master_device`, so the service never assumes the name.
 - Android apps are covered through Android App Support, whose sound plays through the same sinks.
 
 ### Packaging and building from source

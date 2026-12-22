@@ -13,6 +13,7 @@ ApplicationWindow {
     property bool eqLoaded: true
     property bool loaded: false
     property bool serviceUp: false
+    property bool unsupported: false
     property bool onSpeaker: true
     property bool speakerProtect: true
     property real stereoWidth: 0
@@ -76,6 +77,7 @@ ApplicationWindow {
             preset = s.preset || "flat"
             custom = s.custom || null
             eqLoaded = s.active
+            unsupported = s.unsupported === true
             onSpeaker = s.speaker !== false
             speakerProtect = !s.noSpeakerProtect
             stereoWidth = s.width || 0
@@ -92,6 +94,7 @@ ApplicationWindow {
         svc.typedCall("State", [], function (json) {
             var s = JSON.parse(json)
             eqLoaded = s.active
+            unsupported = s.unsupported === true
             onSpeaker = s.speaker !== false
             serviceUp = true
         }, function () { serviceUp = false })
@@ -247,7 +250,8 @@ ApplicationWindow {
                         visible: app.loaded && (!app.serviceUp || !app.eqLoaded)
                         bottomPadding: Theme.paddingMedium
                         text: !app.serviceUp ? "The equalizer service is not running."
-                                             : "The equalizer is not loaded in the sound service yet. It starts with the next sound service restart."
+                              : app.unsupported ? "This phone is not supported: the equalizer could not find the phone's sound output, so your sound stays unchanged."
+                                                : "The equalizer is not loaded in the sound service yet. It starts with the next sound service restart."
                     }
 
                     // ---- the curve

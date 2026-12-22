@@ -7,7 +7,7 @@
 #            loads the equalizer into the running sound service if needed
 #   restart  reload the user units and restart sfeq.service if it runs
 #   stop     stop sfeq.service, then move the streams that play through the
-#            equalizer to the output it plays on (sink.deep_buffer or
+#            equalizer to the output it plays on (the phone's output or
 #            Bluetooth headphones) so nothing goes silent (the
 #            equalizer sink itself stays loaded until the sound service
 #            restarts: unloading it live crashes this PulseAudio build)
@@ -21,8 +21,8 @@ eq=$(pactl list short sinks | awk '\''$2 == "sink.sfeq" { print $1 }'\'')
 [ -n "$eq" ] || exit 0
 to=$(pactl list short sink-inputs | awk '\''$4 == "module-ladspa-sink.c" { print $2; exit }'\'')
 case "$(pactl list short sinks | awk -v s="$to" '\''$1 == s { print $2 }'\'')" in
-    bluez_sink.*|sink.deep_buffer) ;;
-    *) to=sink.deep_buffer ;;
+    ''|sink.null|sink.sfeq) to=sink.deep_buffer ;;
+    *) ;;
 esac
 for i in $(pactl list short sink-inputs | awk -v s="$eq" '\''$2 == s { print $1 }'\''); do
     pactl move-sink-input "$i" "$to"

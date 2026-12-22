@@ -44,13 +44,42 @@ import (
 )
 
 const (
-	eqSink     = "sink.sfeq"
-	masterSink = "sink.deep_buffer"
-	nBands     = 10
+	eqSink = "sink.sfeq"
+	// the output the .pa file attaches the equalizer to on current Jolla
+	// phones; other devices may name their main output differently
+	defaultMaster = "sink.deep_buffer"
+	nBands        = 10
 	// The sound service runs this file at its start; it holds the
 	// load-module line of the equalizer sink.
 	paFile = "/etc/pulse/default_sailfish.pa.d/zz-sfeq.pa"
 )
+
+// master is the phone's own output the equalizer plays on when no
+// Bluetooth headphones are in use: the one the equalizer sink was loaded
+// with (read from the sink, see learnMaster), or the detected main output
+// of the device. Guarded by masterMu.
+var (
+	masterMu   sync.Mutex
+	masterName = defaultMaster
+	// no usable output on this device: the equalizer cannot be loaded
+	unsupported atomic.Bool
+)
+
+func master() string {
+	masterMu.Lock()
+	defer masterMu.Unlock()
+	return masterName
+}
+
+func setMaster(n string) {
+	masterMu.Lock()
+	changed := masterName != n
+	masterName = n
+	masterMu.Unlock()
+	if changed {
+		log.Printf("phone output: %s", n)
+	}
+}
 
 // Policy groups whose audio goes through the equalizer.
 var eqGroups = map[string]bool{"player": true, "game": true}
@@ -97,6 +126,15 @@ func clamp(v, lo, hi float64) float64 {
 // Unknown counts as speaker, the safe side.
 var onSpeaker atomic.Bool
 
+// portSink is the sink whose active port tells speaker from headphones:
+// the droid primary output where there is one, else the phone output.
+func portSink() string {
+	if _, ok := sinkByName("sink.primary_output"); ok {
+		return "sink.primary_output"
+	}
+	return master()
+}
+
 // filterOnBluetooth: the equalizer's own stream plays on a Bluetooth sink.
 func filterOnBluetooth() bool {
 	out, err := pactl("list", "short", "sink-inputs")
@@ -131,7 +169,7 @@ func checkOutput() {
 	}
 	if err == nil {
 		for _, blk := range strings.Split(out, "Sink #") {
-			if !strings.Contains(blk, "Name: sink.primary_output") {
+			if !strings.Contains(blk, "Name: "+portSink()+"\n") {
 				continue
 			}
 			if m := reActivePort.FindStringSubmatch(blk); m != nil {
@@ -204,7 +242,9 @@ func (api) State() (string, *dbus.Error) {
 		settings
 		Active  bool `json:"active"`
 		Speaker bool `json:"speaker"` // the phone's loudspeaker is the output (speaker protection applies unless turned off)
-	}{cur, sinkExists(), onSpeaker.Load()}
+		// no usable output on this device: the equalizer cannot work here
+		Unsupported bool `json:"unsupported"`
+	}{cur, sinkExists(), onSpeaker.Load(), unsupported.Load()}
 	b, _ := json.Marshal(st)
 	return string(b), nil
 }
@@ -313,7 +353,7 @@ func inputs() []input {
 var routeMu sync.Mutex
 
 // route sends media streams through the equalizer on the output the policy
-// chose for them: the phone (masterSink) or a Bluetooth sink. The
+// chose for them: the phone output (master) or a Bluetooth sink. The
 // equalizer's own stream is moved to that output first.
 func route() {
 	routeMu.Lock()
@@ -341,8 +381,8 @@ func route() {
 		// bring the equalizer home if its output went away (it is on
 		// sink.null then) or is no longer a known output; also when it is
 		// off, as streams may still play through it
-		if sk[filter.sink] != masterSink && !isBT(filter.sink) {
-			if m, ok := sinkByName(masterSink); ok {
+		if sk[filter.sink] != master() && !isBT(filter.sink) {
+			if m, ok := sinkByName(master()); ok {
 				moveInput(filter.id, m, "equalizer")
 			}
 		}
@@ -361,7 +401,7 @@ func route() {
 		if !eqGroups[in.props["policy.group"]] {
 			continue
 		}
-		if sk[in.sink] != masterSink && !isBT(in.sink) {
+		if sk[in.sink] != master() && !isBT(in.sink) {
 			continue
 		}
 		if target == "" || isBT(in.sink) {
@@ -435,15 +475,76 @@ func changedAt(fi os.FileInfo) time.Time {
 	return fi.ModTime()
 }
 
-// ensureSink loads the equalizer sink into a sound service that started
-// before paFile was installed, with the same arguments as paFile, so a
-// fresh install works at once. A sound service that started later has
-// already run paFile (its config is read before clients can connect); if
-// the sink is missing then, loading failed there and is not retried. The
-// pid file of the sound service is written at its start.
+// learnMaster sets the phone output to the master the equalizer sink was
+// loaded with (its device.master_device property), unless that is a
+// Bluetooth sink or the null sink it was moved to for a while.
+func learnMaster() {
+	out, err := pactl("list", "sinks")
+	if err != nil {
+		return
+	}
+	for _, blk := range strings.Split(out, "Sink #") {
+		if !strings.Contains(blk, "Name: "+eqSink+"\n") {
+			continue
+		}
+		if m := reMaster.FindStringSubmatch(blk); m != nil {
+			n := m[1]
+			if !strings.HasPrefix(n, "bluez_sink.") && n != "sink.null" {
+				setMaster(n)
+			}
+		}
+	}
+}
+
+var reMaster = regexp.MustCompile(`(?m)^\s+device\.master_device = "([^"]+)"`)
+
+// detectMaster picks the device's main output when the default one does not
+// exist: a known name first, then the first Android (droid) output that is
+// not a special-purpose one. "" when there is none.
+func detectMaster() string {
+	out, err := pactl("list", "short", "sinks")
+	if err != nil {
+		return ""
+	}
+	type sk struct{ name, driver string }
+	var all []sk
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		if len(f) >= 3 {
+			all = append(all, sk{f[1], f[2]})
+		}
+	}
+	for _, want := range []string{defaultMaster, "sink.primary_output", "sink.primary"} {
+		for _, k := range all {
+			if k.name == want {
+				return k.name
+			}
+		}
+	}
+	special := regexp.MustCompile(`(?i)fast|low_latency|voip|raw|offload|mmap|haptic|call|incall|hfp|usb`)
+	for _, k := range all {
+		if strings.Contains(k.driver, "droid") && strings.HasPrefix(k.name, "sink.") && !special.MatchString(k.name) {
+			return k.name
+		}
+	}
+	return ""
+}
+
+// ensureSink makes sure the equalizer sink exists, never unloading it.
+//   - It exists: learn which output it plays on.
+//   - The sound service started before paFile was installed (a fresh
+//     install): load it once with the arguments of paFile.
+//   - paFile's load failed because this device has no sink.deep_buffer:
+//     load it once with the detected main output instead.
+// A sound service that started after paFile with the default output present
+// has already run paFile; if the sink is missing then, loading failed there
+// and is not retried. The pid file of the sound service is written at its
+// start.
 func ensureSink() {
 	sinkCacheAt = time.Time{}
 	if sinkExists() {
+		unsupported.Store(false)
+		learnMaster()
 		return
 	}
 	args := loadArgs()
@@ -462,16 +563,33 @@ func ensureSink() {
 		}
 		rt = filepath.Join(rt, "pulse")
 	}
-	if pid, err := os.Stat(filepath.Join(rt, "pid")); err == nil && !changedAt(pa).After(pid.ModTime()) {
+	pid, perr := os.Stat(filepath.Join(rt, "pid"))
+	freshInstall := perr != nil || changedAt(pa).After(pid.ModTime())
+	_, haveDefault := sinkByName(defaultMaster)
+	if haveDefault && !freshInstall {
 		return
 	}
-	if _, ok := sinkByName(masterSink); !ok {
-		return
+	m := defaultMaster
+	if !haveDefault {
+		m = detectMaster()
+		if m == "" {
+			if !unsupported.Swap(true) {
+				log.Printf("no usable phone output found: the equalizer cannot be loaded on this device")
+			}
+			return
+		}
+		for i, a := range args {
+			if strings.HasPrefix(a, "sink_master=") {
+				args[i] = "sink_master=" + m
+			}
+		}
 	}
 	if _, err := pactl(append([]string{"load-module"}, args...)...); err != nil {
-		log.Printf("load %s: %v", eqSink, err)
+		log.Printf("load %s on %s: %v", eqSink, m, err)
 	} else {
-		log.Printf("loaded %s into the running sound service", eqSink)
+		log.Printf("loaded %s into the running sound service, on %s", eqSink, m)
+		unsupported.Store(false)
+		setMaster(m)
 	}
 	sinkCacheAt = time.Time{}
 }
