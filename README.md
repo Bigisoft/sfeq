@@ -19,16 +19,13 @@ Sailfish OS has no equalizer. This adds one for everything you listen to, in Sai
 <img src="docs/equalizer.jpg" width="260" alt="Equalizer with the response curve, presets and sound enhancer">
 ## Install
 
-You need a Jolla phone with Sailfish OS 5.x and **Developer mode** turned on (Settings > Developer tools) with a root password set. Then, in the Terminal app:
+1. On your Jolla phone, allow apps from outside the Jolla Store: **Settings > Security > Untrusted software** and turn it on.
+2. Download the latest **sfeq-...aarch64.rpm** from the [Releases page](https://github.com/Bigisoft/sfeq/releases/latest) on the phone.
+3. Tap the downloaded file (in the browser's downloads or the File Manager) and confirm **Install**.
 
-```sh
-cd ~/Downloads
-curl -LO https://github.com/Bigisoft/sfeq/releases/latest/download/sfeq-aarch64.tar.gz
-tar xzf sfeq-aarch64.tar.gz && chmod 700 sfeq
-devel-su sh sfeq/install.sh "$PWD/sfeq"
-```
+Open **Equalizer** from the app grid. It works at once, with no restart of the phone or the sound.
 
-`devel-su` asks for your root password. Then **restart the phone** (or, when no call is active, run `systemctl --user restart pulseaudio` without devel-su), so the sound service loads the equalizer. Open **Equalizer** from the app grid.
+**Updating:** download the newer RPM from the Releases page and tap it; your settings are kept. A new version of the sound plugin itself is used from the next restart of the phone.
 
 ## How it works (technical)
 
@@ -36,20 +33,22 @@ Three parts: a LADSPA plugin that processes the audio inside PulseAudio, a small
 
 ### Plugin (`plugin/sfeq.c`, C, LADSPA label `sfeq`)
 
-Loaded at sound service start by `config/zz-sfeq.pa` (installed in `/etc/pulse/default_sailfish.pa.d/`) as `module-ladspa-sink` `sink.sfeq`, with `sink.deep_buffer` as its master, so it sits in front of the normal media path and never touches the call path.
+Installed as `/usr/lib64/ladspa/sfeq.so` and loaded at sound service start by `config/zz-sfeq.pa` (installed in `/etc/pulse/default_sailfish.pa.d/`) as `module-ladspa-sink` `sink.sfeq`, with `sink.deep_buffer` as its master, so it sits in front of the normal media path and never touches the call path.
 
 - Settings are not LADSPA control ports: the plugin mmaps `$HOME/.config/sfeq/bands`, 16 little-endian floats: `[0]` enabled, `[1]` preamp dB, `[2..11]` band gains dB, `[12]` stereo width, `[13]` bass enhancement, `[14]` loudness (0..1), `[15]` on speaker. Changes apply within one audio buffer, with no sink reload. A missing file means bypass.
 - Chain: preamp, 10 RBJ peaking filters (31 Hz to 16 kHz, Q 1.41), bass enhancement (harmonics of the 40-150 Hz band, so small speakers suggest bass they cannot play), stereo widening (side signal above 200 Hz, bass stays centred), compressor with make-up gain, soft limiter.
 - Speaker protection: a 4th-order Butterworth high-pass at 120 Hz after the bass enhancer, and the limiter ceiling lowered from 0 dB to about -1 dB.
-- `plugin/test_host.c` runs the plugin on test tones off the phone.
-- **Never unload `sink.sfeq` while PulseAudio runs**: on this PulseAudio build that crashes the sound service. Changes to the `.pa` file take effect at the next sound service start.
+-
+- **Never unload `sink.sfeq` while PulseAudio runs**: on this PulseAudio build that crashes the sound service. Changes to the `.pa` file and a replaced plugin take effect at the next sound service start; the running one keeps the copy it loaded.
 
-### Service (`daemon/`, Go, user unit `sfeq.service`)
+### Service (`daemon/`, Go, `/usr/bin/sfeq`, user unit `sfeq.service`)
+
+- Right after a fresh install the sound service is still the one that started without the equalizer. The service then loads `sink.sfeq` into it once, with the arguments of the `load-module` line in `zz-sfeq.pa`, so no restart is needed. It does this only when the `.pa` file was installed after the sound service started (inode change time of the file against the sound service's `pid` file), so it never races or repeats what the sound service did at its own start. It runs in the session as the user, where it already talks to PulseAudio, which is why this lives in the service and not in the package scripts.
 
 - Exports `org.sfeq` at `/org/sfeq` on the session bus: `State()` returns the settings as JSON plus `active` (the sink is loaded) and `speaker` (the loudspeaker is the output); `Set(json)` clamps, stores (`~/.config/sfeq/settings.json`) and writes the band file in place.
 - Moves media and game streams from `sink.deep_buffer` to `sink.sfeq` as they appear (PulseAudio subscribe events), leaving calls, alarms, ringtones and system sounds alone.
 - Watches the active port of the primary output to tell speaker from headphones, wired, USB or line out, and updates the speaker flag.
-- `config/sfeq-policy.conf` puts the equalizer's own output stream in the policy group `internal`, so Sailfish's audio policy does not cork or limit it; the streams going through it keep their normal handling.
+- `config/sfeq-policy.conf` (installed as `/etc/pulse/xpolicy.conf.d/sfeq.conf`) puts the equalizer's own output stream in the policy group `internal`, so Sailfish's audio policy does not cork or limit it; the streams going through it keep their normal handling. The policy reads it at sound service start, so after a fresh install it applies from the next restart of the phone.
 
 ### App (`app/qml/`, Silica, Qt 5.6)
 
@@ -57,32 +56,24 @@ The response curve is drawn on a `Canvas` from the same RBJ formulas the plugin 
 
 ### Requirements
 
-- Sailfish OS 5.x on aarch64 with PulseAudio and the `sink.deep_buffer` / `sink.primary_output` sinks of current Jolla devices. Root (Developer mode).
+- Sailfish OS 5.x on aarch64 with PulseAudio and the `sink.deep_buffer` / `sink.primary_output` sinks of current Jolla devices.
 - Android apps are covered through Android App Support, whose sound plays through the same sinks.
 
-### Build from source
+### Packaging and building from source
 
-```sh
-# plugin (any aarch64 glibc 2.28 cross compiler; zig shown)
-zig cc -target aarch64-linux-gnu.2.28 -D_DEFAULT_SOURCE -shared -fPIC -O2 -o sfeq.so plugin/sfeq.c -lm
-# service
-cd daemon && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags '-s -w' -o sfeq .
-```
+Equalizer is an RPM (`rpm/sfeq.spec`) built by GitHub Actions (`.github/workflows/rpm.yml`): a pushed version tag builds the plugin for glibc 2.28 with zig (`zig cc -target aarch64-linux-gnu.2.28 -D_DEFAULT_SOURCE -shared -fPIC -O2 -o sfeq.so plugin/sfeq.c -lm`), cross-compiles the service (`CGO_ENABLED=0 GOOS=linux GOARCH=arm64`) and runs `rpmbuild --target aarch64` on Ubuntu, then attaches the RPM to the release.
 
-To install your build, put `sfeq.so`, `daemon/sfeq`, `config/sfeq.service`, `config/zz-sfeq.pa`, `config/sfeq-policy.conf`, `app/qml/*.qml`, `app/sfeq.desktop`, `app/icon.png` and `install.sh` in one folder, `chmod 700` it, copy it to the phone and run `install.sh` on it as above.
+The package installs `/usr/bin/sfeq`, `/usr/lib64/ladspa/sfeq.so`, `/usr/lib/systemd/user/sfeq.service` (enabled for all users with `systemctl --global enable` in `%post`, so it can be switched off like any service), `zz-sfeq.pa`, the policy file, the app under `/usr/share/sfeq` and its desktop file, and `/usr/libexec/sfeq/sfeq-session`, which the package scripts use to run the user-side steps in each running session. None of the scripts restarts the sound service, and all of them do nothing when no session runs (as during an OS update):
+
+- **Install:** (re)starts the service, which loads the equalizer into the running sound service. Installing over an older script install removes its copies in `/usr/local` and its wants link and keeps your settings; the old sink keeps playing until the next restart, which loads the plugin from the new path.
+- **Update:** restarts the service with the new version.
+- **Uninstall:** stops the service, moves the streams playing through the equalizer back to `sink.deep_buffer` so nothing goes silent, and disables the service. The idle sink stays loaded until the next restart of the phone.
+
+To build locally on Linux, install `rpm`, Go and zig, then follow the steps in the workflow file.
 
 ## Uninstall
 
-As the user: `systemctl --user disable --now sfeq`. Then as root (`devel-su`):
-
-```sh
-rm /etc/pulse/default_sailfish.pa.d/zz-sfeq.pa /etc/pulse/xpolicy.conf.d/sfeq.conf /usr/local/lib64/ladspa/sfeq.so \
-   /usr/local/bin/sfeq /usr/lib/systemd/user/sfeq.service \
-   /usr/lib/systemd/user/post-user-session.target.wants/sfeq.service /usr/share/applications/sfeq.desktop
-rm -r /usr/share/sfeq
-```
-
-Then restart the phone.
+Long-press **Equalizer** in the app grid and tap the **X**, or in the Terminal: `devel-su pkcon remove sfeq`. Music keeps playing, without the equalizer. Your settings stay in `~/.config/sfeq`; delete that folder if you do not want them back after a reinstall.
 
 ## License
 

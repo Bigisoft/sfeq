@@ -8,6 +8,9 @@
 //   - Routes audio through the equalizer sink (sink.sfeq, loaded at sound
 //     service start, master sink.deep_buffer): new or changed streams of
 //     the media groups that sit on sink.deep_buffer are moved to sink.sfeq.
+//     Right after the package is installed, while the sound service that
+//     started before it still runs, it loads that sink once itself (see
+//     ensureSink), so no restart is needed. It never unloads it.
 //     Streams on other outputs (Bluetooth, calls, alarms, ringtones) are
 //     left alone. When the equalizer is off the plugin passes audio
 //     through untouched, so streams never need to be moved back.
@@ -25,9 +28,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -37,6 +42,9 @@ const (
 	eqSink     = "sink.sfeq"
 	masterSink = "sink.deep_buffer"
 	nBands     = 10
+	// The sound service runs this file at its start; it holds the
+	// load-module line of the equalizer sink.
+	paFile = "/etc/pulse/default_sailfish.pa.d/zz-sfeq.pa"
 )
 
 // Policy groups whose audio goes through the equalizer.
@@ -301,6 +309,90 @@ func route() {
 	}
 }
 
+// loadArgs returns the module name and arguments of the equalizer's
+// load-module line in paFile, or nil if there is none or its plugin file
+// is missing (the .pa file skips the line then too).
+func loadArgs() []string {
+	b, err := os.ReadFile(paFile)
+	if err != nil {
+		return nil
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Fields(l)
+		if len(f) < 2 || f[0] != "load-module" || f[1] != "module-ladspa-sink" {
+			continue
+		}
+		for _, a := range f[2:] {
+			if p, ok := strings.CutPrefix(a, "plugin="); ok {
+				if _, err := os.Stat(p); err != nil {
+					return nil
+				}
+			}
+		}
+		return f[1:]
+	}
+	return nil
+}
+
+// changedAt is the inode change time, which rpm cannot set back (it does
+// set the modification time to the packaged one).
+func changedAt(fi os.FileInfo) time.Time {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return time.Unix(int64(st.Ctim.Sec), int64(st.Ctim.Nsec))
+	}
+	return fi.ModTime()
+}
+
+// ensureSink loads the equalizer sink into a sound service that started
+// before paFile was installed, with the same arguments as paFile, so a
+// fresh install works at once. A sound service that started later has
+// already run paFile (its config is read before clients can connect); if
+// the sink is missing then, loading failed there and is not retried. The
+// pid file of the sound service is written at its start.
+func ensureSink() {
+	sinkCacheAt = time.Time{}
+	if sinkExists() {
+		return
+	}
+	args := loadArgs()
+	if args == nil {
+		return
+	}
+	pa, err := os.Stat(paFile)
+	if err != nil {
+		return
+	}
+	rt := os.Getenv("PULSE_RUNTIME_PATH")
+	if rt == "" {
+		rt = os.Getenv("XDG_RUNTIME_DIR")
+		if rt == "" {
+			rt = filepath.Join("/run/user", strconv.Itoa(os.Getuid()))
+		}
+		rt = filepath.Join(rt, "pulse")
+	}
+	if pid, err := os.Stat(filepath.Join(rt, "pid")); err == nil && !changedAt(pa).After(pid.ModTime()) {
+		return
+	}
+	if _, ok := sinkByName(masterSink); !ok {
+		return
+	}
+	if _, err := pactl(append([]string{"load-module"}, args...)...); err != nil {
+		log.Printf("load %s: %v", eqSink, err)
+	} else {
+		log.Printf("loaded %s into the running sound service", eqSink)
+	}
+	sinkCacheAt = time.Time{}
+}
+
+func sinkByName(name string) (string, bool) {
+	for i, n := range sinks() {
+		if n == name {
+			return i, true
+		}
+	}
+	return "", false
+}
+
 // watch follows sound service events and re-routes on new or changed
 // streams; it restarts pactl subscribe when the sound service restarts.
 func watch() {
@@ -315,6 +407,7 @@ func watch() {
 			time.Sleep(5 * time.Second)
 			continue
 		}
+		ensureSink()
 		checkOutput()
 		route()
 		sc := bufio.NewScanner(out)

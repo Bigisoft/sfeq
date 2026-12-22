@@ -5,3 +5,5 @@ dist/
 daemon/sfeq
 plugin/sfeq.so
 plugin/test_host
+rpmbuild/
+/src/

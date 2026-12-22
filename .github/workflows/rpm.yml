@@ -1,0 +1,54 @@
+name: rpm
+
+# Builds the aarch64 RPM. A pushed version tag (v1.2.3) attaches it to that
+# release; a manual run only keeps it as a downloadable artifact.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  rpm:
+    runs-on: ubuntu-24.04   # rpm 4.18 writes v4 packages, which Sailfish's rpm 4.16 reads
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon/go.mod
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1, pinned
+        with:
+          version: 0.17.1
+      - run: sudo apt-get update && sudo apt-get install -y rpm
+      - name: Build the plugin (glibc 2.28, as on every Sailfish OS 5 device)
+        run: |
+          mkdir -p src/qml
+          zig cc -target aarch64-linux-gnu.2.28 -D_DEFAULT_SOURCE -shared -fPIC -O2 -o src/sfeq.so plugin/sfeq.c -lm
+      - name: Build the service
+        run: |
+          cd daemon
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o ../src/sfeq .
+      - name: Collect files
+        run: |
+          cp config/sfeq.service config/sfeq-session config/zz-sfeq.pa config/sfeq-policy.conf app/sfeq.desktop app/icon.png src/
+          cp app/qml/*.qml src/qml/
+      - name: Build the RPM
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then VER="${GITHUB_REF_NAME#v}"; else VER="0.0.0.$(date +%Y%m%d%H%M)"; fi
+          rpmbuild -bb --target aarch64 \
+            --define "_topdir $PWD/rpmbuild" --define "_sourcedir $PWD/src" \
+            --define "ver $VER" rpm/sfeq.spec
+          rpm -qpil --scripts rpmbuild/RPMS/aarch64/*.rpm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm
+          path: rpmbuild/RPMS/aarch64/*.rpm
+      - name: Attach to the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Equalizer ${GITHUB_REF_NAME#v}" --notes "See the README for what's new and how to install."
+          gh release upload "$GITHUB_REF_NAME" rpmbuild/RPMS/aarch64/*.rpm --clobber

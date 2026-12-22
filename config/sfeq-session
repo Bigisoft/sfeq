@@ -1,0 +1,37 @@
+#!/bin/sh
+# sfeq-session: the package steps that must run inside each running user
+# session (the package scripts run as root; the sound service and
+# sfeq.service run as the user). Quiet and harmless without a session, for
+# example during an OS update; always exits 0.
+#   start    reload the user units and (re)start sfeq.service; the service
+#            loads the equalizer into the running sound service if needed
+#   restart  reload the user units and restart sfeq.service if it runs
+#   stop     stop sfeq.service, then move the streams that play through the
+#            equalizer back to sink.deep_buffer so nothing goes silent (the
+#            equalizer sink itself stays loaded until the sound service
+#            restarts: unloading it live crashes this PulseAudio build)
+
+case "$1" in
+start) s='systemctl --user daemon-reload; systemctl --user --no-block restart sfeq.service' ;;
+restart) s='systemctl --user daemon-reload; systemctl --user --no-block try-restart sfeq.service' ;;
+stop) s='systemctl --user stop sfeq.service
+[ -S "$XDG_RUNTIME_DIR/pulse/native" ] || exit 0
+eq=$(pactl list short sinks | awk '\''$2 == "sink.sfeq" { print $1 }'\'')
+[ -n "$eq" ] || exit 0
+for i in $(pactl list short sink-inputs | awk -v s="$eq" '\''$2 == s { print $1 }'\''); do
+    pactl move-sink-input "$i" sink.deep_buffer
+done' ;;
+*) exit 0 ;;
+esac
+
+for d in /run/user/[0-9]*; do
+    [ -S "$d/systemd/private" ] || continue
+    pw=$(getent passwd "${d##*/}") || continue
+    user=${pw%%:*}
+    home=$(echo "$pw" | cut -d: -f6)
+    [ -n "$user" ] && [ "$user" != root ] || continue
+    runuser -u "$user" -- env HOME="$home" XDG_RUNTIME_DIR="$d" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$d/dbus/user_bus_socket" \
+        sh -c "$s" </dev/null >/dev/null 2>&1 || :
+done
+exit 0
