@@ -1,9 +1,11 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
+import Nemo.Configuration 1.0
 import Nemo.DBus 2.0
 
 ApplicationWindow {
     id: app
+    ConfigurationValue { id: updateChecks; key: "/apps/sfupdate/enabled"; defaultValue: true }
 
     property bool eqOn: false
     property real preamp: 0
@@ -190,6 +192,25 @@ ApplicationWindow {
                 Column {
                     id: column
                     width: parent.width
+                    BackgroundItem {
+                        id: updateNotice
+                        width: parent.width
+                        height: updateLabel.height + 2 * Theme.paddingMedium
+                        visible: updateAvail.value !== "" && updateChecks.value !== false
+                        onClicked: Qt.openUrlExternally("https://github.com/Bigisoft/sfeq/releases/latest")
+                        ConfigurationValue { id: updateAvail; key: "/apps/sfupdate/available/sfeq"; defaultValue: "" }
+                        Rectangle { anchors.fill: parent; color: Theme.rgba(Theme.highlightBackgroundColor, 0.25) }
+                        Label {
+                            id: updateLabel
+                            x: Theme.horizontalPageMargin
+                            width: parent.width - 2 * x
+                            anchors.verticalCenter: parent.verticalCenter
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Theme.fontSizeSmall
+                            color: updateNotice.highlighted ? Theme.highlightColor : Theme.primaryColor
+                            text: "Version " + updateAvail.value + " is available. Tap to open the download page."
+                        }
+                    }
 
                     // ---- header: state, output, switch
                     Item {
@@ -451,6 +472,13 @@ ApplicationWindow {
                         color: Theme.secondaryColor
                         font.pixelSize: Theme.fontSizeExtraSmall
                         text: "Works for Sailfish and Android apps on the speaker, on wired or USB headphones and on Bluetooth headphones. Calls are never changed. With speaker protection on, deep bass the speaker cannot play is filtered out on the speaker and peaks are kept lower to protect it."
+                    }
+
+                    TextSwitch {
+                        text: "Check for updates"
+                        description: "Once a day, asks GitHub whether a newer version of this app or of the other add-ons from the same author is out, and shows a notification. Applies to all of them."
+                        checked: updateChecks.value !== false
+                        onClicked: updateChecks.value = checked
                     }
                 }
                 VerticalScrollDecorator {}
