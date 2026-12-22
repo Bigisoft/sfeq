@@ -356,7 +356,7 @@ ApplicationWindow {
 
                     TextSwitch {
                         text: "Speaker protection"
-                        description: "On the phone's speaker, filters out deep bass it cannot play and keeps peaks lower, so it does not distort or wear out. Never applies to headphones or Bluetooth."
+                        description: "Keeps the phone's speaker from being damaged: filters out deep bass it cannot play and keeps peaks lower. Never applies to headphones or Bluetooth."
                         enabled: app.eqOn
                         opacity: enabled ? 1 : 0.5
                         automaticCheck: false
@@ -371,7 +371,7 @@ ApplicationWindow {
                         wrapMode: Text.Wrap
                         font.pixelSize: Theme.fontSizeExtraSmall
                         color: Theme.errorColor
-                        text: "The phone's speaker cannot play bass below about 120 Hz. With protection off, that bass is still sent to it: you will not hear it, it takes loudness away from the rest of the sound, and at high volume the speaker can distort or rattle. Headphones and Bluetooth are not affected."
+                        text: "Risk of damaging the speaker. The phone's speaker cannot play bass below about 120 Hz. With protection off, that bass is still sent to it: you will not hear it, but it pushes the speaker beyond its limits, and at high volume with bass boosts it can distort, rattle and be damaged for good. Headphones and Bluetooth are not affected."
                     }
 
                     // ---- fine tuning

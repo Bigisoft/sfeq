@@ -10,7 +10,7 @@ Sailfish OS has no equalizer. This adds one for everything you listen to, in Sai
 - **Presets**: Flat, Bass boost, Treble boost, Vocal, Rock, Pop, Classical, Loudness, and your own Custom curve, which is kept when you try a preset.
 - **Sound enhancer**, similar to the "Dolby" style options on other phones: wider stereo, richer bass on small speakers, and a loudness setting that makes quiet parts easier to hear. Modes for Music, Movie and Voice, or mix your own.
 - **Bluetooth headphones too**: when Bluetooth headphones connect, the equalizer follows the sound to them, and back to the phone when they disconnect.
-- **Speaker protection** (a switch, on by default): on the phone's own speaker, bass the speaker cannot play is filtered out and peaks are kept a little lower, so boosts never overdrive it. A note explains what turning it off means. Wired and Bluetooth headphones always get the full range. It switches on its own when you plug in or unplug.
+- **Speaker protection** (a switch, on by default): keeps the phone's own speaker from being damaged. Bass the speaker cannot play is filtered out and peaks are kept a little lower, so boosts never overdrive it. Turning it off shows a warning that the speaker can be damaged. Wired and Bluetooth headphones always get the full range. It switches on its own when you plug in or unplug.
 - **Calls are never changed**, and nothing you hear is delayed.
 - A hint warns you when strong boosts could distort loud songs, and fixes it with one tap.
 - The app cover shows the preset and a mini curve, with an on/off button.
