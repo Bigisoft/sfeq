@@ -14,6 +14,9 @@ Sailfish OS has no equalizer. This adds one for everything you listen to, in Sai
 - A hint warns you when strong boosts could distort loud songs, and fixes it with one tap.
 - The app cover shows the preset and a mini curve, with an on/off button.
 
+## Screenshot
+
+<img src="docs/equalizer.jpg" width="260" alt="Equalizer with the response curve, presets and sound enhancer">
 ## Install
 
 You need a Jolla phone with Sailfish OS 5.x and **Developer mode** turned on (Settings > Developer tools) with a root password set. Then, in the Terminal app:
