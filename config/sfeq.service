@@ -1,0 +1,12 @@
+[Unit]
+Description=System-wide equalizer routing and settings (sfeq)
+After=pulseaudio.service
+Wants=pulseaudio.service
+
+[Service]
+ExecStart=/usr/local/bin/sfeq
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=post-user-session.target

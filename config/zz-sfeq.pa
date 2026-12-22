@@ -1,0 +1,9 @@
+# sfeq: system-wide equalizer (LADSPA), loaded once at sound service start
+# and never unloaded (removing it live crashes the droid sinks). Off = the
+# plugin passes audio through. .nofail: a problem here never stops the sound
+# service from starting.
+.nofail
+.ifexists /usr/local/lib64/ladspa/sfeq.so
+load-module module-ladspa-sink sink_name=sink.sfeq sink_master=sink.deep_buffer plugin=/usr/local/lib64/ladspa/sfeq.so label=sfeq sink_properties=device.description=Equalizer sink_input_properties=media.name=sfeq-equalizer
+.endif
+.fail

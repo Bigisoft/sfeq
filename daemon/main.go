@@ -1,0 +1,387 @@
+// sfeq: user service for the Sailfish OS system-wide equalizer and enhancer.
+//
+//   - Keeps the equalizer settings (~/.config/sfeq/settings.json) and writes
+//     them for the LADSPA plugin to ~/.config/sfeq/bands: 15 little-endian
+//     floats [enabled, preamp dB, 10 band gains dB, width, bass, loudness
+//     (0..1)]. The plugin mmaps that
+//     file, so it is only ever updated in place, never truncated.
+//   - Routes audio through the equalizer sink (sink.sfeq, loaded at sound
+//     service start, master sink.deep_buffer): new or changed streams of
+//     the media groups that sit on sink.deep_buffer are moved to sink.sfeq.
+//     Streams on other outputs (Bluetooth, calls, alarms, ringtones) are
+//     left alone. When the equalizer is off the plugin passes audio
+//     through untouched, so streams never need to be moved back.
+//   - D-Bus API on the session bus for the settings app: org.sfeq
+//     /org/sfeq State() -> JSON, Set(JSON).
+package main
+
+import (
+	"bufio"
+	"encoding/binary"
+	"encoding/json"
+	"log"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/godbus/dbus/v5"
+)
+
+const (
+	eqSink     = "sink.sfeq"
+	masterSink = "sink.deep_buffer"
+	nBands     = 10
+)
+
+// Policy groups whose audio goes through the equalizer.
+var eqGroups = map[string]bool{"player": true, "game": true}
+
+type settings struct {
+	Enabled bool             `json:"enabled"`
+	Preamp  float64          `json:"preamp"`
+	Gains   [nBands]float64  `json:"gains"`
+	Preset  string           `json:"preset"`
+	Custom  *[nBands]float64 `json:"custom,omitempty"`
+	// Enhancer amounts, 0..100 %.
+	Width    float64 `json:"width"`
+	Bass     float64 `json:"bass"`
+	Loudness float64 `json:"loudness"`
+	Enhancer string  `json:"enhancer"`
+}
+
+var (
+	mu   sync.Mutex
+	cur  = settings{Preset: "flat"}
+	home = func() string {
+		if h := os.Getenv("HOME"); h != "" {
+			return h
+		}
+		return "/home/defaultuser"
+	}()
+	dir          = filepath.Join(home, ".config", "sfeq")
+	settingsPath = filepath.Join(dir, "settings.json")
+	bandsPath    = filepath.Join(dir, "bands")
+)
+
+func clamp(v, lo, hi float64) float64 {
+	if math.IsNaN(v) {
+		return 0
+	}
+	return math.Max(lo, math.Min(hi, v))
+}
+
+// onSpeaker is true while the phone's own loudspeaker is the active output;
+// the plugin then adds speaker protection (deep-bass cut, lower ceiling).
+// Unknown counts as speaker, the safe side.
+var onSpeaker atomic.Bool
+
+var reActivePort = regexp.MustCompile(`(?m)^\s+Active Port: (\S+)`)
+
+// checkOutput reads the active port of the droid sink and rewrites the
+// plugin file when the speaker/headphone state changed.
+func checkOutput() {
+	out, err := pactl("list", "sinks")
+	spk := true
+	if err == nil {
+		for _, blk := range strings.Split(out, "Sink #") {
+			if !strings.Contains(blk, "Name: sink.primary_output") {
+				continue
+			}
+			if m := reActivePort.FindStringSubmatch(blk); m != nil {
+				p := strings.ToLower(m[1])
+				spk = !(strings.Contains(p, "head") || strings.Contains(p, "wired") || strings.Contains(p, "usb") || strings.Contains(p, "line"))
+			}
+		}
+	}
+	if onSpeaker.Swap(spk) != spk {
+		mu.Lock()
+		s := cur
+		mu.Unlock()
+		if err := writeBands(s); err != nil {
+			log.Printf("bands: %v", err)
+		}
+	}
+}
+
+// writeBands updates the plugin file in place.
+func writeBands(s settings) error {
+	buf := make([]byte, 4*(2+nBands+4))
+	en := float32(0)
+	if s.Enabled {
+		en = 1
+	}
+	vals := []float32{en, float32(clamp(s.Preamp, -12, 12))}
+	for _, g := range s.Gains {
+		vals = append(vals, float32(clamp(g, -12, 12)))
+	}
+	for _, a := range []float64{s.Width, s.Bass, s.Loudness} {
+		vals = append(vals, float32(clamp(a, 0, 100)/100))
+	}
+	spk := float32(0)
+	if onSpeaker.Load() {
+		spk = 1
+	}
+	vals = append(vals, spk)
+	for i, v := range vals {
+		binary.LittleEndian.PutUint32(buf[4*i:], math.Float32bits(v))
+	}
+	f, err := os.OpenFile(bandsPath, os.O_RDWR|os.O_CREATE, 0644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteAt(buf, 0) // never truncate: the plugin has it mmapped
+	return err
+}
+
+func save(s settings) error {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := settingsPath + ".tmp"
+	if err := os.WriteFile(tmp, b, 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, settingsPath)
+}
+
+// ---------- D-Bus API ----------
+
+type api struct{}
+
+func (api) State() (string, *dbus.Error) {
+	mu.Lock()
+	defer mu.Unlock()
+	st := struct {
+		settings
+		Active  bool `json:"active"`
+		Speaker bool `json:"speaker"` // the phone's loudspeaker is the output (speaker protection applies)
+	}{cur, sinkExists(), onSpeaker.Load()}
+	b, _ := json.Marshal(st)
+	return string(b), nil
+}
+
+func (api) Set(js string) *dbus.Error {
+	var s settings
+	if err := json.Unmarshal([]byte(js), &s); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	s.Preamp = clamp(s.Preamp, -12, 12)
+	for i := range s.Gains {
+		s.Gains[i] = clamp(s.Gains[i], -12, 12)
+	}
+	s.Width, s.Bass, s.Loudness = clamp(s.Width, 0, 100), clamp(s.Bass, 0, 100), clamp(s.Loudness, 0, 100)
+	mu.Lock()
+	cur = s
+	mu.Unlock()
+	if err := writeBands(s); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	if err := save(s); err != nil {
+		return dbus.MakeFailedError(err)
+	}
+	if s.Enabled {
+		go route()
+	}
+	return nil
+}
+
+// ---------- routing ----------
+
+func pactl(args ...string) (string, error) {
+	out, err := exec.Command("pactl", args...).Output()
+	return string(out), err
+}
+
+var (
+	sinkCache   = map[string]string{} // index -> name
+	sinkCacheAt time.Time
+)
+
+func sinks() map[string]string {
+	if time.Since(sinkCacheAt) < 2*time.Second {
+		return sinkCache
+	}
+	out, err := pactl("list", "short", "sinks")
+	if err != nil {
+		return sinkCache
+	}
+	m := map[string]string{}
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		if len(f) >= 2 {
+			m[f[0]] = f[1]
+		}
+	}
+	sinkCache, sinkCacheAt = m, time.Now()
+	return m
+}
+
+func sinkExists() bool {
+	for _, n := range sinks() {
+		if n == eqSink {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	reInput = regexp.MustCompile(`^Sink Input #(\d+)`)
+	reSink  = regexp.MustCompile(`^\s+Sink: (\d+)`)
+	reProp  = regexp.MustCompile(`^\s+([a-z0-9._-]+) = "(.*)"$`)
+)
+
+type input struct {
+	id, sink string
+	props    map[string]string
+}
+
+func inputs() []input {
+	out, err := pactl("list", "sink-inputs")
+	if err != nil {
+		return nil
+	}
+	var res []input
+	var c *input
+	for _, l := range strings.Split(out, "\n") {
+		if m := reInput.FindStringSubmatch(l); m != nil {
+			res = append(res, input{id: m[1], props: map[string]string{}})
+			c = &res[len(res)-1]
+			continue
+		}
+		if c == nil {
+			continue
+		}
+		if m := reSink.FindStringSubmatch(l); m != nil {
+			c.sink = m[1]
+		} else if m := reProp.FindStringSubmatch(l); m != nil {
+			c.props[m[1]] = m[2]
+		}
+	}
+	return res
+}
+
+var routeMu sync.Mutex
+
+// route moves media streams that sit on the master sink to the equalizer.
+func route() {
+	routeMu.Lock()
+	defer routeMu.Unlock()
+	mu.Lock()
+	enabled := cur.Enabled
+	mu.Unlock()
+	if !enabled {
+		return
+	}
+	sk := sinks()
+	if !sinkExists() {
+		return
+	}
+	for _, in := range inputs() {
+		if sk[in.sink] != masterSink {
+			continue
+		}
+		if in.props["media.role"] == "filter" || strings.HasPrefix(in.props["media.name"], "LADSPA") {
+			continue // the equalizer's own stream
+		}
+		if !eqGroups[in.props["policy.group"]] {
+			continue
+		}
+		if _, err := pactl("move-sink-input", in.id, eqSink); err != nil {
+			log.Printf("move %s (%s): %v", in.id, in.props["application.name"], err)
+		}
+	}
+}
+
+// watch follows sound service events and re-routes on new or changed
+// streams; it restarts pactl subscribe when the sound service restarts.
+func watch() {
+	for {
+		cmd := exec.Command("pactl", "subscribe")
+		out, err := cmd.StdoutPipe()
+		if err == nil {
+			err = cmd.Start()
+		}
+		if err != nil {
+			log.Printf("pactl subscribe: %v", err)
+			time.Sleep(5 * time.Second)
+			continue
+		}
+		checkOutput()
+		route()
+		sc := bufio.NewScanner(out)
+		pending := false
+		tick := time.NewTimer(time.Hour)
+		lines := make(chan string)
+		go func() {
+			for sc.Scan() {
+				lines <- sc.Text()
+			}
+			close(lines)
+		}()
+	loop:
+		for {
+			select {
+			case l, ok := <-lines:
+				if !ok {
+					break loop
+				}
+				if strings.Contains(l, "'change' on sink #") || strings.Contains(l, "on card") {
+					go checkOutput()
+				}
+				if strings.Contains(l, "sink-input") && (strings.Contains(l, "'new'") || strings.Contains(l, "'change'")) ||
+					strings.Contains(l, "on sink #") && strings.Contains(l, "'new'") {
+					if !pending {
+						pending = true
+						tick.Reset(150 * time.Millisecond)
+					}
+				}
+			case <-tick.C:
+				pending = false
+				route()
+			}
+		}
+		_ = cmd.Wait()
+		sinkCacheAt = time.Time{}
+		time.Sleep(2 * time.Second)
+	}
+}
+
+func main() {
+	log.SetFlags(0)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		log.Fatal(err)
+	}
+	if b, err := os.ReadFile(settingsPath); err == nil {
+		_ = json.Unmarshal(b, &cur)
+	}
+	onSpeaker.Store(true)
+	if err := writeBands(cur); err != nil {
+		log.Printf("bands: %v", err)
+	}
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		log.Fatalf("session bus: %v", err)
+	}
+	if err := conn.Export(api{}, "/org/sfeq", "org.sfeq"); err != nil {
+		log.Fatal(err)
+	}
+	if r, err := conn.RequestName("org.sfeq", dbus.NameFlagDoNotQueue); err != nil || r != dbus.RequestNameReplyPrimaryOwner {
+		log.Fatalf("could not own org.sfeq: %v %v", r, err)
+	}
+	log.Printf("sfeq: equalizer %s", map[bool]string{true: "on", false: "off"}[cur.Enabled])
+	go func() { // safety net in case an event was missed
+		for range time.Tick(15 * time.Second) {
+			route()
+		}
+	}()
+	watch()
+}

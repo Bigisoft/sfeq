@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Equalizer
+Icon=/usr/share/sfeq/icon.png
+Exec=sailfish-qml sfeq
+X-Nemo-Single-Instance=yes
+
+[X-Sailjail]
+Sandboxing=Disabled

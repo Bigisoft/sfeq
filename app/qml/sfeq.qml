@@ -1,0 +1,459 @@
+import QtQuick 2.6
+import Sailfish.Silica 1.0
+import Nemo.DBus 2.0
+
+ApplicationWindow {
+    id: app
+
+    property bool eqOn: false
+    property real preamp: 0
+    property var gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    property string preset: "flat"
+    property var custom: null
+    property bool eqLoaded: true
+    property bool loaded: false
+    property bool serviceUp: false
+    property bool onSpeaker: true
+    property real stereoWidth: 0
+    property real bass: 0
+    property real loudness: 0
+    property string enhancer: "off"
+    property bool showBands: false
+
+    readonly property var enhancerIds: ["off", "music", "movie", "voice", "custom"]
+    readonly property var enhancerNames: ["Off", "Music", "Movie", "Voice", "Custom"]
+    readonly property var enhancerHints: ({
+        "off": "Sound as recorded.",
+        "music": "Wider stereo, fuller bass and a little extra loudness.",
+        "movie": "Big and wide, with deep bass and clearer dialogue at low volume.",
+        "voice": "Keeps speech clear and even, for podcasts and audiobooks.",
+        "custom": "Your own mix of the three settings below."
+    })
+    readonly property var enhancerPresets: ({
+        "off":   [0, 0, 0],
+        "music": [35, 40, 30],
+        "movie": [60, 50, 50],
+        "voice": [0, 0, 60]
+    })
+
+    readonly property var bandNames: ["31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz"]
+    readonly property var presetIds: ["flat", "bass", "treble", "vocal", "rock", "pop", "classical", "loudness", "custom"]
+    readonly property var presetNames: ["Flat", "Bass boost", "Treble boost", "Vocal", "Rock", "Pop", "Classical", "Loudness", "Custom"]
+    readonly property var presets: ({
+        "flat":      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        "bass":      [6, 5, 4, 2, 0, 0, 0, 0, 0, 0],
+        "treble":    [0, 0, 0, 0, 0, 0, 2, 4, 5, 6],
+        "vocal":     [-2, -2, -1, 1, 3, 3, 2, 1, 0, -1],
+        "rock":      [4, 3, 2, 0, -1, -1, 1, 2, 3, 4],
+        "pop":       [-1, 1, 3, 4, 3, 0, -1, -1, 1, 1],
+        "classical": [3, 2, 1, 0, 0, 0, -1, 1, 2, 3],
+        "loudness":  [5, 4, 2, 0, -1, -1, 0, 2, 4, 5]
+    })
+
+    readonly property real maxBoost: {
+        var m = 0
+        for (var i = 0; i < gains.length; i++) m = Math.max(m, gains[i])
+        return m
+    }
+    // more than 3 dB above full scale before the limiter: worth a hint
+    readonly property bool needsHeadroom: eqOn && maxBoost + preamp > 3
+    readonly property string presetName: presetNames[Math.max(0, presetIds.indexOf(preset))]
+
+    DBusInterface {
+        id: svc
+        service: "org.sfeq"
+        path: "/org/sfeq"
+        iface: "org.sfeq"
+    }
+
+    function load() {
+        svc.typedCall("State", [], function (json) {
+            var s = JSON.parse(json)
+            eqOn = s.enabled
+            preamp = s.preamp
+            gains = s.gains
+            preset = s.preset || "flat"
+            custom = s.custom || null
+            eqLoaded = s.active
+            onSpeaker = s.speaker !== false
+            stereoWidth = s.width || 0
+            bass = s.bass || 0
+            loudness = s.loudness || 0
+            enhancer = s.enhancer || "off"
+            serviceUp = true
+            loaded = true
+        }, function () { serviceUp = false; loaded = true })
+    }
+
+    // only the parts the service changes on its own (output, sink loaded)
+    function refreshStatus() {
+        svc.typedCall("State", [], function (json) {
+            var s = JSON.parse(json)
+            eqLoaded = s.active
+            onSpeaker = s.speaker !== false
+            serviceUp = true
+        }, function () { serviceUp = false })
+    }
+    Timer {
+        interval: 4000
+        repeat: true
+        running: Qt.application.active && app.loaded
+        onTriggered: app.refreshStatus()
+    }
+
+    function send() {
+        if (!loaded)
+            return
+        sendTimer.restart()
+    }
+
+    Timer {
+        id: sendTimer
+        interval: 80
+        onTriggered: {
+            var s = { "enabled": app.eqOn, "preamp": app.preamp, "gains": app.gains, "preset": app.preset,
+                      "width": app.stereoWidth, "bass": app.bass, "loudness": app.loudness, "enhancer": app.enhancer }
+            if (app.custom)
+                s.custom = app.custom
+            svc.typedCall("Set", [{ "type": "s", "value": JSON.stringify(s) }])
+        }
+    }
+
+    function applyPreset(id) {
+        preset = id
+        if (id === "custom")
+            gains = custom ? custom.slice() : gains.slice()
+        else
+            gains = presets[id].slice()
+        send()
+    }
+
+    function applyEnhancer(id) {
+        enhancer = id
+        if (id !== "custom") {
+            var p = enhancerPresets[id]
+            stereoWidth = p[0]; bass = p[1]; loudness = p[2]
+        }
+        send()
+    }
+
+    function setEnhance(which, v) {
+        if (which === 0) stereoWidth = v
+        else if (which === 1) bass = v
+        else loudness = v
+        enhancer = "custom"
+        send()
+    }
+
+    function setGain(i, v) {
+        var g = gains.slice()
+        g[i] = v
+        gains = g
+        preset = "custom"
+        custom = g.slice()
+        send()
+    }
+
+    function toggle() { eqOn = !eqOn; send() }
+
+    Component.onCompleted: load()
+
+    initialPage: Component {
+        Page {
+            allowedOrientations: Orientation.Portrait
+
+            SilicaFlickable {
+                id: flick
+                anchors.fill: parent
+                contentHeight: column.height + Theme.paddingLarge
+
+                PullDownMenu {
+                    MenuItem {
+                        text: "Reset everything"
+                        onClicked: { app.preamp = 0; app.applyEnhancer("off"); app.applyPreset("flat") }
+                    }
+                    MenuItem {
+                        text: app.showBands ? "Hide band sliders" : "Show band sliders"
+                        onClicked: app.showBands = !app.showBands
+                    }
+                }
+
+                Column {
+                    id: column
+                    width: parent.width
+
+                    // ---- header: state, output, switch
+                    Item {
+                        width: parent.width
+                        height: Math.max(stateLabel.height, Theme.itemSizeLarge) + Theme.paddingLarge * 2
+
+                        Label {
+                            id: stateLabel
+                            x: Theme.horizontalPageMargin
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: app.eqOn ? "On" : "Off"
+                            font.pixelSize: Theme.fontSizeHuge * 1.4
+                            font.family: Theme.fontFamilyHeading
+                            color: app.eqOn ? Theme.highlightColor : Theme.secondaryColor
+                            Behavior on color { ColorAnimation { duration: 200 } }
+                        }
+                        Column {
+                            anchors { left: stateLabel.right; leftMargin: Theme.paddingLarge
+                                      right: powerSwitch.left; rightMargin: Theme.paddingSmall
+                                      verticalCenter: parent.verticalCenter }
+                            Label {
+                                width: parent.width
+                                truncationMode: TruncationMode.Fade
+                                text: "Equalizer"
+                                color: Theme.highlightColor
+                                font.pixelSize: Theme.fontSizeLarge
+                            }
+                            Row {
+                                spacing: Theme.paddingSmall
+                                visible: app.serviceUp && app.eqLoaded
+                                Image {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: Theme.iconSizeSmall; height: width
+                                    sourceSize.width: width; sourceSize.height: height
+                                    source: (app.onSpeaker ? "image://theme/icon-m-speaker" : "image://theme/icon-m-headphone")
+                                            + "?" + Theme.secondaryHighlightColor
+                                }
+                                Label {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: app.onSpeaker ? "Speaker, protection on" : "Headphones"
+                                    font.pixelSize: Theme.fontSizeExtraSmall
+                                    color: Theme.secondaryHighlightColor
+                                }
+                            }
+                        }
+                        Switch {
+                            id: powerSwitch
+                            anchors { right: parent.right; rightMargin: Theme.horizontalPageMargin - Theme.paddingLarge
+                                      verticalCenter: parent.verticalCenter }
+                            checked: app.eqOn
+                            automaticCheck: false
+                            onClicked: app.toggle()
+                        }
+                    }
+
+                    Label {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        color: Theme.errorColor
+                        visible: app.loaded && (!app.serviceUp || !app.eqLoaded)
+                        bottomPadding: Theme.paddingMedium
+                        text: !app.serviceUp ? "The equalizer service is not running."
+                                             : "The equalizer is not loaded in the sound service yet. It starts with the next sound service restart."
+                    }
+
+                    // ---- the curve
+                    ResponseCurve {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        height: Math.round(width * 0.62)
+                        gains: app.gains
+                        preamp: app.preamp
+                        active: app.eqOn
+                        interactive: app.eqOn
+                        opacity: app.eqOn ? 1 : 0.5
+                        Behavior on opacity { FadeAnimator {} }
+                        onBandChanged: app.setGain(band, gain)
+                    }
+                    Label {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        horizontalAlignment: Text.AlignHCenter
+                        topPadding: Theme.paddingSmall
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        color: Theme.secondaryColor
+                        text: app.eqOn ? "Drag the curve to shape the sound" : "Turn the equalizer on to change the sound"
+                    }
+
+                    Item { width: 1; height: Theme.paddingMedium }
+
+                    ChipRow {
+                        ids: app.presetIds
+                        names: app.presetNames
+                        current: app.preset
+                        active: app.eqOn
+                        onPicked: app.applyPreset(id)
+                    }
+
+                    // ---- headroom hint
+                    BackgroundItem {
+                        width: parent.width
+                        height: app.needsHeadroom ? hintRow.height + 2 * Theme.paddingMedium : 0
+                        visible: height > 0
+                        clip: true
+                        onClicked: { app.preamp = Math.max(-12, -Math.ceil(app.maxBoost)); app.send() }
+                        Behavior on height { NumberAnimation { duration: 200 } }
+                        Row {
+                            id: hintRow
+                            x: Theme.horizontalPageMargin
+                            width: parent.width - 2 * x
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: Theme.paddingMedium
+                            Image {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: Theme.iconSizeSmall; height: width
+                                sourceSize.width: width; sourceSize.height: height
+                                source: "image://theme/icon-m-warning?" + Theme.highlightColor
+                            }
+                            Label {
+                                width: parent.width - Theme.iconSizeSmall - parent.spacing
+                                wrapMode: Text.Wrap
+                                font.pixelSize: Theme.fontSizeExtraSmall
+                                color: Theme.highlightColor
+                                text: "Strong boosts can distort loud songs. Tap to lower the preamp to "
+                                      + (-Math.ceil(app.maxBoost)) + " dB."
+                            }
+                        }
+                    }
+
+                    // ---- enhancer
+                    SectionHeader { text: "Sound enhancer" }
+
+                    ChipRow {
+                        ids: app.enhancerIds
+                        names: app.enhancerNames
+                        current: app.enhancer
+                        active: app.eqOn
+                        onPicked: app.applyEnhancer(id)
+                    }
+                    Label {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        topPadding: Theme.paddingSmall
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        color: Theme.secondaryHighlightColor
+                        text: app.enhancerHints[app.enhancer] || ""
+                    }
+
+                    Repeater {
+                        model: [["Stereo width", "stereoWidth"], ["Bass enhancement", "bass"], ["Loudness", "loudness"]]
+                        Slider {
+                            width: column.width
+                            enabled: app.eqOn
+                            opacity: enabled ? 1 : 0.5
+                            label: modelData[0]
+                            minimumValue: 0
+                            maximumValue: 100
+                            stepSize: 5
+                            value: app[modelData[1]]
+                            valueText: Math.round(value) + "%"
+                            onValueChanged: if (down) app.setEnhance(index, value)
+                            onDownChanged: if (!down) app.setEnhance(index, value)
+                        }
+                    }
+
+                    // ---- fine tuning
+                    SectionHeader { text: "Fine tuning" }
+
+                    Slider {
+                        width: parent.width
+                        enabled: app.eqOn
+                        opacity: enabled ? 1 : 0.5
+                        label: "Preamp"
+                        minimumValue: -12
+                        maximumValue: 12
+                        stepSize: 0.5
+                        value: app.preamp
+                        valueText: (value > 0 ? "+" : "") + value.toFixed(1) + " dB"
+                        onValueChanged: if (down) { app.preamp = value; app.send() }
+                        onDownChanged: if (!down) { app.preamp = value; app.send() }
+                    }
+
+                    BackgroundItem {
+                        width: parent.width
+                        onClicked: app.showBands = !app.showBands
+                        Label {
+                            x: Theme.horizontalPageMargin
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "Band sliders"
+                            color: parent.highlighted ? Theme.highlightColor : Theme.primaryColor
+                        }
+                        Image {
+                            anchors { right: parent.right; rightMargin: Theme.horizontalPageMargin; verticalCenter: parent.verticalCenter }
+                            source: "image://theme/icon-m-down"
+                            rotation: app.showBands ? 180 : 0
+                            Behavior on rotation { NumberAnimation { duration: 200 } }
+                        }
+                    }
+
+                    Column {
+                        width: parent.width
+                        visible: app.showBands
+                        Repeater {
+                            model: 10
+                            Slider {
+                                width: column.width
+                                enabled: app.eqOn
+                                opacity: enabled ? 1 : 0.5
+                                label: app.bandNames[index]
+                                minimumValue: -12
+                                maximumValue: 12
+                                stepSize: 0.5
+                                value: app.gains[index]
+                                valueText: (value > 0 ? "+" : "") + value.toFixed(1) + " dB"
+                                onValueChanged: if (down) app.setGain(index, value)
+                                onDownChanged: if (!down) app.setGain(index, value)
+                            }
+                        }
+                    }
+
+                    Label {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        topPadding: Theme.paddingMedium
+                        color: Theme.secondaryColor
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        text: "Works for Sailfish and Android apps on the speaker and on wired or USB headphones. Calls are never changed. On the speaker, deep bass the speaker cannot play is filtered out and peaks are kept lower to protect it."
+                    }
+                }
+                VerticalScrollDecorator {}
+            }
+        }
+    }
+
+    cover: Component {
+        CoverBackground {
+            Label {
+                id: coverTitle
+                anchors { top: parent.top; topMargin: Theme.paddingLarge; horizontalCenter: parent.horizontalCenter }
+                text: "Equalizer"
+                font.pixelSize: Theme.fontSizeSmall
+                color: Theme.secondaryColor
+            }
+            Label {
+                id: coverState
+                anchors { top: coverTitle.bottom; horizontalCenter: parent.horizontalCenter }
+                width: parent.width - 2 * Theme.paddingLarge
+                horizontalAlignment: Text.AlignHCenter
+                truncationMode: TruncationMode.Fade
+                text: app.eqOn ? app.presetName : "Off"
+                font.pixelSize: Theme.fontSizeLarge
+                color: app.eqOn ? Theme.highlightColor : Theme.secondaryColor
+            }
+            ResponseCurve {
+                anchors { top: coverState.bottom; topMargin: Theme.paddingMedium; horizontalCenter: parent.horizontalCenter }
+                width: parent.width - 2 * Theme.paddingLarge
+                height: width * 0.55
+                compact: true
+                interactive: false
+                gains: app.gains
+                preamp: 0
+                active: app.eqOn
+                opacity: app.eqOn ? 1 : 0.4
+            }
+            CoverActionList {
+                CoverAction {
+                    iconSource: "image://theme/icon-cover-" + (app.eqOn ? "pause" : "play")
+                    onTriggered: app.toggle()
+                }
+            }
+        }
+    }
+}

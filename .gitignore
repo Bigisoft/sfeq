@@ -1,0 +1,7 @@
+# build outputs, release archives, local tool data
+dist/
+*.tar.gz
+.serena/
+daemon/sfeq
+plugin/sfeq.so
+plugin/test_host
