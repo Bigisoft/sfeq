@@ -4,12 +4,13 @@
 
 ## What it does for you
 
-Sailfish OS has no equalizer. This adds one for everything you listen to, in Sailfish apps and Android apps alike, on the phone's speaker and on wired or USB headphones.
+Sailfish OS has no equalizer. This adds one for everything you listen to, in Sailfish apps and Android apps alike, on the phone's speaker, on wired or USB headphones and on Bluetooth headphones.
 
 - **Shape the sound by dragging a curve**: ten bands from deep bass (31 Hz) to air (16 kHz). Drag a dot up or down, or slide a finger across to reshape several at once.
 - **Presets**: Flat, Bass boost, Treble boost, Vocal, Rock, Pop, Classical, Loudness, and your own Custom curve, which is kept when you try a preset.
 - **Sound enhancer**, similar to the "Dolby" style options on other phones: wider stereo, richer bass on small speakers, and a loudness setting that makes quiet parts easier to hear. Modes for Music, Movie and Voice, or mix your own.
-- **Speaker protection**: on the phone's own speaker, bass the speaker cannot play is filtered out and peaks are kept a little lower, so boosts never overdrive it. With headphones you get the full range. It switches on its own when you plug in or unplug.
+- **Bluetooth headphones too**: when Bluetooth headphones connect, the equalizer follows the sound to them, and back to the phone when they disconnect.
+- **Speaker protection** (a switch, on by default): on the phone's own speaker, bass the speaker cannot play is filtered out and peaks are kept a little lower, so boosts never overdrive it. A note explains what turning it off means. Wired and Bluetooth headphones always get the full range. It switches on its own when you plug in or unplug.
 - **Calls are never changed**, and nothing you hear is delayed.
 - A hint warns you when strong boosts could distort loud songs, and fixes it with one tap.
 - The app cover shows the preset and a mini curve, with an on/off button.
@@ -37,8 +38,7 @@ Installed as `/usr/lib64/ladspa/sfeq.so` and loaded at sound service start by `c
 
 - Settings are not LADSPA control ports: the plugin mmaps `$HOME/.config/sfeq/bands`, 16 little-endian floats: `[0]` enabled, `[1]` preamp dB, `[2..11]` band gains dB, `[12]` stereo width, `[13]` bass enhancement, `[14]` loudness (0..1), `[15]` on speaker. Changes apply within one audio buffer, with no sink reload. A missing file means bypass.
 - Chain: preamp, 10 RBJ peaking filters (31 Hz to 16 kHz, Q 1.41), bass enhancement (harmonics of the 40-150 Hz band, so small speakers suggest bass they cannot play), stereo widening (side signal above 200 Hz, bass stays centred), compressor with make-up gain, soft limiter.
-- Speaker protection: a 4th-order Butterworth high-pass at 120 Hz after the bass enhancer, and the limiter ceiling lowered from 0 dB to about -1 dB.
--
+- Speaker protection: a 4th-order Butterworth high-pass at 120 Hz after the bass enhancer, and the limiter ceiling lowered from 0 dB to about -1 dB. Applied when the speaker flag `[15]` is set: the loudspeaker is the output and the user has not turned the protection off (`noSpeakerProtect` in the settings).
 - **Never unload `sink.sfeq` while PulseAudio runs**: on this PulseAudio build that crashes the sound service. Changes to the `.pa` file and a replaced plugin take effect at the next sound service start; the running one keeps the copy it loaded.
 
 ### Service (`daemon/`, Go, `/usr/bin/sfeq`, user unit `sfeq.service`)
@@ -46,8 +46,8 @@ Installed as `/usr/lib64/ladspa/sfeq.so` and loaded at sound service start by `c
 - Right after a fresh install the sound service is still the one that started without the equalizer. The service then loads `sink.sfeq` into it once, with the arguments of the `load-module` line in `zz-sfeq.pa`, so no restart is needed. It does this only when the `.pa` file was installed after the sound service started (inode change time of the file against the sound service's `pid` file), so it never races or repeats what the sound service did at its own start. It runs in the session as the user, where it already talks to PulseAudio, which is why this lives in the service and not in the package scripts.
 
 - Exports `org.sfeq` at `/org/sfeq` on the session bus: `State()` returns the settings as JSON plus `active` (the sink is loaded) and `speaker` (the loudspeaker is the output); `Set(json)` clamps, stores (`~/.config/sfeq/settings.json`) and writes the band file in place.
-- Moves media and game streams from `sink.deep_buffer` to `sink.sfeq` as they appear (PulseAudio subscribe events), leaving calls, alarms, ringtones and system sounds alone.
-- Watches the active port of the primary output to tell speaker from headphones, wired, USB or line out, and updates the speaker flag.
+- Moves media and game streams that the policy puts on `sink.deep_buffer` or on a Bluetooth sink (`bluez_sink.*`) to `sink.sfeq` as they appear (PulseAudio subscribe events), leaving calls, alarms, ringtones and system sounds alone. Before that it moves the equalizer's own stream (the `module-ladspa-sink` sink input, which sets its master) to that output, so the sound plays where the policy wanted. When a Bluetooth sink disappears, PulseAudio 17 moves the equalizer's stream to the default sink (`sink.null`) instead of unloading the module, and the service moves it back to `sink.deep_buffer`; it does that also while the equalizer is off, since streams may still play through it.
+- Watches the active port of the primary output to tell speaker from headphones, wired, USB or line out, and updates the speaker flag. While the equalizer plays on Bluetooth the flag is off: the primary output's port stays on the speaker then, which would otherwise high-pass the headphones' bass.
 - `config/sfeq-policy.conf` (installed as `/etc/pulse/xpolicy.conf.d/sfeq.conf`) puts the equalizer's own output stream in the policy group `internal`, so Sailfish's audio policy does not cork or limit it; the streams going through it keep their normal handling. The policy reads it at sound service start, so after a fresh install it applies from the next restart of the phone.
 
 ### App (`app/qml/`, Silica, Qt 5.6)

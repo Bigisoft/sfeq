@@ -14,6 +14,7 @@ ApplicationWindow {
     property bool loaded: false
     property bool serviceUp: false
     property bool onSpeaker: true
+    property bool speakerProtect: true
     property real stereoWidth: 0
     property real bass: 0
     property real loudness: 0
@@ -76,6 +77,7 @@ ApplicationWindow {
             custom = s.custom || null
             eqLoaded = s.active
             onSpeaker = s.speaker !== false
+            speakerProtect = !s.noSpeakerProtect
             stereoWidth = s.width || 0
             bass = s.bass || 0
             loudness = s.loudness || 0
@@ -112,7 +114,8 @@ ApplicationWindow {
         interval: 80
         onTriggered: {
             var s = { "enabled": app.eqOn, "preamp": app.preamp, "gains": app.gains, "preset": app.preset,
-                      "width": app.stereoWidth, "bass": app.bass, "loudness": app.loudness, "enhancer": app.enhancer }
+                      "width": app.stereoWidth, "bass": app.bass, "loudness": app.loudness, "enhancer": app.enhancer,
+                      "noSpeakerProtect": !app.speakerProtect }
             if (app.custom)
                 s.custom = app.custom
             svc.typedCall("Set", [{ "type": "s", "value": JSON.stringify(s) }])
@@ -220,7 +223,7 @@ ApplicationWindow {
                                 }
                                 Label {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: app.onSpeaker ? "Speaker, protection on" : "Headphones"
+                                    text: app.onSpeaker ? (app.speakerProtect ? "Speaker, protection on" : "Speaker, protection off") : "Headphones"
                                     font.pixelSize: Theme.fontSizeExtraSmall
                                     color: Theme.secondaryHighlightColor
                                 }
@@ -334,6 +337,7 @@ ApplicationWindow {
                     Repeater {
                         model: [["Stereo width", "stereoWidth"], ["Bass enhancement", "bass"], ["Loudness", "loudness"]]
                         Slider {
+                            id: enhSlider
                             width: column.width
                             enabled: app.eqOn
                             opacity: enabled ? 1 : 0.5
@@ -341,11 +345,33 @@ ApplicationWindow {
                             minimumValue: 0
                             maximumValue: 100
                             stepSize: 5
-                            value: app[modelData[1]]
+                            // a plain value binding is lost after a drag; this one
+                            // also follows presets and enhancer modes afterwards
+                            Binding on value { value: app[modelData[1]]; when: !enhSlider.down }
                             valueText: Math.round(value) + "%"
                             onValueChanged: if (down) app.setEnhance(index, value)
                             onDownChanged: if (!down) app.setEnhance(index, value)
                         }
+                    }
+
+                    TextSwitch {
+                        text: "Speaker protection"
+                        description: "On the phone's speaker, filters out deep bass it cannot play and keeps peaks lower, so it does not distort or wear out. Never applies to headphones or Bluetooth."
+                        enabled: app.eqOn
+                        opacity: enabled ? 1 : 0.5
+                        automaticCheck: false
+                        checked: app.speakerProtect
+                        onClicked: { app.speakerProtect = !app.speakerProtect; app.send() }
+                    }
+                    Label {
+                        // the speaker's limits, shown while the protection is off
+                        visible: !app.speakerProtect
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        color: Theme.errorColor
+                        text: "The phone's speaker cannot play bass below about 120 Hz. With protection off, that bass is still sent to it: you will not hear it, it takes loudness away from the rest of the sound, and at high volume the speaker can distort or rattle. Headphones and Bluetooth are not affected."
                     }
 
                     // ---- fine tuning
@@ -416,7 +442,7 @@ ApplicationWindow {
                         topPadding: Theme.paddingMedium
                         color: Theme.secondaryColor
                         font.pixelSize: Theme.fontSizeExtraSmall
-                        text: "Works for Sailfish and Android apps on the speaker and on wired or USB headphones. Calls are never changed. On the speaker, deep bass the speaker cannot play is filtered out and peaks are kept lower to protect it."
+                        text: "Works for Sailfish and Android apps on the speaker, on wired or USB headphones and on Bluetooth headphones. Calls are never changed. With speaker protection on, deep bass the speaker cannot play is filtered out on the speaker and peaks are kept lower to protect it."
                     }
                 }
                 VerticalScrollDecorator {}
