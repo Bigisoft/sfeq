@@ -29,6 +29,12 @@ Item {
     onActiveChanged: canvas.requestPaint()
     onWidthChanged: canvas.requestPaint()
     onHeightChanged: canvas.requestPaint()
+    onVisibleChanged: if (visible) canvas.requestPaint()
+    // the canvas can lose its picture while the app is in the background
+    Connections {
+        target: Qt.application
+        onActiveChanged: if (Qt.application.active) canvas.requestPaint()
+    }
 
     function xOfFreq(f) { return Math.log(f / fMin) / Math.log(fMax / fMin) * width }
     function freqOfX(x) { return fMin * Math.pow(fMax / fMin, x / width) }
@@ -59,7 +65,11 @@ Item {
     Canvas {
         id: canvas
         anchors.fill: parent
-        renderStrategy: Canvas.Threaded
+        // Cooperative (the default): a Threaded canvas on this Qt loses its
+        // picture when the app is hidden or the chart scrolls out of view,
+        // leaving only the dots and labels
+        renderStrategy: Canvas.Cooperative
+        onAvailableChanged: if (available) requestPaint()
         onPaint: {
             var ctx = getContext("2d")
             ctx.reset()
