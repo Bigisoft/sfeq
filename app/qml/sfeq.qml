@@ -352,6 +352,7 @@ ApplicationWindow {
                     SectionHeader { text: "Fine tuning" }
 
                     Slider {
+                        id: preampSlider
                         width: parent.width
                         enabled: app.eqOn
                         opacity: enabled ? 1 : 0.5
@@ -359,7 +360,10 @@ ApplicationWindow {
                         minimumValue: -12
                         maximumValue: 12
                         stepSize: 0.5
-                        value: app.preamp
+                        // a plain "value: app.preamp" stops following once the
+                        // slider is dragged (the drag replaces the binding), so
+                        // the headroom tip and Reset would not move it
+                        Binding on value { value: app.preamp; when: !preampSlider.down }
                         valueText: (value > 0 ? "+" : "") + value.toFixed(1) + " dB"
                         onValueChanged: if (down) { app.preamp = value; app.send() }
                         onDownChanged: if (!down) { app.preamp = value; app.send() }
@@ -388,6 +392,7 @@ ApplicationWindow {
                         Repeater {
                             model: 10
                             Slider {
+                                id: bandSlider
                                 width: column.width
                                 enabled: app.eqOn
                                 opacity: enabled ? 1 : 0.5
@@ -395,7 +400,8 @@ ApplicationWindow {
                                 minimumValue: -12
                                 maximumValue: 12
                                 stepSize: 0.5
-                                value: app.gains[index]
+                                // follows presets and the curve, also after a drag
+                                Binding on value { value: app.gains[index]; when: !bandSlider.down }
                                 valueText: (value > 0 ? "+" : "") + value.toFixed(1) + " dB"
                                 onValueChanged: if (down) app.setGain(index, value)
                                 onDownChanged: if (!down) app.setGain(index, value)
