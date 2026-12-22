@@ -7,4 +7,5 @@
 .ifexists /usr/lib64/ladspa/sfeq.so
 load-module module-ladspa-sink sink_name=sink.sfeq sink_master=sink.deep_buffer plugin=/usr/lib64/ladspa/sfeq.so label=sfeq sink_properties=device.description=Equalizer sink_input_properties=media.name=sfeq-equalizer
 .endif
-.fail
+# no trailing .fail: the including file sets its own mode, and .fail here
+# would apply to every snippet that sorts after this one

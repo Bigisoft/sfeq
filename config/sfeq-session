@@ -6,9 +6,10 @@
 #   start    reload the user units and (re)start sfeq.service; the service
 #            loads the equalizer into the running sound service if needed
 #   restart  reload the user units and restart sfeq.service if it runs
-#   stop     stop sfeq.service, then move the streams that play through the
-#            equalizer to the output it plays on (the phone's output or
-#            Bluetooth headphones) so nothing goes silent (the
+#   stop     stop sfeq.service, then move the streams that play through an
+#            equalizer to the output it plays on (sfeq --release: the
+#            phone's output or Bluetooth headphones) so nothing goes silent
+#            (the
 #            equalizer sink itself stays loaded until the sound service
 #            restarts: unloading it live crashes this PulseAudio build)
 
@@ -16,17 +17,7 @@ case "$1" in
 start) s='systemctl --user daemon-reload; systemctl --user --no-block restart sfeq.service' ;;
 restart) s='systemctl --user daemon-reload; systemctl --user --no-block try-restart sfeq.service' ;;
 stop) s='systemctl --user stop sfeq.service
-[ -S "$XDG_RUNTIME_DIR/pulse/native" ] || exit 0
-eq=$(pactl list short sinks | awk '\''$2 == "sink.sfeq" { print $1 }'\'')
-[ -n "$eq" ] || exit 0
-to=$(pactl list short sink-inputs | awk '\''$4 == "module-ladspa-sink.c" { print $2; exit }'\'')
-case "$(pactl list short sinks | awk -v s="$to" '\''$1 == s { print $2 }'\'')" in
-    ''|sink.null|sink.sfeq) to=sink.deep_buffer ;;
-    *) ;;
-esac
-for i in $(pactl list short sink-inputs | awk -v s="$eq" '\''$2 == s { print $1 }'\''); do
-    pactl move-sink-input "$i" "$to"
-done' ;;
+[ -S "$XDG_RUNTIME_DIR/pulse/native" ] && [ -x /usr/bin/sfeq ] && /usr/bin/sfeq --release' ;;
 *) exit 0 ;;
 esac
 

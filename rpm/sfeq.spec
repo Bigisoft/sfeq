@@ -13,7 +13,9 @@ Release:    1
 Summary:    Equalizer: 10-band equalizer and sound enhancer for all apps
 License:    MIT
 URL:        https://github.com/Bigisoft/sfeq
-Requires:   pulseaudio
+# tested with PulseAudio 17 (Sailfish OS 5); older ones handle filter sinks
+# differently when an output goes away
+Requires:   pulseaudio >= 17
 Requires:   sailfishsilica-qt5
 Requires:   libsailfishapp-launcher
 Requires:   systemd

@@ -250,7 +250,10 @@ static void run(LADSPA_Handle h, unsigned long n) {
     }
     const double makeup = pow(10.0, e->makeup_db / 20.0);
     for (unsigned long i = 0; i < n; i++) {
-        double l = inl[i] * e->pre, r = inr[i] * e->pre;
+        /* a NaN or Inf sample from a client would poison the filter states
+           and silence everything after it: treat it as silence */
+        double il = isfinite(inl[i]) ? inl[i] : 0.0, ir = isfinite(inr[i]) ? inr[i] : 0.0;
+        double l = il * e->pre, r = ir * e->pre;
         if (e->eq) {
             for (int b = 0; b < NBANDS; b++) {
                 l = bq(&e->c[b], &e->s[0][b], l);
@@ -283,6 +286,11 @@ static void run(LADSPA_Handle h, unsigned long n) {
             if (lvl > e->thr_db) target = pow(10.0, ((e->thr_db - lvl) * (1.0 - 1.0 / e->ratio)) / 20.0);
             e->gain += (target - e->gain) * 0.01;
             l *= e->gain * makeup; r *= e->gain * makeup;
+        }
+        if (!isfinite(l) || !isfinite(r)) {
+            /* a filter state went bad anyway: start clean, output silence */
+            activate(e);
+            l = r = 0.0;
         }
         outl[i] = (LADSPA_Data)softlimit(l, e->ceil);
         outr[i] = (LADSPA_Data)softlimit(r, e->ceil);

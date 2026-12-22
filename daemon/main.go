@@ -5,20 +5,23 @@
 //     floats [enabled, preamp dB, 10 band gains dB, width, bass, loudness
 //     (0..1)]. The plugin mmaps that
 //     file, so it is only ever updated in place, never truncated.
-//   - Routes audio through the equalizer sink (sink.sfeq, loaded at sound
-//     service start, master sink.deep_buffer): new or changed streams of
-//     the media groups that the policy puts on sink.deep_buffer or on a
-//     Bluetooth sink are moved to sink.sfeq, and the equalizer's own stream
-//     is moved to that output first, so it plays where the policy wanted.
-//     When the Bluetooth sink goes away, the sound service moves the
-//     equalizer's stream to its default sink (sink.null) instead of
-//     unloading it, and it is moved back to sink.deep_buffer.
-//     Right after the package is installed, while the sound service that
-//     started before it still runs, it loads that sink once itself (see
-//     ensureSink), so no restart is needed. It never unloads it.
-//     Streams on other outputs (calls, alarms, ringtones, USB) are left
-//     alone. When the equalizer is off the plugin passes audio
-//     through untouched, so streams never need to be moved back.
+//   - Routes audio through the equalizer. The main equalizer sink
+//     (sink.sfeq, loaded at sound service start by zz-sfeq.pa) always plays
+//     on the phone's own output and is never moved or unloaded (unloading
+//     it live crashes this PulseAudio build). For each Bluetooth sink a
+//     second instance, sink.sfeq_bt_<device>, is loaded with that sink as
+//     master; when the Bluetooth sink goes away PulseAudio kills that
+//     filter with it, by design. Media and game streams that the policy
+//     puts on the phone output or on a Bluetooth sink are moved to the
+//     matching equalizer sink. When the equalizer is off the plugin passes
+//     audio through untouched, so streams never need to be moved back.
+//   - Never loads a sink before the sound service has read the policy rule
+//     (xpolicy.conf.d/sfeq.conf, read only at its start) that makes the
+//     equalizer's own stream "internal": without it the policy moves that
+//     stream on route changes and can silence or crash the sound service.
+//     So right after a fresh install the equalizer starts after a restart
+//     of the phone, and the app says so.
+//   - Calls, alarms, ringtones and system sounds are left alone.
 //   - D-Bus API on the session bus for the settings app: org.sfeq
 //     /org/sfeq State() -> JSON, Set(JSON).
 package main
@@ -63,6 +66,9 @@ var (
 	masterName = defaultMaster
 	// no usable output on this device: the equalizer cannot be loaded
 	unsupported atomic.Bool
+	// installed after the sound service started: the equalizer starts at
+	// the next restart of the phone
+	needsRestart atomic.Bool
 )
 
 func master() string {
@@ -135,18 +141,15 @@ func portSink() string {
 	return master()
 }
 
-// filterOnBluetooth: the equalizer's own stream plays on a Bluetooth sink.
-func filterOnBluetooth() bool {
-	out, err := pactl("list", "short", "sink-inputs")
-	if err != nil {
-		return false
-	}
+const btPrefix = "sink.sfeq_bt_"
+
+// btEqActive: an equalizer instance for Bluetooth headphones exists, so the
+// policy routes media to the headphones and the speaker is not the output.
+func btEqActive() bool {
 	sinkCacheAt = time.Time{}
-	sk := sinks()
-	for _, l := range strings.Split(out, "\n") {
-		f := strings.Fields(l)
-		if len(f) >= 4 && f[3] == "module-ladspa-sink.c" {
-			return strings.HasPrefix(sk[f[1]], "bluez_sink.")
+	for _, n := range sinks() {
+		if strings.HasPrefix(n, btPrefix) {
+			return true
 		}
 	}
 	return false
@@ -162,7 +165,7 @@ var reActivePort = regexp.MustCompile(`(?m)^\s+Active Port: (\S+)`)
 func checkOutput() {
 	out, err := pactl("list", "sinks")
 	spk := true
-	if filterOnBluetooth() {
+	if btEqActive() {
 		err = nil
 		out = ""
 		spk = false
@@ -244,7 +247,9 @@ func (api) State() (string, *dbus.Error) {
 		Speaker bool `json:"speaker"` // the phone's loudspeaker is the output (speaker protection applies unless turned off)
 		// no usable output on this device: the equalizer cannot work here
 		Unsupported bool `json:"unsupported"`
-	}{cur, sinkExists(), onSpeaker.Load(), unsupported.Load()}
+		// installed after the sound service started: restart the phone
+		Restart bool `json:"restart"`
+	}{cur, sinkExists(), onSpeaker.Load(), unsupported.Load(), needsRestart.Load()}
 	b, _ := json.Marshal(st)
 	return string(b), nil
 }
@@ -353,92 +358,142 @@ func inputs() []input {
 var routeMu sync.Mutex
 
 // route sends media streams through the equalizer on the output the policy
-// chose for them: the phone output (master) or a Bluetooth sink. The
-// equalizer's own stream is moved to that output first.
+// chose for them: the phone output through sink.sfeq, a Bluetooth sink
+// through its own instance, loaded here when missing. Equalizer streams
+// themselves are never moved.
 func route() {
 	routeMu.Lock()
 	defer routeMu.Unlock()
 	mu.Lock()
 	enabled := cur.Enabled
 	mu.Unlock()
-	sinkCacheAt = time.Time{} // a Bluetooth sink may have just come or gone
+	if !enabled {
+		return
+	}
+	sinkCacheAt = time.Time{}
 	sk := sinks()
 	if !sinkExists() {
 		return
 	}
-	isBT := func(idx string) bool { return strings.HasPrefix(sk[idx], "bluez_sink.") }
-	var filter *input
-	ins := inputs()
-	for i := range ins {
-		if ins[i].props["media.name"] == "sfeq-equalizer" {
-			filter = &ins[i]
+	// forget load failures of Bluetooth sinks that are gone
+	present := map[string]bool{}
+	for _, n := range sk {
+		present[n] = true
+	}
+	for bt := range failedBt {
+		if !present[bt] {
+			delete(failedBt, bt)
 		}
 	}
-	if filter == nil {
-		return
+	// one equalizer per Bluetooth sink
+	eqFor := map[string]string{} // output sink index -> equalizer sink name
+	if m, ok := sinkByName(master()); ok {
+		eqFor[m] = eqSink
 	}
-	home := func() {
-		// bring the equalizer home if its output went away (it is on
-		// sink.null then) or is no longer a known output; also when it is
-		// off, as streams may still play through it
-		if sk[filter.sink] != master() && !isBT(filter.sink) {
-			if m, ok := sinkByName(master()); ok {
-				moveInput(filter.id, m, "equalizer")
-			}
-		}
-	}
-	if !enabled {
-		home()
-		return
-	}
-	// media streams the policy put on an output the equalizer can serve
-	target := ""
-	var move []input
-	for _, in := range ins {
-		if in.id == filter.id || in.props["media.role"] == "filter" || strings.HasPrefix(in.props["media.name"], "LADSPA") {
+	loaded := false
+	for idx, n := range sk {
+		if !strings.HasPrefix(n, "bluez_sink.") {
 			continue
+		}
+		e := btEqName(n)
+		if _, ok := sinkByName(e); !ok {
+			if !loadBtEq(n, e) {
+				continue
+			}
+			loaded = true
+		}
+		eqFor[idx] = e
+	}
+	if loaded {
+		go checkOutput()
+	}
+	for _, in := range inputs() {
+		if in.props["media.name"] == "sfeq-equalizer" || in.props["media.role"] == "filter" || strings.HasPrefix(in.props["media.name"], "LADSPA") {
+			continue // an equalizer's own stream
 		}
 		if !eqGroups[in.props["policy.group"]] {
 			continue
 		}
-		if sk[in.sink] != master() && !isBT(in.sink) {
+		e, ok := eqFor[in.sink]
+		if !ok {
 			continue
 		}
-		if target == "" || isBT(in.sink) {
-			target = in.sink // Bluetooth wins: the policy routes to it when it is there
-		}
-		move = append(move, in)
-	}
-	if target == "" {
-		home()
-		return
-	}
-	if filter.sink != target {
-		if !moveInput(filter.id, target, "equalizer") {
-			return // keep the streams where they play rather than silence them
-		}
-	}
-	for _, in := range move {
-		if in.sink == target {
-			moveInput(in.id, eqSink, in.props["application.name"])
+		if _, err := pactl("move-sink-input", in.id, e); err != nil {
+			log.Printf("move %s (%s) to %s: %v", in.id, in.props["application.name"], e, err)
 		}
 	}
 }
 
-func moveInput(id, to, what string) bool {
-	if _, err := pactl("move-sink-input", id, to); err != nil {
-		log.Printf("move %s (%s) to %s: %v", id, what, to, err)
+// btEqName: sink.sfeq_bt_<device id> for bluez_sink.<device id>.<profile>
+func btEqName(bt string) string {
+	d := strings.TrimPrefix(bt, "bluez_sink.")
+	if i := strings.Index(d, "."); i >= 0 {
+		d = d[:i]
+	}
+	return btPrefix + d
+}
+
+// failedBt remembers Bluetooth sinks an equalizer could not be loaded for,
+// so a failure is not retried on every event while that sink exists.
+var failedBt = map[string]bool{}
+
+// loadBtEq loads an equalizer instance on a Bluetooth sink, with the same
+// plugin and stream name as the main one (so the policy rule applies), and
+// never before the policy rule is known to be loaded.
+func loadBtEq(bt, name string) bool {
+	if failedBt[bt] || needsRestart.Load() || !policyRuleLoaded() {
 		return false
 	}
-	if what == "equalizer" {
-		n := sinks()[to]
-		if n == "" {
-			n = to
-		}
-		log.Printf("equalizer now plays on %s", n)
-		go checkOutput() // speaker protection only while the speaker plays
+	args := loadArgs()
+	if args == nil {
+		return false
 	}
+	for i, a := range args {
+		switch {
+		case strings.HasPrefix(a, "sink_name="):
+			args[i] = "sink_name=" + name
+		case strings.HasPrefix(a, "sink_master="):
+			args[i] = "sink_master=" + bt
+		case strings.HasPrefix(a, "sink_properties="):
+			args[i] = "sink_properties=device.description=Equalizer_(Bluetooth)"
+		}
+	}
+	if _, err := pactl(append([]string{"load-module"}, args...)...); err != nil {
+		log.Printf("load equalizer on %s: %v", bt, err)
+		failedBt[bt] = true
+		return false
+	}
+	log.Printf("equalizer loaded on %s", bt)
+	sinkCacheAt = time.Time{}
 	return true
+}
+
+// release moves every stream that plays through an equalizer to the output
+// that equalizer plays on (used when the package is removed, so nothing
+// goes silent; the equalizer sinks stay loaded until the sound service
+// restarts or their Bluetooth sink goes away).
+func release() {
+	out, err := pactl("list", "sinks")
+	if err != nil {
+		return
+	}
+	var name string
+	to := map[string]string{} // equalizer sink name -> its output
+	for _, l := range strings.Split(out, "\n") {
+		t := strings.TrimSpace(l)
+		if n, ok := strings.CutPrefix(t, "Name: "); ok {
+			name = n
+		}
+		if m := reMaster.FindStringSubmatch(l); m != nil && (name == eqSink || strings.HasPrefix(name, btPrefix)) {
+			to[name] = m[1]
+		}
+	}
+	sk := sinks()
+	for _, in := range inputs() {
+		if dst, ok := to[sk[in.sink]]; ok && in.props["media.name"] != "sfeq-equalizer" {
+			_, _ = pactl("move-sink-input", in.id, dst)
+		}
+	}
 }
 
 // loadArgs returns the module name and arguments of the equalizer's
@@ -530,31 +585,17 @@ func detectMaster() string {
 	return ""
 }
 
-// ensureSink makes sure the equalizer sink exists, never unloading it.
-//   - It exists: learn which output it plays on.
-//   - The sound service started before paFile was installed (a fresh
-//     install): load it once with the arguments of paFile.
-//   - paFile's load failed because this device has no sink.deep_buffer:
-//     load it once with the detected main output instead.
-// A sound service that started after paFile with the default output present
-// has already run paFile; if the sink is missing then, loading failed there
-// and is not retried. The pid file of the sound service is written at its
-// start.
-func ensureSink() {
-	sinkCacheAt = time.Time{}
-	if sinkExists() {
-		unsupported.Store(false)
-		learnMaster()
-		return
-	}
-	args := loadArgs()
-	if args == nil {
-		return
-	}
-	pa, err := os.Stat(paFile)
-	if err != nil {
-		return
-	}
+// lastLoadTry is the start time of the sound service ensureSink last tried
+// to load the equalizer into.
+var lastLoadTry time.Time
+
+// policyFile is the policy rule that makes the equalizer's own stream
+// "internal". The policy module reads it only when the sound service starts.
+const policyFile = "/etc/pulse/xpolicy.conf.d/sfeq.conf"
+
+// soundServiceStart is when the running sound service started (its pid
+// file is written then), zero if unknown.
+func soundServiceStart() time.Time {
 	rt := os.Getenv("PULSE_RUNTIME_PATH")
 	if rt == "" {
 		rt = os.Getenv("XDG_RUNTIME_DIR")
@@ -563,14 +604,59 @@ func ensureSink() {
 		}
 		rt = filepath.Join(rt, "pulse")
 	}
-	pid, perr := os.Stat(filepath.Join(rt, "pid"))
-	freshInstall := perr != nil || changedAt(pa).After(pid.ModTime())
-	_, haveDefault := sinkByName(defaultMaster)
-	if haveDefault && !freshInstall {
+	if pid, err := os.Stat(filepath.Join(rt, "pid")); err == nil {
+		return pid.ModTime()
+	}
+	return time.Time{}
+}
+
+// policyRuleLoaded: the running sound service started after the policy
+// rule was installed, so it has read it.
+func policyRuleLoaded() bool {
+	fi, err := os.Stat(policyFile)
+	if err != nil {
+		return false
+	}
+	start := soundServiceStart()
+	return !start.IsZero() && !changedAt(fi).After(start)
+}
+
+// ensureSink makes sure the main equalizer sink exists, never unloading it.
+//   - It exists: learn which output it plays on.
+//   - The sound service started before the package was installed: it does
+//     not know the policy rule yet, so nothing is loaded live (that can
+//     silence or crash it on the next route change); the app asks for a
+//     restart of the phone.
+//   - It is missing although the sound service knows the rule (zz-sfeq.pa
+//     failed, for example because this device has no sink.deep_buffer):
+//     load it once on the default output, or on the detected main output.
+func ensureSink() {
+	sinkCacheAt = time.Time{}
+	if sinkExists() {
+		unsupported.Store(false)
+		needsRestart.Store(false)
+		learnMaster()
+		return
+	}
+	if !policyRuleLoaded() {
+		if !needsRestart.Swap(true) {
+			log.Printf("installed after the sound service started: the equalizer starts after a restart of the phone")
+		}
+		return
+	}
+	needsRestart.Store(false)
+	// one attempt per run of the sound service
+	if st := soundServiceStart(); st.Equal(lastLoadTry) {
+		return
+	} else {
+		lastLoadTry = st
+	}
+	args := loadArgs()
+	if args == nil {
 		return
 	}
 	m := defaultMaster
-	if !haveDefault {
+	if _, ok := sinkByName(defaultMaster); !ok {
 		m = detectMaster()
 		if m == "" {
 			if !unsupported.Swap(true) {
@@ -578,16 +664,16 @@ func ensureSink() {
 			}
 			return
 		}
-		for i, a := range args {
-			if strings.HasPrefix(a, "sink_master=") {
-				args[i] = "sink_master=" + m
-			}
+	}
+	for i, a := range args {
+		if strings.HasPrefix(a, "sink_master=") {
+			args[i] = "sink_master=" + m
 		}
 	}
 	if _, err := pactl(append([]string{"load-module"}, args...)...); err != nil {
 		log.Printf("load %s on %s: %v", eqSink, m, err)
 	} else {
-		log.Printf("loaded %s into the running sound service, on %s", eqSink, m)
+		log.Printf("loaded %s on %s", eqSink, m)
 		unsupported.Store(false)
 		setMaster(m)
 	}
@@ -637,7 +723,8 @@ func watch() {
 				if !ok {
 					break loop
 				}
-				if strings.Contains(l, "'change' on sink #") || strings.Contains(l, "on card") {
+				if strings.Contains(l, "'change' on sink #") || strings.Contains(l, "on card") ||
+					strings.Contains(l, "'remove' on sink #") || strings.Contains(l, "'new' on sink #") {
 					go checkOutput()
 				}
 				if strings.Contains(l, "sink-input") && (strings.Contains(l, "'new'") || strings.Contains(l, "'change'")) ||
@@ -660,6 +747,10 @@ func watch() {
 
 func main() {
 	log.SetFlags(0)
+	if len(os.Args) > 1 && os.Args[1] == "--release" {
+		release()
+		return
+	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		log.Fatal(err)
 	}
@@ -683,6 +774,9 @@ func main() {
 	log.Printf("sfeq: equalizer %s", map[bool]string{true: "on", false: "off"}[cur.Enabled])
 	go func() { // safety net in case an event was missed
 		for range time.Tick(15 * time.Second) {
+			if !sinkExists() {
+				ensureSink()
+			}
 			route()
 		}
 	}()
