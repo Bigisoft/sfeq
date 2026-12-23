@@ -7,15 +7,18 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+# the build job only reads the repo; only the small release job below may write
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   rpm:
     runs-on: ubuntu-24.04   # rpm 4.18 writes v4 packages, which Sailfish's rpm 4.16 reads
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: daemon/go.mod
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1, pinned
@@ -32,7 +35,7 @@ jobs:
           GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o ../src/sfeq .
       - name: Collect files
         run: |
-          cp config/sfeq.service config/sfeq-session config/zz-sfeq.pa config/sfeq-policy.conf app/sfeq.desktop app/icon.png src/ && cp update/* src/
+          cp config/sfeq.service config/sfeq-session config/zz-sfeq.pa config/sfeq-policy.conf config/zz-sfeq-voip.conf config/bluez5_discover_custom.pa topmenu/CallMusicSlider.qml topmenu/sfeq.json topmenu/sfeq-topmenu app/sfeq.desktop app/icon.png src/ && cp update/* src/
           cp app/qml/*.qml src/qml/
       - name: Build the RPM
         run: |
@@ -41,14 +44,36 @@ jobs:
             --define "_topdir $PWD/rpmbuild" --define "_sourcedir $PWD/src" \
             --define "ver $VER" rpm/sfeq.spec
           rpm -qpil --scripts rpmbuild/RPMS/aarch64/*.rpm
-      - uses: actions/upload-artifact@v4
+      - name: Checksums
+        run: |
+          cd rpmbuild/RPMS/aarch64
+          for f in *.rpm; do sha256sum "$f" > "$f.sha256"; done
+          cat *.rpm.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: rpm
-          path: rpmbuild/RPMS/aarch64/*.rpm
+          path: |
+            rpmbuild/RPMS/aarch64/*.rpm
+            rpmbuild/RPMS/aarch64/*.rpm.sha256
+
+  release:
+    needs: rpm
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rpm
+          path: out
       - name: Attach to the release
-        if: github.ref_type == 'tag'
         env:
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Equalizer ${GITHUB_REF_NAME#v}" --notes "See the README for what's new and how to install."
-          gh release upload "$GITHUB_REF_NAME" rpmbuild/RPMS/aarch64/*.rpm --clobber
+          # no --clobber on purpose: a rerun for a tag whose RPM is already published
+          # must fail, not replace it; to replace an asset on purpose, delete it from
+          # the release first
+          gh release upload "$GITHUB_REF_NAME" out/*.rpm out/*.rpm.sha256
