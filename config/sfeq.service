@@ -2,6 +2,9 @@
 Description=System-wide equalizer routing and settings (sfeq)
 After=pulseaudio.service
 Wants=pulseaudio.service
+# a start that keeps failing is given up after a few minutes, not retried forever
+StartLimitIntervalSec=300
+StartLimitBurst=30
 
 [Service]
 ExecStart=/usr/bin/sfeq

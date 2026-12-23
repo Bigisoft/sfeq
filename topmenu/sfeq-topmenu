@@ -1,0 +1,37 @@
+#!/bin/sh
+# Adds the "Music during call" slider to the top menu, right after the media
+# volume, unless it is already there. With "remove" it takes the
+# slider out again.
+#
+# Installed as /usr/lib/oneshot.d/sfeq-topmenu and always run as the phone
+# user, never as root: the package's %post runs it with
+# "add-oneshot --all-users --now", which runs it right away in the user's
+# session, or at the next login if that fails. The package's %preun runs it
+# with "remove" for each user when the package is erased.
+K=/desktop/lipstick-jolla-home/topmenu_shortcuts
+T=system_settings/look_and_feel/topmenu/sfeq/call_music
+A=system_settings/look_and_feel/sounds/volume
+
+[ "$(id -u)" -ne 0 ] || exit 1
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ]; then
+    s=/run/user/$(id -u)/dbus/user_bus_socket
+    [ -S "$s" ] || exit 1
+    export DBUS_SESSION_BUS_ADDRESS=unix:path=$s
+fi
+cur=$(dconf read "$K") || exit 1
+
+case "$1" in
+remove)
+    case "$cur" in *"'$T'"*) ;; *) exit 0 ;; esac
+    new=$(echo "$cur" | sed -e "s|, '$T'||" -e "s|'$T', ||" -e "s|\['$T'\]|@as []|")
+    ;;
+*)
+    case "$cur" in
+    ""|*"'$T'"*) exit 0 ;;
+    "@as []") new="['$T']" ;;
+    *"'$A'"*) new=$(echo "$cur" | sed "s|'$A'|'$A', '$T'|") ;;
+    *) new=$(echo "$cur" | sed "s|]\$|, '$T']|") ;;
+    esac
+    ;;
+esac
+dconf write "$K" "$new"

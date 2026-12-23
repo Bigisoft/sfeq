@@ -18,7 +18,16 @@ ApplicationWindow {
     property bool unsupported: false
     property bool needsRestart: false
     property bool onSpeaker: true
-    property bool speakerProtect: true
+    property bool onBluetooth: false
+    property bool btProtect: true
+    property bool hdVoice: false
+    property bool hdVoicePending: false
+    property bool hdVoiceRefused: false
+    // the settings were read from the service: only then may they be sent
+    property bool settingsOk: false
+    property bool appCall: false
+    property int callMusicLevel: -1
+    property string btCodec: ""
     property real stereoWidth: 0
     property real bass: 0
     property real loudness: 0
@@ -69,6 +78,8 @@ ApplicationWindow {
         service: "org.sfeq"
         path: "/org/sfeq"
         iface: "org.sfeq"
+        signalsEnabled: true
+        function callChanged(on) { app.appCall = on; app.refreshStatus() }
     }
 
     function load() {
@@ -83,12 +94,21 @@ ApplicationWindow {
             unsupported = s.unsupported === true
             needsRestart = s.restart === true
             onSpeaker = s.speaker !== false
-            speakerProtect = !s.noSpeakerProtect
+            onBluetooth = s.bluetooth === true
+            btProtect = !s.noBtProtect
+            hdVoice = s.hdVoice === true
+            hdVoicePending = s.hdVoicePending === true
+            hdVoiceRefused = s.hdVoiceRefused === true
+            appCall = s.appCall === true
+            if (typeof s.callMusicLevel === "number")
+                callMusicLevel = s.callMusicLevel
+            btCodec = s.btCodec || ""
             stereoWidth = s.width || 0
             bass = s.bass || 0
             loudness = s.loudness || 0
             enhancer = s.enhancer || "off"
             serviceUp = true
+            settingsOk = true
             loaded = true
         }, function () { serviceUp = false; loaded = true })
     }
@@ -101,7 +121,16 @@ ApplicationWindow {
             unsupported = s.unsupported === true
             needsRestart = s.restart === true
             onSpeaker = s.speaker !== false
+            onBluetooth = s.bluetooth === true
+            hdVoicePending = s.hdVoicePending === true
+            hdVoiceRefused = s.hdVoiceRefused === true
+            appCall = s.appCall === true
+            if (!callMusicSlider.down && typeof s.callMusicLevel === "number")
+                callMusicLevel = s.callMusicLevel
             serviceUp = true
+            // the service came up after the app: read its settings now
+            if (!settingsOk)
+                load()
         }, function () { serviceUp = false })
     }
     Timer {
@@ -112,7 +141,8 @@ ApplicationWindow {
     }
 
     function send() {
-        if (!loaded)
+        // never overwrite the service's settings with the app's defaults
+        if (!loaded || !settingsOk)
             return
         sendTimer.restart()
     }
@@ -123,7 +153,7 @@ ApplicationWindow {
         onTriggered: {
             var s = { "enabled": app.eqOn, "preamp": app.preamp, "gains": app.gains, "preset": app.preset,
                       "width": app.stereoWidth, "bass": app.bass, "loudness": app.loudness, "enhancer": app.enhancer,
-                      "noSpeakerProtect": !app.speakerProtect }
+                      "noBtProtect": !app.btProtect, "hdVoice": app.hdVoice, "btCodec": app.btCodec }
             if (app.custom)
                 s.custom = app.custom
             svc.typedCall("Set", [{ "type": "s", "value": JSON.stringify(s) }])
@@ -245,12 +275,12 @@ ApplicationWindow {
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: Theme.iconSizeSmall; height: width
                                     sourceSize.width: width; sourceSize.height: height
-                                    source: (app.onSpeaker ? "image://theme/icon-m-speaker" : "image://theme/icon-m-headphone")
+                                    source: (app.onSpeaker ? "image://theme/icon-m-speaker" : app.onBluetooth ? "image://theme/icon-m-bluetooth" : "image://theme/icon-m-headphone")
                                             + "?" + Theme.secondaryHighlightColor
                                 }
                                 Label {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: app.onSpeaker ? (app.speakerProtect ? "Speaker, protection on" : "Speaker, protection off") : "Headphones"
+                                    text: app.onSpeaker ? "Speaker, protection on" : app.onBluetooth ? (app.btProtect ? "Bluetooth, protection on" : "Bluetooth, protection off") : "Headphones"
                                     font.pixelSize: Theme.fontSizeExtraSmall
                                     color: Theme.secondaryHighlightColor
                                 }
@@ -383,24 +413,97 @@ ApplicationWindow {
                         }
                     }
 
-                    TextSwitch {
-                        text: "Speaker protection"
-                        description: "Keeps the phone's speaker from being damaged: filters out deep bass it cannot play and keeps peaks lower. Never applies to headphones or Bluetooth."
-                        enabled: app.eqOn
-                        opacity: enabled ? 1 : 0.5
-                        automaticCheck: false
-                        checked: app.speakerProtect
-                        onClicked: { app.speakerProtect = !app.speakerProtect; app.send() }
+                    Label {
+                        // the phone's speaker is always protected: no switch
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        topPadding: Theme.paddingMedium
+                        bottomPadding: Theme.paddingMedium
+                        color: Theme.highlightColor
+                        text: "Speaker protection: always on"
                     }
                     Label {
-                        // the speaker's limits, shown while the protection is off
-                        visible: !app.speakerProtect
                         x: Theme.horizontalPageMargin
                         width: parent.width - 2 * x
                         wrapMode: Text.Wrap
                         font.pixelSize: Theme.fontSizeExtraSmall
-                        color: Theme.errorColor
-                        text: "Risk of damaging the speaker. The phone's speaker cannot play bass below about 120 Hz. With protection off, that bass is still sent to it: you will not hear it, but it pushes the speaker beyond its limits, and at high volume with bass boosts it can distort, rattle and be damaged for good. Headphones and Bluetooth are not affected."
+                        color: Theme.secondaryHighlightColor
+                        text: "Keeps the phone's speaker from being damaged: deep bass it cannot play is filtered out and peaks are kept lower."
+                    }
+                    TextSwitch {
+                        text: "Bluetooth protection"
+                        description: "Keeps Bluetooth speakers and headphones from being overdriven: filters out the deepest rumble below about 35 Hz and keeps peaks lower. Wired headphones always get the full sound."
+                        enabled: app.eqOn
+                        opacity: enabled ? 1 : 0.5
+                        automaticCheck: false
+                        checked: app.btProtect
+                        onClicked: { app.btProtect = !app.btProtect; app.send() }
+                    }
+                    Label {
+                        // always shown; stands out while the protection is off
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        color: app.btProtect ? Theme.secondaryHighlightColor : Theme.errorColor
+                        text: "Warning: with Bluetooth protection off, the full deep bass and peaks go to your Bluetooth device. Small Bluetooth speakers cannot play the deepest bass: at high volume with bass boosts it pushes them beyond their limits, and they can distort, rattle and be damaged for good."
+                    }
+
+                    ComboBox {
+                        id: btCodecBox
+                        width: parent.width
+                        label: "Bluetooth music quality"
+                        readonly property var ids: ["", "sbc_xq_453", "sbc_xq_552"]
+                        // follows the setting also after the user picked a level
+                        Binding on currentIndex { value: Math.max(0, btCodecBox.ids.indexOf(app.btCodec)) }
+                        description: "Higher quality needs a stronger Bluetooth signal: if the music stutters or drops out, choose a lower level. Headphones that cannot play a level get the next lower one by themselves."
+                        menu: ContextMenu {
+                            MenuItem { text: "Standard (SBC)" }
+                            MenuItem { text: "High (SBC XQ 453 kbit/s)" }
+                            MenuItem { text: "Highest (SBC XQ 552 kbit/s)" }
+                        }
+                        onCurrentIndexChanged: {
+                            var id = ids[currentIndex]
+                            if (app.settingsOk && id !== app.btCodec) { app.btCodec = id; app.send() }
+                        }
+                    }
+
+                    // ---- calls
+                    SectionHeader { text: "Calls" }
+
+                    TextSwitch {
+                        text: "Bluetooth HD voice"
+                        description: "Calls on Bluetooth headphones in wideband (16 kHz) instead of 8 kHz, when the headphones support it: clearer voices both ways."
+                                     + (app.hdVoiceRefused ? " This phone's audio chip did not accept it: calls stay at 8 kHz."
+                                        : app.hdVoicePending ? " Restart the phone to apply the change." : "")
+                        automaticCheck: false
+                        checked: app.hdVoice
+                        onClicked: { app.hdVoice = !app.hdVoice; app.send(); pendingCheck.restart() }
+                        Timer { id: pendingCheck; interval: 600; onTriggered: app.refreshStatus() }
+                    }
+
+                    // only while an app call runs, like the top menu slider
+                    Slider {
+                        id: callMusicSlider
+                        visible: app.appCall
+                        width: parent.width
+                        label: "Music during call, % of its normal volume (the volume keys set the voices)"
+                        minimumValue: 0
+                        maximumValue: 100
+                        stepSize: 1
+                        value: app.callMusicLevel >= 0 ? app.callMusicLevel : 100
+                        valueText: Math.round(value) + "%"
+                        onValueChanged: if (down && !callMusicTimer.running) callMusicTimer.start()
+                        onDownChanged: if (!down) callMusicTimer.restart()
+                        Timer {
+                            id: callMusicTimer
+                            interval: 120
+                            onTriggered: {
+                                app.callMusicLevel = Math.round(callMusicSlider.value)
+                                svc.typedCall("SetCallMusic", [{ "type": "i", "value": app.callMusicLevel }])
+                            }
+                        }
                     }
 
                     // ---- fine tuning
@@ -471,7 +574,7 @@ ApplicationWindow {
                         topPadding: Theme.paddingMedium
                         color: Theme.secondaryColor
                         font.pixelSize: Theme.fontSizeExtraSmall
-                        text: "Works for Sailfish and Android apps on the speaker, on wired or USB headphones and on Bluetooth headphones. Calls are never changed. With speaker protection on, deep bass the speaker cannot play is filtered out on the speaker and peaks are kept lower to protect it."
+                        text: "Works for Sailfish and Android apps on the speaker, on wired or USB headphones and on Bluetooth headphones. The equalizer never changes calls. On the speaker, deep bass it cannot play is always filtered out and peaks are kept lower to protect it; on Bluetooth the same is done for the deepest rumble unless you turn Bluetooth protection off."
                     }
 
                     TextSwitch {

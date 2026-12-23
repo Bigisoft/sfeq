@@ -1,0 +1,218 @@
+package main
+
+// Bluetooth HD voice: wideband speech (mSBC, 16 kHz) for calls on
+// Bluetooth headphones instead of narrowband (CVSD, 8 kHz).
+//
+// Two parts must agree. PulseAudio's module-bluez5-discover offers mSBC to
+// ofono only with enable_msbc=true (Sailfish loads it with false), and the
+// audio chip must be told with the HAL parameter bt_wbs=on, or it decodes
+// the mSBC link as CVSD and plays a buzz. Nothing on Sailfish sends bt_wbs,
+// so this service does: when a Bluetooth card enters call mode it asks the
+// card which codec the headphones agreed to and sets bt_wbs to match; when
+// the call ends it sets bt_wbs=off.
+//
+// HD voice is off by default (a phone whose audio chip ignores bt_wbs would
+// buzz in every Bluetooth call). enable_msbc is chosen when the sound
+// service starts, by /etc/pulse/bluez5_discover_custom.pa (shipped by this
+// package): true only while the flag file ~/.config/sfeq/hdvoice exists. The flag is created when the user turns HD
+// voice on and the audio chip accepted a bt_wbs probe, and removed when the
+// user turns it off, on --release and on package erase; it survives stops
+// and restarts, because the sound service starts before this service. The
+// module is never reloaded live: unloading module-bluez5-discover crashes
+// this PulseAudio.
+
+import (
+	"context"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+var hd struct {
+	sync.Mutex
+	// last bt_wbs the audio chip accepted: "on", "off", or "" when unknown
+	// (start, sound service restart)
+	wbs     string
+	retries int // codec answer still pending for the call in progress
+}
+
+// halParam sends one key=value to the audio HAL through PulseAudio's
+// private D-Bus passthrough.
+func halParam(kv string) error {
+	rt := os.Getenv("XDG_RUNTIME_DIR")
+	if rt == "" {
+		rt = "/run/user/100000"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "dbus-send", "--print-reply", "--reply-timeout=3000",
+		"--address=unix:path="+rt+"/pulse/dbus-socket",
+		"--type=method_call", "/org/sailfishos/audiosystempassthrough",
+		"org.SailfishOS.AudioSystemPassthrough.set_parameters", "string:"+kv)
+	cmd.WaitDelay = 2 * time.Second
+	return cmd.Run()
+}
+
+var reCardBlock = regexp.MustCompile(`(?m)^\s+Name: (bluez_card\.\S+)\n(?s:.*?)^\s+Active Profile: (\S+)`)
+
+// btCallCard returns the Bluetooth card that is in call mode, if any.
+func btCallCard() string {
+	out, err := pactl("list", "cards")
+	if err != nil {
+		return ""
+	}
+	for _, blk := range strings.Split(out, "Card #") {
+		if m := reCardBlock.FindStringSubmatch(blk); m != nil {
+			if m[2] == "handsfree_head_unit" || m[2] == "headset_head_unit" {
+				return m[1]
+			}
+		}
+	}
+	return ""
+}
+
+// setWBS tells the audio chip; with hd held.
+func setWBS(v string) {
+	if hd.wbs == v {
+		return
+	}
+	if err := halParam("bt_wbs=" + v); err != nil {
+		log.Printf("hd voice: bt_wbs=%s: %v", v, err)
+		hd.wbs = "" // unknown now: the next check sends again
+		return
+	}
+	hd.wbs = v
+	log.Printf("hd voice: bt_wbs=%s", v)
+}
+
+// resetHDVoice: the sound service (and with it the audio chip) restarted,
+// what it was told is unknown.
+func resetHDVoice() {
+	hd.Lock()
+	hd.wbs = ""
+	hd.Unlock()
+}
+
+// checkHDVoice runs on every card event: it sets bt_wbs for a Bluetooth
+// call to match the codec the headphones agreed to, and off otherwise.
+func checkHDVoice() {
+	hd.Lock()
+	defer hd.Unlock()
+	card := btCallCard()
+	if card == "" {
+		hd.retries = 0
+		setWBS("off") // also after a crash or restart that left it unknown
+		return
+	}
+	// the codec is known once the audio link is set up, right after the
+	// profile change
+	codec := ""
+	for i := 0; i < 5 && codec == ""; i++ {
+		out, err := pactl("send-message", "/card/"+card+"/bluez", "get-codec")
+		if err == nil {
+			codec = strings.Trim(strings.TrimSpace(out), `"`)
+		}
+		if codec == "" {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	switch {
+	case strings.EqualFold(codec, "mSBC"):
+		hd.retries = 0
+		setWBS("on")
+	case codec != "":
+		hd.retries = 0
+		setWBS("off")
+	case hd.retries < 20:
+		// not known yet: leave the chip as it is and ask again soon
+		hd.retries++
+		time.AfterFunc(250*time.Millisecond, checkHDVoice)
+	default:
+		log.Printf("hd voice: no codec answer for %s", card)
+	}
+}
+
+var hdFlag = filepath.Join(dir, "hdvoice")
+
+// hdRefused: the last bt_wbs probe failed
+var hdRefused atomic.Bool
+
+// hdWanted: the user's choice (off by default)
+func hdWanted() bool {
+	mu.Lock()
+	defer mu.Unlock()
+	return cur.HDVoice
+}
+
+// applyHDFlag keeps the flag file in step with the user's choice; it takes
+// effect at the next start of the sound service. The flag is only created
+// when the audio chip accepts bt_wbs: one that does not would buzz.
+func applyHDFlag() {
+	if !hdWanted() {
+		_ = os.Remove(hdFlag)
+		return
+	}
+	if _, err := os.Stat(hdFlag); err == nil {
+		return
+	}
+	hd.Lock()
+	inCall := btCallCard() != ""
+	var err error
+	if !inCall {
+		err = halParam("bt_wbs=off")
+		if err == nil {
+			hd.wbs = "off"
+		}
+	}
+	hd.Unlock()
+	if inCall {
+		time.AfterFunc(10*time.Second, applyHDFlag) // probe after the call
+		return
+	}
+	if err != nil {
+		hdRefused.Store(true)
+		log.Printf("hd voice: the audio chip does not take bt_wbs (%v): staying narrowband", err)
+		return
+	}
+	hdRefused.Store(false)
+	if f, err := os.OpenFile(hdFlag, os.O_CREATE|os.O_WRONLY, 0644); err == nil {
+		f.Close()
+	}
+}
+
+// msbcLoaded: the running sound service offers mSBC.
+func msbcLoaded() bool {
+	out, err := pactl("list", "short", "modules")
+	if err != nil {
+		return false
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "module-bluez5-discover") {
+			return strings.Contains(l, "enable_msbc=true")
+		}
+	}
+	return false
+}
+
+// stopHDVoice, when the service stops: audio chip back to narrowband
+// unless a call is using it. The flag stays (see the top of this file).
+func stopHDVoice() {
+	hd.Lock()
+	defer hd.Unlock()
+	if btCallCard() == "" && hd.wbs != "off" {
+		setWBS("off")
+	}
+}
+
+// releaseHDVoice, for --release (package erase): no mSBC at the next sound
+// start.
+func releaseHDVoice() {
+	_ = os.Remove(hdFlag)
+	stopHDVoice()
+}

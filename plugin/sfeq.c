@@ -10,8 +10,16 @@
  *   [0] enabled (0 or 1)  [1] preamp dB  [2..11] band gains dB
  *   [12] stereo width 0..1  [13] bass enhancement 0..1  [14] loudness 0..1
  *   [15] on speaker (0/1): speaker protection on
- * The writer must update it in place and never truncate it (it is mmapped).
- * A missing or short file means bypass.
+ *   [16] on Bluetooth (0/1): Bluetooth protection on (optional: a file of
+ *        16 values, written by an older service, means off)
+ *   [17] call duck 0..1: how far the music is turned down during an app
+ *        call (0 = not at all, 1 = silent; optional, missing means 0). The
+ *        level changes smoothly over about 30 ms, after everything else, in
+ *        bypass too, so it can only ever make the music quieter.
+ * The file is kept open and read again 20 times a second (it is not mapped
+ * into memory: a file cut short under a mapping would kill the sound service
+ * with SIGBUS). A missing or short file means bypass; a file that was
+ * replaced by another one is found within a second.
  *
  * Chain: preamp -> 10 peaking filters (31 Hz .. 16 kHz, RBJ, Q 1.41)
  *   -> bass enhancement (harmonics of the 40-150 Hz band, so small speakers
@@ -22,13 +30,16 @@
  * active): 4th-order high-pass at 120 Hz after the bass enhancer (the tiny
  * speaker cannot play lower; boosting there only overdrives it), and the
  * limiter ceiling drops from 0 dB to about -1 dB.
+ * Bluetooth protection (while a Bluetooth device is the output, unless the
+ * user turned it off): the same filter at 35 Hz, below what headphones and
+ * most Bluetooth speakers play but where bass boosts push a small speaker's
+ * cone too far, and the same -1 dB ceiling.
  */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 
 /* ---- minimal LADSPA ABI (ladspa.h v1.1) ---- */
@@ -70,7 +81,10 @@ typedef struct _LADSPA_Descriptor {
 #define V_BASS 13
 #define V_LOUD 14
 #define V_SPK 15
-#define NVALUES 16
+#define V_BTP 16
+#define V_DUCK 17
+#define NVALUES 18
+#define NREQUIRED 16 /* values an older service writes */
 static const float freqs[NBANDS] = { 31.f, 62.f, 125.f, 250.f, 500.f, 1000.f, 2000.f, 4000.f, 8000.f, 16000.f };
 
 typedef struct { double b0, b1, b2, a1, a2; } coef_t;
@@ -86,7 +100,11 @@ typedef struct {
     double pre;           /* preamp, linear */
     double width, bass, loud;
     int spk;              /* speaker protection */
+    int btp;              /* Bluetooth protection */
     double ceil;          /* limiter ceiling */
+    double duck_to;       /* call level target, linear 0..1 */
+    double duck;          /* call level now (follows duck_to smoothly) */
+    double duck_k;        /* smoothing per sample */
     coef_t prot[2];
     state_t prot_s[2][2];
     coef_t c[NBANDS];
@@ -99,9 +117,9 @@ typedef struct {
     state_t side_hp_s;
     /* compressor */
     double env, gain, att, rel, thr_db, ratio, makeup_db;
-    float *map;
-    size_t maplen;
-    unsigned long since;
+    int fd;               /* the settings file, -1 while there is none */
+    float vals[NVALUES];  /* what it held at the last read; all zero = bypass */
+    unsigned long since_check, since_read;
 } eq_t;
 
 static void bands_path(char *out, size_t n) {
@@ -113,18 +131,34 @@ static void bands_path(char *out, size_t n) {
     memcpy(out + l, "/.config/sfeq/bands", 20);
 }
 
-static void try_map(eq_t *e) {
+/* once a second: open the settings file if none is open, or again if the
+   path now names another file (or none) */
+static void check_bands(eq_t *e) {
     char path[256];
-    struct stat st;
+    struct stat a, b;
     bands_path(path, sizeof path);
-    if (!path[0]) return;
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return;
-    if (fstat(fd, &st) == 0 && st.st_size >= (off_t)(NVALUES * sizeof(float))) {
-        void *m = mmap(NULL, NVALUES * sizeof(float), PROT_READ, MAP_SHARED, fd, 0);
-        if (m != MAP_FAILED) { e->map = m; e->maplen = NVALUES * sizeof(float); }
+    if (e->fd >= 0) {
+        if (path[0] && stat(path, &a) == 0 && fstat(e->fd, &b) == 0
+            && a.st_dev == b.st_dev && a.st_ino == b.st_ino) return;
+        close(e->fd);
+        e->fd = -1;
     }
-    close(fd);
+    if (!path[0]) return;
+    /* never wait on a FIFO or a device put in its place */
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return;
+    if (fstat(fd, &b) != 0 || !S_ISREG(b.st_mode)) { close(fd); return; }
+    e->fd = fd;
+}
+
+static void read_bands(eq_t *e) {
+    float v[NVALUES] = {0};
+    if (e->fd >= 0 && pread(e->fd, v, sizeof v, 0) >= (ssize_t)(NREQUIRED * sizeof(float))) {
+        for (int i = 0; i < NVALUES; i++) if (!isfinite(v[i])) v[i] = 0.f;
+        memcpy(e->vals, v, sizeof v);
+    } else {
+        memset(e->vals, 0, sizeof e->vals);
+    }
 }
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -176,10 +210,17 @@ static void make_coefs(eq_t *e, const float *v) {
     highpass(e, &e->bass_hp, 40.0);
     highpass(e, &e->harm_hp, 180.0);
     highpass(e, &e->side_hp, 200.0);
-    e->spk = v[V_SPK] >= 0.5f;
-    e->ceil = e->spk ? 0.89 : 1.0;
-    highpass_q(e, &e->prot[0], 120.0, 0.5412); /* 4th-order Butterworth */
-    highpass_q(e, &e->prot[1], 120.0, 1.3066);
+    int spk = v[V_SPK] >= 0.5f;
+    int btp = !spk && v[V_BTP] >= 0.5f;
+    /* a filter switched in or retuned starts from rest, not from the old
+       filter's memory (that would click) */
+    if (spk != e->spk || btp != e->btp) memset(e->prot_s, 0, sizeof e->prot_s);
+    e->spk = spk;
+    e->btp = btp;
+    e->ceil = (e->spk || e->btp) ? 0.89 : 1.0;
+    double pf = e->spk ? 120.0 : 35.0;
+    highpass_q(e, &e->prot[0], pf, 0.5412); /* 4th-order Butterworth */
+    highpass_q(e, &e->prot[1], pf, 1.3066);
     /* compressor: more amount = lower threshold, higher ratio, more make-up */
     e->thr_db = -8.0 - 22.0 * e->loud;
     e->ratio = 1.0 + 3.0 * e->loud;
@@ -187,6 +228,7 @@ static void make_coefs(eq_t *e, const float *v) {
     e->att = exp(-1.0 / (0.005 * e->rate));
     e->rel = exp(-1.0 / (0.200 * e->rate));
     e->active = v[V_EN] >= 0.5f && (e->eq || e->width > 0 || e->bass > 0 || e->loud > 0);
+    e->duck_to = 1.0 - clampf(v[V_DUCK], 0.f, 1.f);
     memcpy(e->cur, v, sizeof e->cur);
     e->have = 1;
 }
@@ -197,7 +239,10 @@ static LADSPA_Handle instantiate(const LADSPA_Descriptor *d, unsigned long rate)
     if (!e) return NULL;
     e->rate = (double)rate;
     e->gain = 1.0;
-    try_map(e);
+    e->duck = e->duck_to = 1.0;
+    e->duck_k = 1.0 - exp(-1.0 / (0.010 * e->rate)); /* ~30 ms to settle */
+    e->fd = -1;
+    check_bands(e);
     return e;
 }
 
@@ -227,25 +272,28 @@ static inline double softlimit(double x, double c) {
 
 static void run(LADSPA_Handle h, unsigned long n) {
     eq_t *e = h;
-    float v[NVALUES];
-    if (!e->map) {
-        e->since += n;
-        if (e->since > (unsigned long)e->rate) { e->since = 0; try_map(e); } /* retry once a second */
-    }
-    if (e->map) {
-        memcpy(v, e->map, sizeof v);
-        for (int i = 0; i < NVALUES; i++) if (!isfinite(v[i])) v[i] = 0.f;
-    } else {
-        memset(v, 0, sizeof v);
-    }
-    if (!e->have || memcmp(v, e->cur, sizeof v) != 0) make_coefs(e, v);
+    e->since_check += n;
+    e->since_read += n;
+    if (e->since_check > (unsigned long)e->rate) { e->since_check = 0; check_bands(e); }
+    if (!e->have || e->since_read >= (unsigned long)e->rate / 20) { e->since_read = 0; read_bands(e); }
+    if (!e->have || memcmp(e->vals, e->cur, sizeof e->cur) != 0) make_coefs(e, e->vals);
 
     const LADSPA_Data *inl = e->port[0], *inr = e->port[1];
     LADSPA_Data *outl = e->port[2], *outr = e->port[3];
     if (!inl || !inr || !outl || !outr) return;
     if (!e->active) {
-        if (outl != inl) memcpy(outl, inl, n * sizeof *inl);
-        if (outr != inr) memcpy(outr, inr, n * sizeof *inr);
+        if (e->duck_to >= 1.0 && e->duck >= 0.9999) {
+            e->duck = 1.0;
+            if (outl != inl) memcpy(outl, inl, n * sizeof *inl);
+            if (outr != inr) memcpy(outr, inr, n * sizeof *inr);
+            return;
+        }
+        for (unsigned long i = 0; i < n; i++) {
+            e->duck += (e->duck_to - e->duck) * e->duck_k;
+            double il = isfinite(inl[i]) ? inl[i] : 0.0, ir = isfinite(inr[i]) ? inr[i] : 0.0;
+            outl[i] = (LADSPA_Data)(il * e->duck);
+            outr[i] = (LADSPA_Data)(ir * e->duck);
+        }
         return;
     }
     const double makeup = pow(10.0, e->makeup_db / 20.0);
@@ -268,7 +316,7 @@ static void run(LADSPA_Handle h, unsigned long n) {
             double add = 1.6 * e->bass * harm + 0.25 * e->bass * lows; /* harmonics plus a little real bass */
             l += add; r += add;
         }
-        if (e->spk) {
+        if (e->spk || e->btp) {
             l = bq(&e->prot[1], &e->prot_s[0][1], bq(&e->prot[0], &e->prot_s[0][0], l));
             r = bq(&e->prot[1], &e->prot_s[1][1], bq(&e->prot[0], &e->prot_s[1][0], r));
         }
@@ -292,14 +340,15 @@ static void run(LADSPA_Handle h, unsigned long n) {
             activate(e);
             l = r = 0.0;
         }
-        outl[i] = (LADSPA_Data)softlimit(l, e->ceil);
-        outr[i] = (LADSPA_Data)softlimit(r, e->ceil);
+        e->duck += (e->duck_to - e->duck) * e->duck_k;
+        outl[i] = (LADSPA_Data)(softlimit(l, e->ceil) * e->duck);
+        outr[i] = (LADSPA_Data)(softlimit(r, e->ceil) * e->duck);
     }
 }
 
 static void cleanup(LADSPA_Handle h) {
     eq_t *e = h;
-    if (e->map) munmap(e->map, e->maplen);
+    if (e->fd >= 0) close(e->fd);
     free(e);
 }
 
@@ -313,7 +362,8 @@ static const LADSPA_PortRangeHint phints[4] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0
 static const LADSPA_Descriptor desc = {
     .UniqueID = 0x5fe0,
     .Label = "sfeq",
-    .Properties = LADSPA_PROPERTY_HARD_RT_CAPABLE,
+    /* not hard real-time: run() reads the settings file */
+    .Properties = 0,
     .Name = "Sailfish equalizer and enhancer",
     .Maker = "sfeq",
     .Copyright = "MIT",

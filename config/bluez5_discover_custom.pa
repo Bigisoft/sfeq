@@ -1,0 +1,12 @@
+# sfeq: Bluetooth HD voice. Sailfish's default_sailfish.pa includes this file
+# instead of its own module-bluez5-discover line. Wideband speech (mSBC) is
+# offered to headphones only while the equalizer service's flag file exists;
+# the service creates it when the user turns HD voice on and tells the audio
+# chip to match in every call, and removing the package deletes it.
+# Otherwise this is exactly Sailfish's own line. Read when the sound service
+# starts. No nested .ifexists: this PulseAudio refuses to start with them.
+.ifexists /home/defaultuser/.config/sfeq/hdvoice
+load-module module-bluez5-discover headset=droid enable_msbc=true
+.else
+load-module module-bluez5-discover headset=droid enable_msbc=false
+.endif

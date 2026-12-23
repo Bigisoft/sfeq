@@ -1,0 +1,14 @@
+{
+    "entries": [
+        {
+            "path": "system_settings/look_and_feel/topmenu/sfeq/call_music",
+            "type": "custom",
+            "title": "Music during call",
+            "icon": "image://theme/icon-m-media-songs",
+            "params": {
+                "source": "/usr/share/sfeq/topmenu/CallMusicSlider.qml",
+                "type": "list"
+            }
+        }
+    ]
+}

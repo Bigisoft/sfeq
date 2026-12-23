@@ -24,14 +24,17 @@ Requires:   nemo-qml-plugin-configuration-qt5
 Requires:   python3-base
 Requires:   glib2
 Requires:   dconf
+Requires(post): oneshot
 
 %description
 Equalizer adds a system-wide 10-band equalizer and a sound enhancer (wider
 stereo, richer bass, loudness) to Sailfish OS, for Sailfish and Android
-apps, with speaker protection on the phone's own speaker. A LADSPA plugin
-processes the audio inside PulseAudio, a user service routes the streams
-and keeps the settings, and the Silica app sets them. Calls are never
-changed. Made for Jolla phones.
+apps, with speaker protection on the phone's own speaker and optional
+protection on Bluetooth. A LADSPA plugin processes the audio inside
+PulseAudio, a user service routes the streams and keeps the settings, and
+the Silica app sets them. The equalizer never changes calls. Also: better
+audio for app calls (Discord and others), optional Bluetooth HD voice for
+calls and a higher Bluetooth music quality. Made for Jolla phones.
 
 %install
 rm -rf %{buildroot}
@@ -41,6 +44,12 @@ install -D -m 755 %{_sourcedir}/sfeq-session %{buildroot}/usr/libexec/sfeq/sfeq-
 install -D -m 644 %{_sourcedir}/sfeq.service %{buildroot}/usr/lib/systemd/user/sfeq.service
 install -D -m 644 %{_sourcedir}/zz-sfeq.pa %{buildroot}/etc/pulse/default_sailfish.pa.d/zz-sfeq.pa
 install -D -m 644 %{_sourcedir}/sfeq-policy.conf %{buildroot}/etc/pulse/xpolicy.conf.d/sfeq.conf
+install -D -m 644 %{_sourcedir}/zz-sfeq-voip.conf %{buildroot}/etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf
+install -D -m 644 %{_sourcedir}/bluez5_discover_custom.pa %{buildroot}/etc/pulse/bluez5_discover_custom.pa
+install -D -m 644 %{_sourcedir}/CallMusicSlider.qml %{buildroot}/usr/share/sfeq/topmenu/CallMusicSlider.qml
+install -D -m 644 %{_sourcedir}/sfeq.json %{buildroot}/usr/share/jolla-settings/entries/sfeq.json
+install -D -m 755 %{_sourcedir}/sfeq-topmenu %{buildroot}/usr/lib/oneshot.d/sfeq-topmenu
+install -d -m 755 %{buildroot}/var/lib/sfeq
 install -d %{buildroot}/usr/share/sfeq/qml
 install -m 644 %{_sourcedir}/qml/*.qml %{buildroot}/usr/share/sfeq/qml/
 install -m 644 %{_sourcedir}/icon.png %{buildroot}/usr/share/sfeq/icon.png
@@ -84,6 +93,14 @@ if [ "$1" -eq 1 ]; then
 else
     /usr/libexec/sfeq/sfeq-session restart
 fi
+# "Music during call" top menu slider: a per-user dconf setting, so it is
+# written by the user, not by root: now if a session runs, else at the next
+# login. Once per phone (also for an update from a version without it); if
+# the user removes the slider later it stays removed across updates.
+if [ ! -e /var/lib/sfeq/topmenu-added ]; then
+    add-oneshot --all-users --now sfeq-topmenu >/dev/null 2>&1 || :
+    touch /var/lib/sfeq/topmenu-added
+fi
 exit 0
 
 %preun
@@ -99,12 +116,29 @@ fi
 if [ "$1" -eq 0 ]; then
     /usr/libexec/sfeq/sfeq-session stop
     systemctl --global disable sfeq.service >/dev/null 2>&1 || :
+    # take the slider out of each user's top menu, as that user, and drop
+    # a run of the job that is still waiting for a login
+    for u in $(getent group users | cut -d: -f4 | tr ',' ' '); do
+        su -l "$u" -c '/usr/lib/oneshot.d/sfeq-topmenu remove' >/dev/null 2>&1 || :
+    done
+    rm -f /etc/oneshot.d/*/sfeq-topmenu /var/lib/sfeq/topmenu-added
+fi
+exit 0
+
+%postun
+# erase: no Bluetooth HD voice at the next start of the sound service (the
+# running one keeps its setting until the phone restarts). The app-call
+# routing and this package's bluez5_discover_custom.pa are package files
+# and are already gone.
+if [ "$1" -eq 0 ]; then
+    rm -f /home/*/.config/sfeq/hdvoice
 fi
 exit 0
 
 %files
 %dir /usr/libexec/%{name}
 /usr/libexec/%{name}/sfupdate-check
+/usr/libexec/%{name}/sfeq-session
 /usr/lib/systemd/user/%{name}-update.service
 /usr/lib/systemd/user/%{name}-update.timer
 %dir /usr/share/sfupdate
@@ -114,9 +148,14 @@ exit 0
 /usr/bin/sfeq
 %dir /usr/lib64/ladspa
 /usr/lib64/ladspa/sfeq.so
-/usr/libexec/sfeq
 /usr/lib/systemd/user/sfeq.service
 /etc/pulse/default_sailfish.pa.d/zz-sfeq.pa
 /etc/pulse/xpolicy.conf.d/sfeq.conf
+/etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf
+# plain %%config: fixed versions replace it on update
+%config /etc/pulse/bluez5_discover_custom.pa
 /usr/share/sfeq
 /usr/share/applications/sfeq.desktop
+/usr/share/jolla-settings/entries/sfeq.json
+/usr/lib/oneshot.d/sfeq-topmenu
+%dir /var/lib/sfeq
