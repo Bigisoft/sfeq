@@ -5,6 +5,9 @@ name: rpm
 on:
   push:
     tags: ['v*']
+  # a test build for every pull request into main (no release)
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 # the build job only reads the repo; only the small release job below may write
