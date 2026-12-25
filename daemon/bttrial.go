@@ -71,10 +71,11 @@ type trialView struct {
 // levelKbps is the bitrate of the levels that need a trial.
 var levelKbps = map[string]int64{"sbc_xq_552": 552, "sbc_xq_453": 453}
 
-// a2dpMaxKbps: the two-channel bitrate up to which A2DP 1.2 asked every
-// device to play SBC. A device cannot say in its capabilities that it stops
-// there: the bitpool limit it gives counts per channel in dual channel mode.
-const a2dpMaxKbps = 512
+// carefulKbps: a level above this must prove itself on a device before it
+// is used there without the user's choice. A headset hung at 552 kbit/s and
+// played at 453; the cause is not known. (512 is given as the old A2DP limit
+// for two channels.)
+const carefulKbps = 512
 
 var reSinkState = regexp.MustCompile(`(?m)^\s+State: (\S+)`)
 

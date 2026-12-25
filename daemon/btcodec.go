@@ -9,8 +9,8 @@ package main
 //  1. the user's level for this device, if set;
 //  2. else Standard if the device is in the quirks list (it accepts SBC XQ
 //     but plays it as noise, see quirks.go);
-//  3. else the default level for all devices, but one above the bitrate
-//     that A2DP devices had to support only if it worked on this device;
+//  3. else the default level for all devices, but the highest
+//     one only if it worked on this device;
 //  4. then lower, past the levels this device refused and past SBC XQ if
 //     its capabilities lack dual channel (when BlueZ tells them); Standard
 //     if it gave no sound at that level (see bttrial.go).
@@ -72,8 +72,7 @@ type btDeviceState struct {
 	Choice   string `json:"choice"` // the user's level for it, "" follows the default
 	Reason   string `json:"reason"` // default, choice, quirk, refused, nodual, failed or unproven
 	// a higher level is known not to work: "quirk" (the list) or "failed"
-	// (tried here); "limit": the highest one is above what headphones must
-	// be able to play and has not been proven here
+	// (tried here); "limit": the highest one has not been proven here
 	Warn string `json:"warn,omitempty"`
 	card string // the card it was read from
 }
@@ -190,7 +189,7 @@ func pickTarget(in btTargetIn) (string, string) {
 	if codecRank(t) < 0 {
 		t = "sbc"
 	}
-	if why == "default" && levelKbps[t] > a2dpMaxKbps && !slices.Contains(in.proven, t) {
+	if why == "default" && levelKbps[t] > carefulKbps && !slices.Contains(in.proven, t) {
 		t, why = btCodecs[codecRank(t)+1], "unproven"
 	}
 	for t != "sbc" {

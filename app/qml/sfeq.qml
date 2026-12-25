@@ -199,7 +199,7 @@ ApplicationWindow {
         var why = btDev.reason === "quirk" ? "Kept at Standard: this speaker is known to play higher levels as noise."
                 : btDev.reason === "refused" ? "Kept lower: this speaker refused a higher level."
                 : btDev.reason === "failed" ? "Kept at Standard: a higher level gave no sound on this device."
-                : btDev.reason === "unproven" ? "Kept at High: the highest level can make headphones hang. You can still choose it for this device."
+                : btDev.reason === "unproven" ? "Kept at High: the highest level has not been proven on this device. You can still choose it for this device."
                 : btDev.reason === "nodual" ? "Kept at Standard: this speaker cannot play the higher levels."
                 : ""
         return why ? t + " " + why : t
@@ -256,7 +256,7 @@ ApplicationWindow {
                     wrapMode: Text.Wrap
                     color: Theme.highlightColor
                     text: warn === "failed" ? "A higher level gave no sound on " + deviceName + " before. It may go silent and not connect again until you put the headphones in their case and take them out, or even remove the device and pair it again. If it fails again, it goes back to Standard by itself."
-                        : warn === "limit" ? "The highest level sends more than many headphones can take. " + deviceName + " may go silent and hang until you put the headphones in their case and take them out, or even remove the device and pair it again. High (453 kbit/s) is safer. If it fails, it goes back to Standard by itself."
+                        : warn === "limit" ? "The highest level has not been proven on " + deviceName + " yet. Some headphones went silent at it and hung until they were put in their case and taken out, or even removed and paired again. If it fails, it goes back to Standard by itself."
                                  : deviceName + " is known to play the higher levels as noise. Turn the volume down before you try."
                 }
             }
