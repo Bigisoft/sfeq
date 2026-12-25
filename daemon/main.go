@@ -330,10 +330,38 @@ func (api) Set(js string) *dbus.Error {
 
 // ---------- routing ----------
 
+// cLocaleEnv returns env with every locale variable replaced by the C
+// locale. pactl translates its labels and event lines ("Sink #", "Event
+// 'new' on ...") into the phone's language, and the parsers here read them.
+func cLocaleEnv(env []string) []string {
+	out := make([]string, 0, len(env)+2)
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		if k == "LANG" || k == "LANGUAGE" || strings.HasPrefix(k, "LC_") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "LC_ALL=C", "LANG=C")
+}
+
+// pactlCommand builds a pactl run in the C locale; ctx may be nil for the
+// long-running subscribe.
+func pactlCommand(ctx context.Context, args ...string) *exec.Cmd {
+	var cmd *exec.Cmd
+	if ctx == nil {
+		cmd = exec.Command("pactl", args...)
+	} else {
+		cmd = exec.CommandContext(ctx, "pactl", args...)
+	}
+	cmd.Env = cLocaleEnv(os.Environ())
+	return cmd
+}
+
 func pactl(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "pactl", args...)
+	cmd := pactlCommand(ctx, args...)
 	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.Output()
 	return string(out), err
@@ -749,7 +777,7 @@ func sinkByName(name string) (string, bool) {
 // streams; it restarts pactl subscribe when the sound service restarts.
 func watch() {
 	for {
-		cmd := exec.Command("pactl", "subscribe")
+		cmd := pactlCommand(nil, "subscribe")
 		out, err := cmd.StdoutPipe()
 		if err == nil {
 			err = cmd.Start()
