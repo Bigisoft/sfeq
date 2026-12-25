@@ -7,6 +7,8 @@ StartLimitIntervalSec=300
 StartLimitBurst=30
 
 [Service]
+# pactl output is parsed; keep it untranslated (the service also sets it per call)
+Environment=LC_ALL=C
 ExecStart=/usr/bin/sfeq
 Restart=always
 RestartSec=5
