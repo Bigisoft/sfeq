@@ -52,10 +52,7 @@ import (
 
 const (
 	eqSink = "sink.sfeq"
-	// the output the .pa file attaches the equalizer to on current Jolla
-	// phones; other devices may name their main output differently
-	defaultMaster = "sink.deep_buffer"
-	nBands        = 10
+	nBands = 10
 	// The sound service runs this file at its start; it holds the
 	// load-module line of the equalizer sink.
 	paFile = "/etc/pulse/default_sailfish.pa.d/zz-sfeq.pa"
@@ -63,11 +60,11 @@ const (
 
 // master is the phone's own output the equalizer plays on when no
 // Bluetooth headphones are in use: the one the equalizer sink was loaded
-// with (read from the sink, see learnMaster), or the detected main output
-// of the device. Guarded by masterMu.
+// with (read from the sink, see learnMaster), or the output found at run
+// time (see findMaster); "" until known. Guarded by masterMu.
 var (
 	masterMu   sync.Mutex
-	masterName = defaultMaster
+	masterName string
 	// no usable output on this device: the equalizer cannot be loaded
 	unsupported atomic.Bool
 	// installed after the sound service started: the equalizer starts at
@@ -712,38 +709,6 @@ func learnMaster() {
 
 var reMaster = regexp.MustCompile(`(?m)^\s+device\.master_device = "([^"]+)"`)
 
-// detectMaster picks the device's main output when the default one does not
-// exist: a known name first, then the first Android (droid) output that is
-// not a special-purpose one. "" when there is none.
-func detectMaster() string {
-	out, err := pactl("list", "short", "sinks")
-	if err != nil {
-		return ""
-	}
-	type sk struct{ name, driver string }
-	var all []sk
-	for _, l := range strings.Split(out, "\n") {
-		f := strings.Fields(l)
-		if len(f) >= 3 {
-			all = append(all, sk{f[1], f[2]})
-		}
-	}
-	for _, want := range []string{defaultMaster, "sink.primary_output", "sink.primary"} {
-		for _, k := range all {
-			if k.name == want {
-				return k.name
-			}
-		}
-	}
-	special := regexp.MustCompile(`(?i)fast|low_latency|voip|raw|offload|mmap|haptic|call|incall|hfp|usb`)
-	for _, k := range all {
-		if strings.Contains(k.driver, "droid") && strings.HasPrefix(k.name, "sink.") && !special.MatchString(k.name) {
-			return k.name
-		}
-	}
-	return ""
-}
-
 // lastLoadTry is the start time of the sound service ensureSink last tried
 // to load the equalizer into.
 var lastLoadTry time.Time
@@ -788,7 +753,7 @@ func policyRuleLoaded() bool {
 //     restart of the phone.
 //   - It is missing although the sound service knows the rule (zz-sfeq.pa
 //     failed, for example because this device has no sink.deep_buffer):
-//     load it once on the default output, or on the detected main output.
+//     load it once on the output found at run time (findMaster).
 func ensureSink() {
 	sinkCacheAt = time.Time{}
 	if sinkExists() {
@@ -814,15 +779,12 @@ func ensureSink() {
 	if args == nil {
 		return
 	}
-	m := defaultMaster
-	if _, ok := sinkByName(defaultMaster); !ok {
-		m = detectMaster()
-		if m == "" {
-			if !unsupported.Swap(true) {
-				log.Printf("no usable phone output found: the equalizer cannot be loaded on this device")
-			}
-			return
+	m := findMaster()
+	if m == "" {
+		if !unsupported.Swap(true) {
+			log.Printf("no usable phone output found: the equalizer cannot be loaded on this device")
 		}
+		return
 	}
 	for i, a := range args {
 		if strings.HasPrefix(a, "sink_master=") {

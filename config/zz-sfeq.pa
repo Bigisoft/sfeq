@@ -3,6 +3,12 @@
 # arguments) and never unloaded (removing it live crashes the droid sinks). Off = the
 # plugin passes audio through. .nofail: a problem here never stops the sound
 # service from starting.
+# sink_master: the sink current Jolla phones play media on. A .pa file runs
+# before any stream exists and cannot find out where the policy puts media,
+# so this is only a start-time attempt: on a phone without this sink the
+# line fails harmlessly and sfeq.service loads the same line live on the
+# output it finds at run time (where media streams play, else the default
+# sink, else the main droid output).
 .nofail
 .ifexists /usr/lib64/ladspa/sfeq.so
 load-module module-ladspa-sink sink_name=sink.sfeq sink_master=sink.deep_buffer plugin=/usr/lib64/ladspa/sfeq.so label=sfeq sink_properties=device.description=Equalizer sink_input_properties=media.name=sfeq-equalizer
