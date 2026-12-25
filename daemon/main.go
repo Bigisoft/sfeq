@@ -806,6 +806,9 @@ func watch() {
 					strings.Contains(l, "'remove' on sink #") || strings.Contains(l, "'new' on sink #") {
 					go checkOutput()
 				}
+				if strings.Contains(l, "on card") || strings.Contains(l, "on sink-input") || strings.Contains(l, "'remove' on sink #") {
+					watchLost()
+				}
 				if strings.Contains(l, "on card") {
 					go checkHDVoice()
 					go checkBtCodec()
@@ -884,6 +887,7 @@ func main() {
 		n := 0
 		for range time.Tick(5 * time.Second) {
 			watchdog()
+			checkLost()
 			// safety net in case an event was missed; the move memory keeps
 			// it from moving a stream the policy put back
 			if n++; n%6 == 0 {
