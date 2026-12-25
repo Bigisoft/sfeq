@@ -7,18 +7,20 @@ package main
 // GStreamer players (the media player, flowplayer) then stall.
 //
 // So around a switch:
-//  1. media players that play are paused over MPRIS (always, not only as
-//     a fallback: the switch is silent for about a second anyway, and a
-//     paused player cannot stall or play out of the phone's speaker);
-//  2. the streams on the Bluetooth sink, among them the equalizer
+//  1. the streams on the Bluetooth sink, among them the equalizer
 //     instance's own stream (so that instance and the players on it
 //     survive), are parked on a silent stand-in sink;
-//  3. the switch runs;
-//  4. once the card's new sink exists they are moved onto it; if it does
-//     not come back in time, onto the phone's output, so nothing stays
-//     parked; if the switch was refused, back onto the old sink;
-//  5. the stand-in is unloaded and the paused players resume.
-// Apps without MPRIS (Android apps) are covered by the parking alone.
+//  2. the switch runs;
+//  3. once the card's new sink exists they are moved onto it; if it does
+//     not come back in time, the players are paused (MPRIS), as when
+//     headphones are pulled out, and the streams go onto the phone's
+//     output, so nothing stays parked; if the switch was refused, back
+//     onto the old sink;
+//  4. the stand-in is unloaded.
+// The players are not paused for the switch itself: mpris-proxy passes
+// every pause and play on to the headphones (AVRCP), which would get them
+// in the middle of their switch. About a second of the music goes to the
+// stand-in instead, unheard.
 
 import (
 	"context"
@@ -35,7 +37,6 @@ type parkOps struct {
 	pactl   func(args ...string) (string, error)
 	playing func() []string // MPRIS players that play now
 	pause   func(name string) error
-	play    func(name string) error
 	sleep   func(time.Duration)
 	timeout time.Duration // how long to wait for the new sink
 	phone   func() string // the phone's own output
@@ -52,25 +53,9 @@ func btSinkOf(sk []sinkInfo, card string) (sinkInfo, bool) {
 	return sinkInfo{}, false
 }
 
-// keepPlaying runs change (a switch of card) with the streams parked and
-// the players paused; it returns change's error.
+// keepPlaying runs change (a switch of card) with the streams parked; it
+// returns change's error.
 func keepPlaying(o parkOps, card string, change func() error) error {
-	paused := []string{}
-	for _, p := range o.playing() {
-		if err := o.pause(p); err == nil {
-			paused = append(paused, p)
-		}
-	}
-	defer func() {
-		for _, p := range paused {
-			if err := o.play(p); err != nil {
-				log.Printf("bluetooth switch: resume %s: %v", p, err)
-			}
-		}
-	}()
-	if len(paused) > 0 {
-		o.sleep(200 * time.Millisecond) // let the players cork their streams
-	}
 	out, err := o.pactl("list", "sinks")
 	if err != nil {
 		return change()
@@ -122,7 +107,13 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 		}
 		if dst == "" {
 			dst = o.phone()
-			log.Printf("bluetooth switch: %s did not come back, moving the music to %s", card, dst)
+			log.Printf("bluetooth switch: %s did not come back, pausing the music and moving it to %s", card, dst)
+			for _, p := range o.playing() {
+				if err := o.pause(p); err != nil {
+					log.Printf("bluetooth switch: pause %s: %v", p, err)
+				}
+			}
+			o.sleep(200 * time.Millisecond) // let the players cork their streams
 		}
 	}
 	// move back what is still parked
@@ -200,7 +191,6 @@ func liveParkOps() parkOps {
 		pactl:   pactl,
 		playing: mprisPlaying,
 		pause:   func(n string) error { return mprisCall(n, "Pause") },
-		play:    func(n string) error { return mprisCall(n, "Play") },
 		sleep:   time.Sleep,
 		timeout: 5 * time.Second,
 		phone:   phoneOutput,
