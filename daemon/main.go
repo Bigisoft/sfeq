@@ -1,10 +1,11 @@
 // sfeq: user service for the Sailfish OS system-wide equalizer and enhancer.
 //
 //   - Keeps the equalizer settings (~/.config/sfeq/settings.json) and writes
-//     them for the LADSPA plugin to ~/.config/sfeq/bands: 17 little-endian
+//     them for the LADSPA plugin to ~/.config/sfeq/bands: 18 little-endian
 //     floats [enabled, preamp dB, 10 band gains dB, width, bass, loudness
-//     (0..1), speaker protection, Bluetooth protection (0/1)]. The plugin reads that file 20 times a second. It is only
-//     ever updated in place, never truncated: plugins before this one, which
+//     (0..1), speaker protection, Bluetooth protection (0/1), call duck].
+//     The plugin reads that file 20 times a second in a helper thread. It
+//     is only ever updated in place, never truncated: plugins before this one, which
 //     stay loaded until the sound service restarts, have it mmapped.
 //   - Routes audio through the equalizer. The main equalizer sink
 //     (sink.sfeq, loaded at sound service start by zz-sfeq.pa) always plays
@@ -14,14 +15,18 @@
 //     master; when the Bluetooth sink goes away PulseAudio kills that
 //     filter with it, by design. Media and game streams that the policy
 //     puts on the phone output or on a Bluetooth sink are moved to the
-//     matching equalizer sink. When the equalizer is off the plugin passes
-//     audio through untouched, so streams never need to be moved back.
+//     matching equalizer sink, once per placement (see tracker.go). When
+//     the equalizer is turned off or the service stops they are moved back
+//     to the output, and so are the streams of an equalizer whose own
+//     stream stalls (see policy.go).
 //   - Never loads a sink before the sound service has read the policy rule
 //     (xpolicy.conf.d/sfeq.conf, read only at its start) that makes the
 //     equalizer's own stream "internal": without it the policy moves that
 //     stream on route changes and can silence or crash the sound service.
 //     So right after a fresh install the equalizer starts after a restart
 //     of the phone, and the app says so.
+//     Once loaded, the group the equalizer's stream really got is checked;
+//     if it is not "internal", nothing is routed (compatibility mode).
 //   - Calls, alarms, ringtones and system sounds are left alone.
 //   - D-Bus API on the session bus for the settings app: org.sfeq
 //     /org/sfeq State() -> JSON, Set(JSON), SetCallMusic(int),
