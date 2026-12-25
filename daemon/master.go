@@ -45,10 +45,11 @@ func usableOutput(k shortSink) bool {
 }
 
 // discoverMaster picks the output to load the equalizer on: the sink the
-// policy puts a media or game stream on right now, else the default sink,
+// policy puts a media or game stream on right now, else the one it uses for
+// media by its own rules (media, "" if unknown), else the default sink,
 // else the main droid output by name (primary output) or the first droid
 // output that is not a special-purpose one. "" when there is none.
-func discoverMaster(sk []shortSink, ins []input, def string) string {
+func discoverMaster(sk []shortSink, ins []input, def, media string) string {
 	byIdx := map[string]shortSink{}
 	for _, k := range sk {
 		byIdx[k.idx] = k
@@ -61,9 +62,11 @@ func discoverMaster(sk []shortSink, ins []input, def string) string {
 			return k.name
 		}
 	}
-	for _, k := range sk {
-		if k.name == def && usableOutput(k) {
-			return k.name
+	for _, want := range []string{media, def} {
+		for _, k := range sk {
+			if k.name == want && usableOutput(k) {
+				return k.name
+			}
 		}
 	}
 	for _, want := range []string{"sink.primary_output", "sink.primary"} {
@@ -88,5 +91,48 @@ func findMaster() string {
 		return ""
 	}
 	info, _ := pactl("info")
-	return discoverMaster(parseShortSinks(out), inputs(), parseDefaultSink(info))
+	media := ""
+	if long, err := pactl("list", "sinks"); err == nil {
+		for _, t := range policyTexts() {
+			if p := mediaProperty(t); p != "" {
+				media = mediaOutput(long, p)
+			}
+		}
+	}
+	return discoverMaster(parseShortSinks(out), inputs(), parseDefaultSink(info), media)
+}
+
+var reMediaVar = regexp.MustCompile(`(?m)^\s*output_media_latency\s*=\s*([A-Za-z0-9._-]+)`)
+
+// mediaProperty is the sink property by which the policy finds its media
+// output, from its variable for it.
+func mediaProperty(conf string) string {
+	if m := reMediaVar.FindStringSubmatch(conf); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// mediaOutput is the sink that has this property set in `pactl list sinks`.
+func mediaOutput(out, prop string) string {
+	name := ""
+	for _, l := range strings.Split(out, "\n") {
+		t := strings.TrimSpace(l)
+		if n, ok := strings.CutPrefix(t, "Name: "); ok {
+			name = n
+		} else if t == prop+` = "true"` {
+			return name
+		}
+	}
+	return ""
+}
+
+// phoneOutput is the phone's own output: the one the equalizer plays on, or
+// the one found now. Not the default sink, which is a null sink on the Jolla
+// Phone.
+func phoneOutput() string {
+	if m := master(); m != "" {
+		return m
+	}
+	return findMaster()
 }

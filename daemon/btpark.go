@@ -15,7 +15,7 @@ package main
 //     survive), are parked on a silent stand-in sink;
 //  3. the switch runs;
 //  4. once the card's new sink exists they are moved onto it; if it does
-//     not come back in time, onto the default sink, so nothing stays
+//     not come back in time, onto the phone's output, so nothing stays
 //     parked; if the switch was refused, back onto the old sink;
 //  5. the stand-in is unloaded and the paused players resume.
 // Apps without MPRIS (Android apps) are covered by the parking alone.
@@ -38,6 +38,7 @@ type parkOps struct {
 	play    func(name string) error
 	sleep   func(time.Duration)
 	timeout time.Duration // how long to wait for the new sink
+	phone   func() string // the phone's own output
 }
 
 // btSinkOf: the sink of a Bluetooth card in a sink list.
@@ -120,8 +121,7 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 			}
 		}
 		if dst == "" {
-			info, _ := o.pactl("info")
-			dst = parseDefaultSink(info)
+			dst = o.phone()
 			log.Printf("bluetooth switch: %s did not come back, moving the music to %s", card, dst)
 		}
 	}
@@ -203,6 +203,7 @@ func liveParkOps() parkOps {
 		play:    func(n string) error { return mprisCall(n, "Play") },
 		sleep:   time.Sleep,
 		timeout: 5 * time.Second,
+		phone:   phoneOutput,
 	}
 }
 
