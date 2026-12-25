@@ -37,6 +37,13 @@ jobs:
           gcc -O2 -Wall -U_FORTIFY_SOURCE -D_DEFAULT_SOURCE -fPIC -shared -o "$RUNNER_TEMP/sfeq_host.so" plugin/sfeq.c -lm -lpthread
           gcc -O2 -Wall -U_FORTIFY_SOURCE -rdynamic -o "$RUNNER_TEMP/plugin_test" plugin/plugin_test.c -ldl -lm -lpthread
           "$RUNNER_TEMP/plugin_test" "$RUNNER_TEMP/sfeq_host.so"
+      - name: Test two plugin versions side by side (an update without a restart)
+        run: |
+          for r in 11111111 22222222; do
+            gcc -O2 -D_DEFAULT_SOURCE -DSFEQ_REV="\"$r\"" -fPIC -shared -o "$RUNNER_TEMP/sfeq-$r.so" plugin/sfeq.c -lm -lpthread
+          done
+          gcc -O2 -Wall -D_DEFAULT_SOURCE -o "$RUNNER_TEMP/two_revisions_test" plugin/two_revisions_test.c -ldl -lm -lpthread
+          "$RUNNER_TEMP/two_revisions_test" "$RUNNER_TEMP/sfeq-11111111.so" "$RUNNER_TEMP/sfeq-22222222.so" "$RUNNER_TEMP/sfeq.so"
       - name: Test the service
         run: |
           cd daemon

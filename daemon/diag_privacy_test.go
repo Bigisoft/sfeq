@@ -88,14 +88,15 @@ func TestDiagReportKeepsOnlyWhatTheDiagnosisNeeds(t *testing.T) {
 		case "pactl list cards":
 			return privCards, nil
 		}
-		if name == "journalctl" {
-			return "Dec 25 10:00:01 secrethost sfeq[123]: bluetooth music: Secret Speaker Name: bluez_card.2C_53_D7_11_22_33 switched\n" +
-				"Dec 25 10:00:02 secrethost sfeq[123]: home /home/secretuser/.config/sfeq\n", nil
-		}
 		return "", nil
+	}
+	readLog := func() (string, error) {
+		return "Dec 25 10:00:01 secrethost sfeq[123]: bluetooth music: Secret Speaker Name: bluez_card.2C_53_D7_11_22_33 switched\n" +
+				"Dec 25 10:00:02 secrethost sfeq[123]: home /home/secretuser/.config/sfeq\n", nil
 	}
 	rep := diagReport(diagEnv{
 		run:       run,
+		log:       readLog,
 		policyDir: d,
 		state: func() (string, error) {
 			return `{"enabled":true,"btDevices":{"2C:53:D7:11:22:33":{"name":"Secret Speaker Name","codec":"sbc"}},"btDevice":{"addr":"2C:53:D7:11:22:33","name":"Secret Speaker Name","codecNow":"sbc"}}`, nil

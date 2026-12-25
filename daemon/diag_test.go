@@ -46,13 +46,11 @@ func TestDiagReportCollectsEverySection(t *testing.T) {
 		if name == "pactl" && len(args) > 0 && args[0] == "info" {
 			return "Default Sink: sink.primary_output\nCookie: abcd:1234\n", nil
 		}
-		if name == "journalctl" {
-			return "", errors.New("no journal")
-		}
 		return "out of " + name, nil
 	}
 	rep := diagReport(diagEnv{
 		run:       run,
+		log:       func() (string, error) { return "", errors.New("no log yet") },
 		files:     []string{filepath.Join(d, "os-release"), filepath.Join(d, "missing")},
 		policyDir: conf,
 		state:     func() (string, error) { return `{"enabled":true,"compat":false}`, nil },
@@ -60,7 +58,7 @@ func TestDiagReportCollectsEverySection(t *testing.T) {
 	})
 	for _, want := range []string{
 		"Sailfish OS", "LANG=de_DE.utf8", "LC_TIME=de_DE.utf8", "Default Sink: sink.primary_output",
-		"group    = internal", "sfeq.conf", `"enabled":true`, "no journal", "missing",
+		"group    = internal", "sfeq.conf", `"enabled":true`, "no log yet", "missing",
 	} {
 		if !strings.Contains(rep, want) {
 			t.Errorf("report lacks %q", want)

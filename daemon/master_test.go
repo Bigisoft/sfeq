@@ -20,19 +20,22 @@ func TestDiscoverMaster(t *testing.T) {
 		sk   []shortSink
 		ins  []input
 		def  string
+		med  string // the output the policy uses for media
 		want string
 	}{
-		{"where the policy puts media wins", sk, []input{player("0")}, "sink.deep_buffer", "sink.primary_output"},
-		{"Jolla: media on deep_buffer", sk, []input{player("1")}, "sink.primary_output", "sink.deep_buffer"},
-		{"media on the equalizer or Bluetooth does not tell", sk, []input{player("4"), player("5")}, "sink.deep_buffer", "sink.deep_buffer"},
-		{"other groups do not tell", sk, []input{alarm}, "sink.deep_buffer", "sink.deep_buffer"},
-		{"nothing plays: the default sink", sk, nil, "sink.primary_output", "sink.primary_output"},
-		{"default is the null sink: detected main output", sk, nil, "sink.null", "sink.primary_output"},
-		{"default is Bluetooth: detected main output", sk, nil, "bluez_sink.AA_BB.a2dp_sink", "sink.primary_output"},
-		{"only special droid sinks besides one", []shortSink{{"0", "sink.fast", "module-droid-sink.c"}, {"1", "sink.main", "module-droid-sink.c"}}, nil, "", "sink.main"},
-		{"nothing usable", []shortSink{{"3", "sink.null", "module-null-sink.c"}}, nil, "", ""},
+		{"where the policy puts media wins", sk, []input{player("0")}, "sink.deep_buffer", "", "sink.primary_output"},
+		{"Jolla: media on deep_buffer", sk, []input{player("1")}, "sink.primary_output", "", "sink.deep_buffer"},
+		{"media on the equalizer or Bluetooth does not tell", sk, []input{player("4"), player("5")}, "sink.deep_buffer", "", "sink.deep_buffer"},
+		{"other groups do not tell", sk, []input{alarm}, "sink.deep_buffer", "", "sink.deep_buffer"},
+		{"nothing plays: the default sink", sk, nil, "sink.primary_output", "", "sink.primary_output"},
+		{"default is the null sink: detected main output", sk, nil, "sink.null", "", "sink.primary_output"},
+		{"default is Bluetooth: detected main output", sk, nil, "bluez_sink.AA_BB.a2dp_sink", "", "sink.primary_output"},
+		{"only special droid sinks besides one", []shortSink{{"0", "sink.fast", "module-droid-sink.c"}, {"1", "sink.main", "module-droid-sink.c"}}, nil, "", "", "sink.main"},
+		{"nothing usable", []shortSink{{"3", "sink.null", "module-null-sink.c"}}, nil, "", "", ""},
+		{"nothing plays: the output the policy uses for media", sk, nil, "sink.null", "sink.deep_buffer", "sink.deep_buffer"},
+		{"a playing stream beats it", sk, []input{player("0")}, "sink.null", "sink.deep_buffer", "sink.primary_output"},
 	} {
-		if got := discoverMaster(c.sk, c.ins, c.def); got != c.want {
+		if got := discoverMaster(c.sk, c.ins, c.def, c.med); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}

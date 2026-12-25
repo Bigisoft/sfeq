@@ -65,7 +65,7 @@ func (f *fakeAudio) pactl(args ...string) (string, error) {
 	case cmd == "list sink-inputs":
 		return f.inputs(), nil
 	case cmd == "info":
-		return "Default Sink: sink.deep_buffer\n", nil
+		return "Default Sink: sink.null\n", nil // as on the Jolla Phone
 	case strings.HasPrefix(cmd, "load-module module-null-sink"):
 		f.log = append(f.log, "load standin")
 		f.standin, f.standinOf = true, "42"
@@ -99,6 +99,7 @@ func (p *fakePlayers) ops(f *fakeAudio) parkOps {
 		play:    func(n string) error { p.log = append(p.log, "play "+n); return nil },
 		sleep:   func(time.Duration) {},
 		timeout: 10 * time.Millisecond,
+		phone:   func() string { return "sink.deep_buffer" },
 	}
 }
 
@@ -140,7 +141,7 @@ func TestKeepPlayingSinkNeverBack(t *testing.T) {
 		return nil
 	})
 	if f.where["20"] != "0" || f.where["21"] != "0" {
-		t.Errorf("nothing may stay parked: streams must go to the default sink, got %v", f.where)
+		t.Errorf("nothing may stay parked: streams must go to the phone output, never to a null default sink, got %v", f.where)
 	}
 	if f.standin {
 		t.Error("the stand-in must be unloaded")
