@@ -38,7 +38,7 @@ ApplicationWindow {
     // microphone in app calls: "" the phone's, "headset" the headphones'
     property string appCallMic: ""
     // the connected Bluetooth music device from the service, or null:
-    // { addr, name, codecNow, kbps, choice, reason }
+    // { addr, name, codecNow, kbps, choice, reason, warn }
     property var btDev: null
     property real stereoWidth: 0
     property real bass: 0
@@ -194,19 +194,57 @@ ApplicationWindow {
         var t = btDev.codecNow ? "Now: " + codecName(btDev.codecNow) + (btDev.kbps > 0 ? ", " + btDev.kbps + " kbit/s" : "") + "." : ""
         var why = btDev.reason === "quirk" ? "Kept at Standard: this speaker is known to play higher levels as noise."
                 : btDev.reason === "refused" ? "Kept lower: this speaker refused a higher level."
+                : btDev.reason === "failed" ? "Kept at Standard: a higher level gave no sound on this device."
                 : btDev.reason === "nodual" ? "Kept at Standard: this speaker cannot play the higher levels."
                 : ""
         return why ? t + " " + why : t
     }
 
-    function setBtDevCodec(id) {
-        if (!btDev || id === btDev.choice)
-            return
+    function showBtDevChoice(id) {
         var d = JSON.parse(JSON.stringify(btDev))
         d.choice = id
         btDev = d
-        svc.typedCall("SetBtDeviceCodec", [{ "type": "s", "value": d.addr }, { "type": "s", "value": id }],
+    }
+
+    function setBtDevCodec(id) {
+        if (!btDev || id === btDev.choice)
+            return
+        var addr = btDev.addr, old = btDev.choice
+        showBtDevChoice(id)
+        if (btDev.warn && id.indexOf("sbc_xq") === 0) {
+            var dialog = pageStack.push(btWarning, { "failed": btDev.warn === "failed", "deviceName": btDev.name || "this device" })
+            dialog.accepted.connect(function () { app.sendBtDevCodec(addr, id) })
+            dialog.rejected.connect(function () { if (app.btDev && app.btDev.addr === addr) app.showBtDevChoice(old) })
+            return
+        }
+        sendBtDevCodec(addr, id)
+    }
+
+    function sendBtDevCodec(addr, id) {
+        svc.typedCall("SetBtDeviceCodec", [{ "type": "s", "value": addr }, { "type": "s", "value": id }],
                       function () { app.refreshStatus() }, function () { app.refreshStatus() })
+    }
+
+    // before a higher level on a device it is known not to work on
+    Component {
+        id: btWarning
+        Dialog {
+            property bool failed
+            property string deviceName
+            Column {
+                width: parent.width
+                spacing: Theme.paddingLarge
+                DialogHeader { acceptText: "Use it"; cancelText: "Cancel" }
+                Label {
+                    x: Theme.horizontalPageMargin
+                    width: parent.width - 2 * x
+                    wrapMode: Text.Wrap
+                    color: Theme.highlightColor
+                    text: failed ? "A higher level gave no sound on " + deviceName + " before. It may go silent and not connect again until you put the headphones in their case and take them out (or switch the speaker off and on). If it fails again, it goes back to Standard by itself."
+                                 : deviceName + " is known to play the higher levels as noise. Turn the volume down before you try."
+                }
+            }
+        }
     }
 
     function applyPreset(id) {
@@ -531,7 +569,7 @@ ApplicationWindow {
                         readonly property var ids: ["", "sbc_xq_453", "sbc_xq_552"]
                         // follows the setting also after the user picked a level
                         Binding on currentIndex { value: Math.max(0, btCodecBox.ids.indexOf(app.btCodec)) }
-                        description: "The level for all Bluetooth speakers and headphones. Devices that cannot play a level get the next lower one by themselves. If one speaker sounds distorted, set that speaker to Standard."
+                        description: "The level for all Bluetooth speakers and headphones. Devices that cannot play a level get the next lower one by themselves, and one that goes silent goes back to Standard. If one speaker sounds distorted, set that speaker to Standard."
                         menu: ContextMenu {
                             MenuItem { text: "Standard (SBC)" }
                             MenuItem { text: "High (SBC XQ 453 kbit/s)" }
