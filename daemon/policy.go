@@ -17,31 +17,8 @@ const eqStreamName = "sfeq-equalizer"
 
 // isEqStream: an equalizer's own output stream (ours or another filter's).
 func isEqStream(in input) bool {
-	return in.props["media.name"] == eqStreamName || in.props["media.role"] == "filter" ||
+	return in.props["media.name"] == eqStreamName || in.props[eqMark] != "" || in.props["media.role"] == "filter" ||
 		strings.HasPrefix(in.props["media.name"], "LADSPA")
-}
-
-// eqPolicyProblem reports the policy group of an equalizer stream that is
-// not in the group "internal" (the policy rule in xpolicy.conf.d/sfeq.conf
-// was not applied to it), "none" when it has no group at all. Without that
-// group the policy corks or detaches the equalizer's stream on route
-// changes, and the music playing through it stalls. No equalizer stream:
-// nothing is known yet, no problem.
-func eqPolicyProblem(ins []input) (string, bool) {
-	for _, in := range ins {
-		if in.props["media.name"] != eqStreamName {
-			continue
-		}
-		g := in.props["policy.group"]
-		if g == "internal" {
-			continue
-		}
-		if g == "" {
-			g = "none"
-		}
-		return g, true
-	}
-	return "", false
 }
 
 // Compatibility mode: the equalizer's stream did not get the policy group
@@ -77,8 +54,11 @@ func compatState() (bool, string) {
 // ---------- never leave a player stuck ----------
 
 // sinkInfo is one sink of `pactl list sinks`: index, name, the master it
-// plays on (filter sinks only) and the module that owns it.
-type sinkInfo struct{ idx, name, master, module string }
+// plays on and the plugin revision (filter sinks only; "" for plugins from
+// before revisions) and the module that owns it.
+type sinkInfo struct{ idx, name, master, module, rev string }
+
+var rePluginRev = regexp.MustCompile(`^\s+device\.ladspa\.name = ".*, revision ([0-9a-f]+)"`)
 
 var reSinkHead = regexp.MustCompile(`^Sink #(\d+)`)
 
@@ -101,12 +81,14 @@ func parseSinks(out string) []sinkInfo {
 			c.module = m[1]
 		} else if m := reMaster.FindStringSubmatch(l); m != nil {
 			c.master = m[1]
+		} else if m := rePluginRev.FindStringSubmatch(l); m != nil {
+			c.rev = m[1]
 		}
 	}
 	return res
 }
 
-func isEqSinkName(n string) bool { return n == eqSink || strings.HasPrefix(n, btPrefix) }
+func isEqSinkName(n string) bool { return isMainEq(n) || strings.HasPrefix(n, btPrefix) }
 
 // stalledEqs returns the equalizer sinks whose own stream is corked or
 // gone while a stream playing through them is not corked: the music goes

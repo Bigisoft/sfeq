@@ -19,12 +19,11 @@
 //     the equalizer is turned off or the service stops they are moved back
 //     to the output, and so are the streams of an equalizer whose own
 //     stream stalls (see policy.go).
-//   - Never loads a sink before the sound service has read the policy rule
-//     (xpolicy.conf.d/sfeq.conf, read only at its start) that makes the
-//     equalizer's own stream "internal": without it the policy moves that
+//   - Takes a new version of the plugin, or a fresh install, into use in the
+//     running sound service (see live.go), without a restart. It never
+//     loads a sink unless the running sound service is known to keep its
+//     stream in the policy group "internal": otherwise the policy moves that
 //     stream on route changes and can silence or crash the sound service.
-//     So right after a fresh install the equalizer starts after a restart
-//     of the phone, and the app says so.
 //     Once loaded, the group the equalizer's stream really got is checked;
 //     if it is not "internal", nothing is routed (compatibility mode).
 //   - Calls, alarms, ringtones and system sounds are left alone.
@@ -65,15 +64,15 @@ const (
 
 // master is the phone's own output the equalizer plays on when no
 // Bluetooth headphones are in use: the one the equalizer sink was loaded
-// with (read from the sink, see learnMaster), or the output found at run
+// with (read from the sink, see ensureSink), or the output found at run
 // time (see findMaster); "" until known. Guarded by masterMu.
 var (
 	masterMu   sync.Mutex
 	masterName string
 	// no usable output on this device: the equalizer cannot be loaded
 	unsupported atomic.Bool
-	// installed after the sound service started: the equalizer starts at
-	// the next restart of the phone
+	// the running sound service has no policy rule the equalizer can use: it
+	// starts at the next restart of the phone
 	needsRestart atomic.Bool
 )
 
@@ -282,6 +281,7 @@ func (api) State() (string, *dbus.Error) {
 	flag := err == nil
 	bt := currentBtDevice()
 	cm, cg := compatState()
+	rules := callRulesState()
 	mu.Lock()
 	defer mu.Unlock()
 	if bt != nil {
@@ -299,7 +299,7 @@ func (api) State() (string, *dbus.Error) {
 		HDVoiceRefused bool `json:"hdVoiceRefused"`
 		// no usable output on this device: the equalizer cannot work here
 		Unsupported bool `json:"unsupported"`
-		// installed after the sound service started: restart the phone
+		// nothing could be loaded into the running sound service: restart the phone
 		Restart bool `json:"restart"`
 		// an app call (Discord, ...) is running; the music level for app
 		// calls, 0..100 % of the normal music volume
@@ -312,7 +312,13 @@ func (api) State() (string, *dbus.Error) {
 		// through it (CompatGroup: the group it got)
 		Compat      bool   `json:"compat"`
 		CompatGroup string `json:"compatGroup,omitempty"`
-	}{cur, active, onSpeaker.Load(), onBluetooth.Load(), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt, cm, cg}
+		// an update is installed but its plugin could not be loaded into the
+		// running sound service: the version before it is still in use
+		OldPlugin bool `json:"oldPlugin"`
+		// the app call routing the sound service uses: "" the installed one,
+		// "old", "missing" (until its next start) or "unknown"
+		CallRules string `json:"callRules,omitempty"`
+	}{cur, active, onSpeaker.Load(), onBluetooth.Load(), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt, cm, cg, oldPlugin.Load(), rules}
 	b, _ := json.Marshal(st)
 	return string(b), nil
 }
@@ -427,7 +433,7 @@ func sinks() map[string]string {
 
 func sinkExists() bool {
 	for _, n := range sinks() {
-		if n == eqSink {
+		if isMainEq(n) {
 			return true
 		}
 	}
@@ -513,62 +519,83 @@ func route() {
 	if !gate.on {
 		return
 	}
-	sinkCacheAt = time.Time{}
-	sk := sinks()
-	if !sinkExists() {
+	sk, ins, ok := soundState()
+	if !ok || len(mainEqs(sk)) == 0 {
 		return
 	}
-	ins := inputs()
-	// check, don't assume: the policy rule must really have put the
-	// equalizer's stream in the group "internal"
-	if g, bad := eqPolicyProblem(ins); bad {
-		if setCompat(true, g) {
-			releaseStreams()
-		}
-		return
-	}
-	setCompat(false, "")
-	// forget load failures of Bluetooth sinks that are gone
 	present := map[string]bool{}
-	for _, n := range sk {
-		present[n] = true
+	for _, s := range sk {
+		present[s.name] = true
 	}
+	// forget load failures of Bluetooth sinks that are gone
 	for bt := range failedBt {
 		if !present[bt] {
 			delete(failedBt, bt)
 		}
 	}
-	// one equalizer per Bluetooth sink
-	eqFor := map[string]string{} // output sink index -> equalizer sink name
-	if m, ok := sinkByName(master()); ok && !pausedEq[eqSink] {
-		eqFor[m] = eqSink
-	}
+	// check, don't assume: the policy rule must really have put the
+	// equalizer's stream in the group "internal"
+	mainEq, bad := chooseEq(mainEqs(sk), ins, pausedEq)
+	// one equalizer per Bluetooth sink, with the installed plugin
 	loaded := false
-	for idx, n := range sk {
-		if !strings.HasPrefix(n, "bluez_sink.") {
+	for _, s := range sk {
+		if bad != "" || !strings.HasPrefix(s.name, "bluez_sink.") {
 			continue
 		}
-		e := btEqName(n)
-		if pausedEq[e] {
+		base := btEqName(s.name)
+		older := btEqs(sk, base)
+		if anyCurrent(older) {
 			continue
 		}
-		if _, ok := sinkByName(e); !ok {
-			if !loadBtEq(n, e) {
-				continue
-			}
+		if n := liveName(base, sk); n != "" && !pausedEq[n] && loadBtEq(s.name, n) {
 			loaded = true
+			if len(older) > 0 {
+				tracker.reset() // the streams on the older one move over too
+			}
 		}
-		eqFor[idx] = e
 	}
 	if loaded {
 		go checkOutput()
-		ins = inputs() // the new instance's stream
-		if g, bad := eqPolicyProblem(ins); bad {
-			if setCompat(true, g) {
-				releaseStreams()
-			}
+		if sk, ins, ok = soundState(); !ok {
 			return
 		}
+	}
+	// the sinks whose streams go to an equalizer: the output it plays on,
+	// and the other equalizers on that output (an older plugin)
+	eqFor := map[string]string{} // sink index -> equalizer sink name
+	use := func(out, eq string, cands []sinkInfo) {
+		if eq == "" {
+			return
+		}
+		eqFor[out] = eq
+		for _, c := range cands {
+			if c.name != eq {
+				eqFor[c.idx] = eq
+			}
+		}
+	}
+	if m, ok := findSink(sk, master()); ok {
+		use(m.idx, mainEq, mainEqs(sk))
+	}
+	for _, s := range sk {
+		if bad != "" || !strings.HasPrefix(s.name, "bluez_sink.") {
+			continue
+		}
+		cands := btEqs(sk, btEqName(s.name))
+		var e string
+		e, bad = chooseEq(cands, ins, pausedEq)
+		use(s.idx, e, cands)
+	}
+	if bad != "" {
+		if setCompat(true, bad) {
+			releaseStreams()
+		}
+		return
+	}
+	setCompat(false, "")
+	names := map[string]string{}
+	for _, s := range sk {
+		names[s.idx] = s.name
 	}
 	ids := map[string]bool{}
 	now := time.Now()
@@ -577,7 +604,7 @@ func route() {
 		if isEqStream(in) || !eqGroups[in.props["policy.group"]] {
 			continue
 		}
-		on := sk[in.sink]
+		on := names[in.sink]
 		e, ok := eqFor[in.sink]
 		if !ok {
 			tracker.seen(in.id, on) // already on an equalizer, or elsewhere
@@ -612,35 +639,33 @@ func btEqName(bt string) string {
 // so a failure is not retried on every event while that sink exists.
 var failedBt = map[string]bool{}
 
-// loadBtEq loads an equalizer instance on a Bluetooth sink, with the same
-// plugin and stream name as the main one (so the policy rule applies), and
-// never before the policy rule is known to be loaded.
+// loadBtEq loads an equalizer instance on a Bluetooth sink, with a stream
+// name the running sound service is known to keep in the group "internal".
 func loadBtEq(bt, name string) bool {
-	if failedBt[bt] || needsRestart.Load() || !policyRuleLoaded() {
+	if failedBt[bt] {
 		return false
 	}
-	args := loadArgs()
-	if args == nil {
+	id, ok, _ := liveIdentity()
+	if !ok {
 		return false
 	}
-	for i, a := range args {
-		switch {
-		case strings.HasPrefix(a, "sink_name="):
-			args[i] = "sink_name=" + name
-		case strings.HasPrefix(a, "sink_master="):
-			args[i] = "sink_master=" + bt
-		case strings.HasPrefix(a, "sink_properties="):
-			args[i] = "sink_properties=device.description=Equalizer_(Bluetooth)"
-		}
-	}
-	if _, err := pactl(append([]string{"load-module"}, args...)...); err != nil {
+	if err := loadEq(name, bt, "Equalizer_(Bluetooth)", id); err != nil {
 		log.Printf("load equalizer on %s: %v", bt, err)
 		failedBt[bt] = true
 		return false
 	}
-	log.Printf("equalizer loaded on %s", bt)
-	sinkCacheAt = time.Time{}
+	log.Printf("equalizer loaded on %s (plugin %s)", bt, pluginRev)
 	return true
+}
+
+// soundState reads the sinks and streams.
+func soundState() ([]sinkInfo, []input, bool) {
+	sinkCacheAt = time.Time{}
+	out, err := pactl("list", "sinks")
+	if err != nil {
+		return nil, nil, false
+	}
+	return parseSinks(out), inputs(), true
 }
 
 // release moves every stream that plays through an equalizer to the output
@@ -694,41 +719,7 @@ func loadArgs() []string {
 	return nil
 }
 
-// changedAt is the inode change time, which rpm cannot set back (it does
-// set the modification time to the packaged one).
-func changedAt(fi os.FileInfo) time.Time {
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-		return time.Unix(int64(st.Ctim.Sec), int64(st.Ctim.Nsec))
-	}
-	return fi.ModTime()
-}
-
-// learnMaster sets the phone output to the master the equalizer sink was
-// loaded with (its device.master_device property), unless that is a
-// Bluetooth sink or the null sink it was moved to for a while.
-func learnMaster() {
-	out, err := pactl("list", "sinks")
-	if err != nil {
-		return
-	}
-	for _, blk := range strings.Split(out, "Sink #") {
-		if !strings.Contains(blk, "Name: "+eqSink+"\n") {
-			continue
-		}
-		if m := reMaster.FindStringSubmatch(blk); m != nil {
-			n := m[1]
-			if !strings.HasPrefix(n, "bluez_sink.") && n != "sink.null" {
-				setMaster(n)
-			}
-		}
-	}
-}
-
 var reMaster = regexp.MustCompile(`(?m)^\s+device\.master_device = "([^"]+)"`)
-
-// lastLoadTry is the start time of the sound service ensureSink last tried
-// to load the equalizer into.
-var lastLoadTry time.Time
 
 // policyFile is the policy rule that makes the equalizer's own stream
 // "internal". The policy module reads it only when the sound service starts.
@@ -760,62 +751,6 @@ func policyRuleLoaded() bool {
 	}
 	start := soundServiceStart()
 	return !start.IsZero() && !changedAt(fi).After(start)
-}
-
-// ensureSink makes sure the main equalizer sink exists, never unloading it.
-//   - It exists: learn which output it plays on.
-//   - The sound service started before the package was installed: it does
-//     not know the policy rule yet, so nothing is loaded live (that can
-//     silence or crash it on the next route change); the app asks for a
-//     restart of the phone.
-//   - It is missing although the sound service knows the rule (zz-sfeq.pa
-//     failed, for example because this device has no sink.deep_buffer):
-//     load it once on the output found at run time (findMaster).
-func ensureSink() {
-	sinkCacheAt = time.Time{}
-	if sinkExists() {
-		unsupported.Store(false)
-		needsRestart.Store(false)
-		learnMaster()
-		return
-	}
-	if !policyRuleLoaded() {
-		if !needsRestart.Swap(true) {
-			log.Printf("installed after the sound service started: the equalizer starts after a restart of the phone")
-		}
-		return
-	}
-	needsRestart.Store(false)
-	// one attempt per run of the sound service
-	if st := soundServiceStart(); st.Equal(lastLoadTry) {
-		return
-	} else {
-		lastLoadTry = st
-	}
-	args := loadArgs()
-	if args == nil {
-		return
-	}
-	m := findMaster()
-	if m == "" {
-		if !unsupported.Swap(true) {
-			log.Printf("no usable phone output found: the equalizer cannot be loaded on this device")
-		}
-		return
-	}
-	for i, a := range args {
-		if strings.HasPrefix(a, "sink_master=") {
-			args[i] = "sink_master=" + m
-		}
-	}
-	if _, err := pactl(append([]string{"load-module"}, args...)...); err != nil {
-		log.Printf("load %s on %s: %v", eqSink, m, err)
-	} else {
-		log.Printf("loaded %s on %s", eqSink, m)
-		unsupported.Store(false)
-		setMaster(m)
-	}
-	sinkCacheAt = time.Time{}
 }
 
 func sinkByName(name string) (string, bool) {
@@ -914,6 +849,10 @@ func main() {
 	if b, err := os.ReadFile(settingsPath); err == nil {
 		_ = json.Unmarshal(b, &cur)
 	}
+	for _, d := range cur.BtDevices {
+		deviceNames.add(d.Name)
+	}
+	startOwnLog()
 	onSpeaker.Store(true)
 	if err := writeBands(cur); err != nil {
 		log.Printf("bands: %v", err)
@@ -948,9 +887,7 @@ func main() {
 			// safety net in case an event was missed; the move memory keeps
 			// it from moving a stream the policy put back
 			if n++; n%6 == 0 {
-				if !sinkExists() {
-					ensureSink()
-				}
+				ensureSink()
 				route()
 			}
 		}

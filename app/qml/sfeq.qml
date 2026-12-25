@@ -17,6 +17,8 @@ ApplicationWindow {
     property bool serviceUp: false
     property bool unsupported: false
     property bool needsRestart: false
+    property bool oldPlugin: false
+    property string callRules: ""
     // the phone's sound system did not accept the equalizer's stream as
     // expected: the service leaves the music alone (compatibility mode)
     property bool compat: false
@@ -101,6 +103,8 @@ ApplicationWindow {
             eqLoaded = s.active
             unsupported = s.unsupported === true
             needsRestart = s.restart === true
+            oldPlugin = s.oldPlugin === true
+            callRules = s.callRules || ""
             compat = s.compat === true
             onSpeaker = s.speaker !== false
             onBluetooth = s.bluetooth === true
@@ -131,6 +135,8 @@ ApplicationWindow {
             eqLoaded = s.active
             unsupported = s.unsupported === true
             needsRestart = s.restart === true
+            oldPlugin = s.oldPlugin === true
+            callRules = s.callRules || ""
             compat = s.compat === true
             onSpeaker = s.speaker !== false
             onBluetooth = s.bluetooth === true
@@ -346,8 +352,8 @@ ApplicationWindow {
                         bottomPadding: Theme.paddingMedium
                         text: !app.serviceUp ? "The equalizer service is not running."
                               : app.unsupported ? "This phone is not supported: the equalizer could not find the phone's sound output, so your sound stays unchanged."
-                              : app.needsRestart ? "Restart the phone once to start the equalizer. Your settings are kept and apply from then on."
-                                                 : "The equalizer is not loaded in the sound service yet. It starts with the next restart of the phone."
+                              : app.needsRestart ? "This phone's sound system has to read the equalizer's settings first, and does that only when it starts. Restart the phone once; your settings are kept and apply from then on."
+                                                 : "The equalizer is not loaded yet. If this stays, it starts with the next restart of the phone."
                     }
 
                     Label {
@@ -358,6 +364,21 @@ ApplicationWindow {
                         visible: app.loaded && app.serviceUp && app.eqLoaded && app.compat
                         bottomPadding: Theme.paddingMedium
                         text: "The equalizer is paused on this phone: its sound system does not handle it the way the equalizer needs, so your music plays without it instead of stopping. To help get it working here, run sfeq --diag in the Terminal and share the file it saves."
+                    }
+
+                    // parts of an update the running sound system could not take
+                    Label {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: Theme.secondaryHighlightColor
+                        visible: app.loaded && app.serviceUp && text.length > 0
+                        bottomPadding: Theme.paddingMedium
+                        text: (app.eqLoaded && app.oldPlugin ? "The equalizer keeps working with the version from before the update; the new one starts with the next restart of the phone. " : "")
+                              + (app.callRules === "missing" ? "The better sound for calls in Android apps (Discord, Teams, ...) starts with the next restart of the phone. Everything else works now."
+                                 : app.callRules === "old" ? "Calls in Android apps (Discord, Teams, ...) keep the sound setup from before the update until the next restart of the phone."
+                                 : app.callRules === "unknown" ? "Calls in Android apps (Discord, Teams, ...) may use an older sound setup until the next restart of the phone." : "")
                     }
 
                     // ---- the curve
