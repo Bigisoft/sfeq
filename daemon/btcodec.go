@@ -294,6 +294,7 @@ func checkBtCodec() {
 		if name == "" {
 			name = match
 		}
+		deviceNames.add(card.desc, match, name)
 		rec := btDeviceRecord(key)
 		target, why := pickTarget(btTargetIn{choice: rec.Codec, global: btCodecWanted(),
 			noXQ: quirkNo(quirks, "sbc-xq", match, addr), refused: rec.Refused,

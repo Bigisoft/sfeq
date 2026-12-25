@@ -6,8 +6,8 @@ package main
 // allowlist of what the diagnosis needs from the sound service's output
 // (no song titles, user, host, machine or session ids, device names or
 // serials), masks Bluetooth addresses (the first three bytes, the maker,
-// stay), leaves device names out of the state and the log, reads the log
-// without the host name and, as a backstop, replaces the host name, the
+// stay), leaves device names out of the state and the log, reads the
+// service's own log (ownlog.go) and, as a backstop, replaces the host name, the
 // user name and the home path wherever they still appear.
 
 import (
@@ -39,6 +39,7 @@ func maskDiag(s string) string {
 // diagEnv is what the report reads, replaced in tests.
 type diagEnv struct {
 	run       func(name string, args ...string) (string, error)
+	log       func() (string, error) // the service's own log
 	files     []string
 	policyDir string
 	state     func() (string, error)
@@ -59,6 +60,7 @@ var diagTopKeys = map[string]bool{"State": true, "Name": true, "Driver": true, "
 
 // properties the diagnosis needs
 var diagProps = map[string]bool{"media.role": true, "application.name": true, "application.process.binary": true,
+	eqMark: true, "device.ladspa.module": true, "device.ladspa.name": true,
 	"device.api": true, "device.master_device": true, "device.class": true, "device.bus": true,
 	"bluetooth.protocol": true, "bluetooth.codec": true, "api.bluez5.codec": true, "api.bluez5.profile": true}
 
@@ -109,8 +111,8 @@ func filterPactl(out string) (string, []string) {
 					if diagNameProps[k] && bluez && v != "" {
 						names = append(names, v)
 					}
-					keep = diagProps[k] || strings.HasPrefix(k, "policy.") ||
-						k == "media.name" && (v == eqStreamName || strings.HasPrefix(v, "LADSPA"))
+					keep = diagProps[k] || strings.HasPrefix(k, "policy.") || strings.HasPrefix(k, "droid.output.") ||
+						k == "media.name" && (strings.HasSuffix(v, eqStreamName) || strings.HasPrefix(v, "LADSPA"))
 				}
 			case "Profiles", "Ports":
 				keep = true
@@ -168,14 +170,7 @@ func diagReport(e diagEnv) string {
 	// the host name, user and home path can only appear in the state and
 	// the log (the pactl output is filtered, the files are system files;
 	// Sailfish's default host name also appears in os-release)
-	personal := func(t string) string {
-		for _, r := range [][2]string{{e.home, "(home)"}, {e.user, "(user)"}, {e.hostname, "(host)"}} {
-			if len(r[0]) >= 2 {
-				t = strings.ReplaceAll(t, r[0], r[1])
-			}
-		}
-		return t
-	}
+	personal := func(t string) string { return maskPersonal(t, e.home, e.user, e.hostname) }
 	cmd := func(title, name string, args ...string) {
 		out, err := e.run(name, args...)
 		if name == "pactl" {
@@ -242,22 +237,12 @@ func diagReport(e diagEnv) string {
 		sec("audio policy files "+e.policyDir, strings.Join(names, "\n"))
 		sec("audio policy lines naming the group internal", strings.Join(lines, "\n"))
 	}
-	logOut, err := e.run("journalctl", "--user", "-u", "sfeq.service", "-n", "300", "--no-pager", "--no-hostname")
-	if err != nil { // an older journalctl without --no-hostname: messages only
-		logOut, err = e.run("journalctl", "--user", "-u", "sfeq.service", "-n", "300", "--no-pager", "-o", "cat")
-	}
+	logOut, err := e.log()
 	if err != nil {
 		logOut += fmt.Sprintf("\n(could not read the log: %v)", err)
 	}
-	sec("equalizer service log (last 300 lines)", personal(logOut))
-	text := b.String()
-	// Bluetooth device names seen anywhere are left out everywhere
-	sort.Slice(names, func(i, j int) bool { return len(names[i]) > len(names[j]) })
-	for _, n := range names {
-		if len(n) >= 3 {
-			text = strings.ReplaceAll(text, n, "(device name)")
-		}
-	}
+	sec("equalizer service log", personal(logOut))
+	text := hideNames(b.String(), names)
 	return maskDiag(text)
 }
 
@@ -292,18 +277,15 @@ func diagState() (string, error) {
 // runDiag writes the report into the home folder and prints its path.
 func runDiag() error {
 	host, _ := os.Hostname()
-	user := os.Getenv("USER")
-	if user == "" {
-		user = filepath.Base(home)
-	}
 	rep := diagReport(diagEnv{
 		run:       diagRun,
+		log:       readOwnLog,
 		files:     []string{"/etc/os-release", "/etc/hw-release"},
 		policyDir: filepath.Dir(policyFile),
 		state:     diagState,
 		env:       os.Environ(),
 		hostname:  host,
-		user:      user,
+		user:      userName(),
 		home:      home,
 	})
 	p, err := writeDiag(home, rep)
