@@ -23,13 +23,15 @@ const (
 	forgetAnswer = 15 * time.Second // the helper has answered by then
 	forgetAgain  = 10 * time.Second // after "not now"
 	forgetEager  = 20 * time.Second // after a card came or went
+	forgetRetry  = 10 * time.Minute // after no answer
 )
 
 var (
 	// look for a disconnected device often until then (Unix nanoseconds)
 	forgetSoon atomic.Int64
-	// the helper does not answer (not installed or switched off)
-	forgetOff atomic.Bool
+	// the helper did not answer (not installed or switched off): do not ask
+	// or wait for it until then (Unix nanoseconds)
+	forgetOff atomic.Int64
 	forgets   = forgetter{requests: forget.RequestDir, results: forget.ResultDir, asked: map[string]forgetAsk{}}
 )
 
@@ -71,10 +73,10 @@ func (f *forgetter) step(l btLink, now time.Time) forgetNews {
 	req, res := filepath.Join(f.requests, name), filepath.Join(f.results, name)
 	a := f.asked[l.addr]
 	if a.open {
-		if t := answerTime(res); !t.Equal(a.answers) {
+		b, err := os.ReadFile(res)
+		if t := answerTime(res); err == nil && !t.Equal(a.answers) {
 			a.open = false
 			f.asked[l.addr] = a
-			b, _ := os.ReadFile(res)
 			switch strings.TrimSpace(string(b)) {
 			case forget.Done:
 				return forgetDone
@@ -105,9 +107,11 @@ func (f *forgetter) step(l btLink, now time.Time) forgetNews {
 	return forgetWait
 }
 
+func forgetIsOff() bool { return time.Now().UnixNano() < forgetOff.Load() }
+
 // forgetPending: BlueZ is still to forget a level of this device.
 func forgetPending(addr string) bool {
-	return !forgetOff.Load() && btDeviceRecord(addr).Forget
+	return !forgetIsOff() && btDeviceRecord(addr).Forget
 }
 
 func checkForget() {
@@ -119,7 +123,7 @@ func checkForget() {
 		}
 	}
 	mu.Unlock()
-	if len(addrs) == 0 || forgetOff.Load() {
+	if len(addrs) == 0 || forgetIsOff() {
 		return
 	}
 	links, err := liveBluez.links()
@@ -137,7 +141,7 @@ func checkForget() {
 		case forgetWait:
 			continue
 		case forgetSilent:
-			forgetOff.Store(true)
+			forgetOff.Store(time.Now().Add(forgetRetry).UnixNano())
 			log.Printf("bluetooth music: no answer from the helper that makes BlueZ forget a level")
 			return
 		case forgetDone:

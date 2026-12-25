@@ -48,29 +48,43 @@ var (
 type systemBluez struct {
 	mu    sync.Mutex
 	conn  *dbus.Conn
-	drops map[string]time.Time // when the phone last ended a connection, by address
+	drops map[string]btDrop // the last end of a connection, by address
 }
 
-// droppedByPhone reads BlueZ's signal Device1.Disconnected(reason, message):
-// the address if the phone ended the connection. That is the user's doing.
-// Any other end says nothing: a device that is put away ends it like one
-// that has a problem.
-func droppedByPhone(sig *dbus.Signal) (string, bool) {
+type btDrop struct {
+	reason string
+	at     time.Time
+}
+
+// Why a connection ended, as far as it says something: the phone ended it,
+// which is the user's doing, or the device did not answer any more. A device
+// that ends it itself may have been put away or have a problem.
+const (
+	dropLocal   = "org.bluez.Reason.Local"
+	dropTimeout = "org.bluez.Reason.Timeout"
+)
+
+// dropReason reads BlueZ's signal Device1.Disconnected(reason, message).
+func dropReason(sig *dbus.Signal) (addr, reason string) {
 	if sig == nil || sig.Name != "org.bluez.Device1.Disconnected" || len(sig.Body) < 1 {
-		return "", false
+		return "", ""
 	}
-	_, dev, found := strings.Cut(string(sig.Path), "/dev_")
-	addr := normBtAddr(dev)
-	reason, _ := sig.Body[0].(string)
-	return addr, found && reBtAddr.MatchString(addr) && reason == "org.bluez.Reason.Local"
+	_, dev, _ := strings.Cut(string(sig.Path), "/dev_")
+	if addr = normBtAddr(dev); !reBtAddr.MatchString(addr) {
+		return "", ""
+	}
+	reason, _ = sig.Body[0].(string)
+	return addr, reason
 }
 
-// dropped: the phone ended the connection of a device since then.
-func (b *systemBluez) dropped(addr string, since time.Time) bool {
+// dropped: why the connection of a device ended since then, "" unknown.
+func (b *systemBluez) dropped(addr string, since time.Time) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	at, ok := b.drops[addr]
-	return ok && !at.Before(since)
+	if d := b.drops[addr]; !d.at.Before(since) {
+		return d.reason
+	}
+	return ""
 }
 
 // watchDrops listens on a connection of its own; the system bus outlives
@@ -88,12 +102,12 @@ func (b *systemBluez) watchDrops() {
 		return
 	}
 	for sig := range ch {
-		if addr, ok := droppedByPhone(sig); ok {
+		if addr, reason := dropReason(sig); addr != "" {
 			b.mu.Lock()
 			if b.drops == nil {
-				b.drops = map[string]time.Time{}
+				b.drops = map[string]btDrop{}
 			}
-			b.drops[addr] = time.Now()
+			b.drops[addr] = btDrop{reason, time.Now()}
 			b.mu.Unlock()
 		}
 	}

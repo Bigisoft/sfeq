@@ -57,6 +57,16 @@ func TestAskingBlueZToForget(t *testing.T) {
 		t.Errorf("refused: %v", got)
 	}
 
+	// an answer that cannot be read is no refusal
+	f, _, _ = begin()
+	f.step(gone, at(0))
+	if err := os.Mkdir(filepath.Join(f.results, name), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.step(gone, at(2)); got != forgetWait {
+		t.Errorf("unreadable: %v", got)
+	}
+
 	f, asked, _ = begin()
 	f.step(gone, at(0))
 	if got := f.step(gone, at(20)); got != forgetSilent || asked() {

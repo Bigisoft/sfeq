@@ -79,7 +79,7 @@ func (api) SetCallMusic(p int32) *dbus.Error {
 	if err := writeBands(s); err != nil {
 		return dbus.MakeFailedError(err)
 	}
-	if err := save(s); err != nil {
+	if err := save(); err != nil {
 		return dbus.MakeFailedError(err)
 	}
 	return nil

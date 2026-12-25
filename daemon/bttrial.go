@@ -79,6 +79,7 @@ type trialView struct {
 	channel bool // and its music channel still exists
 	idle    bool // BlueZ calls its transport idle
 	byPhone bool // the phone ended the connection
+	lost    bool // the connection ended because the device did not answer
 	txOK    bool // the adapter's counter was read
 	tx      int64
 }
@@ -180,6 +181,10 @@ func (t *btTrial) see(v trialView, now time.Time) trialResult {
 		soon := t.switched && now.Sub(t.since) < trialSoon
 		if !v.byPhone && !t.proven && !t.sounded && (soon || before.player && !flowed) {
 			t.why = "the device dropped the connection or its music mode"
+			return trialFailed
+		}
+		if v.lost && !t.proven && t.flowed > 0 && !t.rest.IsZero() && now.Sub(t.rest) < trialRest {
+			t.why = "the device did not answer any more when the music paused"
 			return trialFailed
 		}
 		return trialEnded
@@ -314,13 +319,16 @@ func passLevel(key, level string) {
 }
 
 // failLevel records a failure and says whether it is a new one. The best
-// level that passed before, else Standard, becomes the device's own, and
-// BlueZ must forget the one that failed.
+// level that passed before, else Standard, is used from now on (restLevel),
+// and BlueZ must forget the one that failed.
 func failLevel(key, level string) bool {
 	isNew := !slices.Contains(btDeviceRecord(key).Failed, level)
 	saveBtDevice(key, func(d *btDevice) {
 		d.Trial, d.Proven, d.Failed = "", without(d.Proven, level), with(d.Failed, level)
-		d.Codec, d.Forget = bestProven(*d, level), true
+		d.Forget = true
+		if d.Codec == level {
+			d.Codec = "" // the choice did not work
+		}
 	})
 	return isNew
 }
@@ -414,7 +422,7 @@ func levelFailed(card, key, name, level, why string) {
 	endTrial(card)
 	isNew := failLevel(key, level)
 	startRecover(key, name) // it may hang now, or have lost its music channel
-	back := btDeviceRecord(key).Codec
+	back := restLevel(btDeviceRecord(key))
 	log.Printf("bluetooth music: %s failed at %s: %s; back to %s", card, level, why, back)
 	if isNew {
 		go func() {
@@ -448,7 +456,6 @@ func checkBtTrials() {
 	for card, t := range btc.trials {
 		v := viewBtCard(card, cards, sinksOut, ins)
 		if !v.present {
-			v.byPhone = liveBluez.dropped(t.key, t.last)
 			if links, err := liveBluez.links(); err == nil {
 				for _, l := range links {
 					if l.addr == t.key {
@@ -456,6 +463,9 @@ func checkBtTrials() {
 					}
 				}
 			}
+			// after that look: what it saw gone has its reason by now
+			why := liveBluez.dropped(t.key, t.last)
+			v.byPhone, v.lost = why == dropLocal, why == dropTimeout
 		}
 		if t.sounded && v.present && !v.player {
 			info, err := liveBluez.lookup(t.key)

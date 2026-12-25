@@ -87,6 +87,8 @@ func TestTrial(t *testing.T) {
 	idle, hung, unused, cut := quiet, off, off, off
 	idle.idle, hung.linked, cut.byPhone = true, true, true
 	unused.linked, unused.channel = true, true
+	timeout := off
+	timeout.lost = true
 	on := func() *trialRun { return newTrialRun(true, false) }
 	for _, c := range []struct {
 		name string
@@ -119,6 +121,9 @@ func TestTrial(t *testing.T) {
 		{"loses its music mode without a player", newTrialRun(false, false).see(quiet, 2, 2, 0).see(hung, 10, 2, 0), trialFailed},
 		{"on its way out: the music channel ends first", on().see(quiet, 40, 2, 0).see(hung, 2, 2, 0).see(off, 2, 2, 0), trialEnded},
 		{"another Bluetooth output took over", on().see(quiet, 10, 2, 0).see(unused, 2, 2, 0), trialEnded},
+		{"no answer to the pause, then the connection times out", on().see(playing, 40, 2, 552).see(idle, 16, 2, 0).see(timeout, 2, 2, 0), trialFailed},
+		{"out of range long after the music", on().see(playing, 40, 2, 552).see(idle, 60, 2, 0).see(timeout, 2, 2, 0), trialEnded},
+		{"out of range in the middle of the music", on().see(playing, 40, 2, 552).see(timeout, 2, 2, 0), trialEnded},
 		{"a call is no failure", on().see(call, 60, 2, 0).see(quiet, 2, 2, 0), trialOpen},
 	} {
 		if c.run.got != c.want {
@@ -173,13 +178,13 @@ func TestFailureIsKept(t *testing.T) {
 	}
 	// it fails again: back to Standard, and BlueZ has to forget it
 	failLevel(earbuds, "sbc_xq_552")
-	if d := btDeviceRecord(earbuds); d.Codec != "sbc" || len(d.Failed) != 1 || len(d.Proven) != 0 || !d.Forget {
+	if d := btDeviceRecord(earbuds); d.Codec != "" || restLevel(d) != "sbc" || len(d.Failed) != 1 || len(d.Proven) != 0 || !d.Forget {
 		t.Errorf("failed after a choice: %+v", d)
 	}
 	// a lower level that works is better than Standard
 	passLevel(earbuds, "sbc_xq_453")
 	failLevel(earbuds, "sbc_xq_552")
-	if d := btDeviceRecord(earbuds); d.Codec != "sbc_xq_453" {
+	if d := btDeviceRecord(earbuds); restLevel(d) != "sbc_xq_453" {
 		t.Errorf("back to the best level that worked: %+v", d)
 	}
 }

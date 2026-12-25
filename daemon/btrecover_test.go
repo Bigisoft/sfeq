@@ -271,20 +271,26 @@ func TestRecoverWaitsForBlueZToForget(t *testing.T) {
 	}
 }
 
-func TestStillAboveItsLevel(t *testing.T) {
+func TestAtALevelItMustLeave(t *testing.T) {
+	failed := btDevice{Failed: []string{"sbc_xq_552"}, Proven: []string{"sbc_xq_453"}}
+	both := btDevice{Failed: []string{"sbc_xq_552", "sbc_xq_453"}}
+	at := func(kbps int) btLink { return btLink{high: true, kbps: kbps} }
 	for _, c := range []struct {
-		l     btLink
-		level string
-		want  bool
+		name string
+		l    btLink
+		rec  btDevice
+		want bool
 	}{
-		{btLink{}, "sbc", false},
-		{btLink{high: true, kbps: 551}, "sbc", true},
-		{btLink{high: true, kbps: 551}, "sbc_xq_453", true},
-		{btLink{high: true, kbps: 452}, "sbc_xq_453", false},
-		{btLink{high: true, kbps: 452}, "sbc", true},
+		{"at Standard", btLink{kbps: 328}, both, false},
+		{"still at the failed level", at(551), failed, true},
+		{"at the lower level that works", at(452), failed, false},
+		{"the same at 48 kHz", at(444), failed, false},
+		{"both failed", at(452), both, true},
+		{"the user chose Standard", at(452), btDevice{Codec: "sbc"}, true},
+		{"nothing failed", at(551), btDevice{}, false},
 	} {
-		if got := c.l.above(c.level); got != c.want {
-			t.Errorf("%+v over %s: %v", c.l, c.level, got)
+		if got := c.l.mustLeave(c.rec); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
 		}
 	}
 }

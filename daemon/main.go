@@ -258,7 +258,16 @@ func writeBands(s settings) error {
 	return err
 }
 
-func save(s settings) error {
+var saveMu sync.Mutex
+
+// save writes the settings as they are now; mu must not be held. One at a
+// time, so that an older state never replaces a newer one.
+func save() error {
+	saveMu.Lock()
+	defer saveMu.Unlock()
+	mu.Lock()
+	s := cur
+	mu.Unlock()
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
@@ -358,7 +367,7 @@ func (api) Set(js string) *dbus.Error {
 	if err := writeBands(s); err != nil {
 		return dbus.MakeFailedError(err)
 	}
-	if err := save(s); err != nil {
+	if err := save(); err != nil {
 		return dbus.MakeFailedError(err)
 	}
 	go route() // on: routes the streams; off: moves them back to the output
@@ -889,6 +898,11 @@ func main() {
 	if b, err := os.ReadFile(settingsPath); err == nil {
 		if err := json.Unmarshal(b, &cur); err != nil {
 			log.Printf("settings: %v", err)
+		} else if m, changed := migrateBtDevices(cur.BtDevices); changed {
+			cur.BtDevices = m
+			if err := save(); err != nil {
+				log.Printf("settings: %v", err)
+			}
 		}
 	}
 	for _, d := range cur.BtDevices {
@@ -933,6 +947,9 @@ func main() {
 			// it from moving a stream the policy put back
 			if n++; n%6 == 0 {
 				ensureSink()
+				routeMu.Lock()
+				clearStandin(liveParkOps()) // could not be done while the sound service hung
+				routeMu.Unlock()
 				route()
 			}
 		}

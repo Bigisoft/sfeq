@@ -114,8 +114,20 @@ func btLinks(objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant) []btLi
 
 // ---------- the steps back to music ----------
 
-// above: it is still at a higher level than the one it should play now.
-func (l btLink) above(level string) bool { return l.high && int64(l.kbps) > levelKbps[level] }
+// mustLeave: it is still at a level that failed, or above the Standard the
+// user chose. Its bitrate tells the level; a device may limit that.
+func (l btLink) mustLeave(rec btDevice) bool {
+	if !l.high {
+		return false
+	}
+	level := btCodecs[0]
+	for _, x := range btCodecs {
+		if int64(l.kbps) <= levelKbps[x] {
+			level = x
+		}
+	}
+	return rec.Codec == "sbc" || slices.Contains(rec.Failed, level)
+}
 
 type recoverAct string
 
@@ -338,7 +350,7 @@ func checkRecover() {
 		for _, l := range links {
 			if l.addr == addr {
 				t.link = l
-				v.known, v.powered, v.connected, v.music, v.high = true, l.powered, l.connected, l.music, l.above(btDeviceRecord(addr).Codec)
+				v.known, v.powered, v.connected, v.music, v.high = true, l.powered, l.connected, l.music, l.mustLeave(btDeviceRecord(addr))
 			}
 		}
 		for _, c := range cards {
@@ -354,9 +366,9 @@ func checkRecover() {
 		case recoverDone, recoverStop, recoverGiveUp:
 			delete(recovery.run, addr)
 		}
-		if d := btDeviceRecord(addr); t.act == recoverDone && slices.Contains(d.Proven, d.Codec) && t.link.addr != "" {
-			// back at Standard after a freeze: once to the best level that works
-			wantLevel(addr, d.Codec, time.Now())
+		if d := btDeviceRecord(addr); t.act == recoverDone && len(d.Failed) > 0 && restLevel(d) != "sbc" {
+			// back at Standard after a failure: once to the best level that works
+			wantLevel(addr, restLevel(d), time.Now())
 			go checkBtCodec()
 		}
 		if t.act == recoverGiveUp {

@@ -27,8 +27,10 @@ package main
 // been in music mode for a few seconds.
 
 import (
+	"context"
 	"errors"
 	"log"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
@@ -138,15 +140,17 @@ func (b *btDeviceState) show(choice, switching string) {
 
 // btDevice is what the service keeps per Bluetooth device, by address.
 type btDevice struct {
-	Name    string   `json:"name,omitempty"`
-	Codec   string   `json:"codec,omitempty"`   // the user's choice, "" for none
-	Refused []string `json:"refused,omitempty"` // levels switch-codec rejected
-	Told    bool     `json:"told,omitempty"`    // the SBC XQ notification was shown
-	Failed  []string `json:"failed,omitempty"`  // levels that gave no sound, until chosen again
-	Proven  []string `json:"proven,omitempty"`  // levels that played well
-	Trial   string   `json:"trial,omitempty"`   // the level it is trying out
-	Forget  bool     `json:"forget,omitempty"`  // BlueZ may still open a level that failed (see btforget.go)
-	Fast    string   `json:"fast,omitempty"`    // its radio has the 3 Mbit/s mode: yes or no, "" unknown
+	Name      string   `json:"name,omitempty"`
+	Codec     string   `json:"codec,omitempty"`     // the user's choice, "" for none
+	Refused   []string `json:"refused,omitempty"`   // levels switch-codec rejected
+	Told      bool     `json:"told,omitempty"`      // the SBC XQ notification was shown
+	Failed    []string `json:"failed,omitempty"`    // levels that gave no sound, until chosen again
+	Proven    []string `json:"proven,omitempty"`    // levels that passed the trial
+	Trial     string   `json:"trial,omitempty"`     // the level it is trying out
+	Forget    bool     `json:"forget,omitempty"`    // BlueZ may still open a level that failed (see btforget.go)
+	Rule      int      `json:"rule,omitempty"`      // the btRule its results were judged by
+	OldProven []string `json:"oldProven,omitempty"` // levels that passed an older, shorter trial
+	Fast      string   `json:"fast,omitempty"`      // its radio has the 3 Mbit/s mode: yes or no, "" unknown
 }
 
 // wanted holds the levels the user chose that are still to be switched to.
@@ -230,6 +234,13 @@ func switchCodec(card, level string) error {
 	return err
 }
 
+// cutOff: a pactl call was ended because it took too long.
+func cutOff(err error) bool {
+	var e *exec.ExitError
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, exec.ErrWaitDelay) ||
+		errors.As(err, &e) && e.ExitCode() == -1
+}
+
 func cardCodec(card string) string {
 	out, err := pactl("send-message", "/card/"+card+"/bluez", "get-codec")
 	if err != nil {
@@ -267,20 +278,57 @@ func cardAddr(card string) string {
 // must not play the one it has, "" if that one may stay.
 func leaveFor(have string, rec btDevice) string {
 	if slices.Contains(rec.Failed, have) {
-		return bestProven(rec, have)
+		return restLevel(rec)
 	}
 	return ""
 }
 
-// bestProven is the best level below this one that passed on the device,
-// Standard if none did.
-func bestProven(rec btDevice, below string) string {
-	for _, l := range btCodecs[codecRank(below)+1:] {
-		if slices.Contains(rec.Proven, l) && !slices.Contains(rec.Failed, l) {
+// restLevel is what a device plays after a failure: below every level that
+// failed the user's choice, if that is Standard or passed, else the best
+// level that passed, else Standard. Never one that is untried.
+func restLevel(rec btDevice) string {
+	below := 0
+	for i, l := range btCodecs {
+		if slices.Contains(rec.Failed, l) {
+			below = i + 1
+		}
+	}
+	good := func(l string) bool { return l == "sbc" || slices.Contains(rec.Proven, l) }
+	if r := codecRank(rec.Codec); r >= below && good(rec.Codec) {
+		return rec.Codec
+	}
+	for _, l := range btCodecs[min(below, len(btCodecs)):] {
+		if good(l) {
 			return l
 		}
 	}
 	return "sbc"
+}
+
+// btRule counts how results are judged; it goes up when old ones count for
+// less.
+const btRule = 2
+
+// migrateBtDevices adapts records of older versions. They made Standard the
+// choice after a failure, and a level passed after 20 seconds of sound; such
+// a level is tested again.
+func migrateBtDevices(old map[string]btDevice) (map[string]btDevice, bool) {
+	m, changed := make(map[string]btDevice, len(old)), false
+	for k, d := range old {
+		if d.Rule < btRule {
+			changed = true
+			d.Rule = btRule
+			d.OldProven, d.Proven = d.Proven, nil
+			if len(d.Failed) > 0 {
+				d.Forget = true
+				if d.Codec == "sbc" {
+					d.Codec = ""
+				}
+			}
+		}
+		m[k] = d
+	}
+	return m, changed
 }
 
 // btDeviceRecord returns a copy of the record of a device.
@@ -304,11 +352,11 @@ func updateBtDevice(addr string, fn func(*btDevice)) error {
 	d := m[addr]
 	d.Refused = slices.Clone(d.Refused)
 	fn(&d)
+	d.Rule = btRule
 	m[addr] = d
 	cur.BtDevices = m
-	s := cur
 	mu.Unlock()
-	return save(s)
+	return save()
 }
 
 // btCardState is what is known about a card in music mode.
@@ -461,7 +509,7 @@ func checkBtCodec() {
 				continue // BlueZ did not answer: ask again at the next look
 			}
 			log.Printf("bluetooth music: %s cannot use %s", card.name, w.level)
-			saveBtDevice(c.key, func(d *btDevice) { d.Codec = c.have })
+			saveBtDevice(c.key, func(d *btDevice) { d.Codec = "" })
 			levelDone(c.key, w)
 			continue
 		}
@@ -525,6 +573,19 @@ func switchLevel(card string, c btCardState, level, why string) bool {
 	}
 	// the switch recreates the card's sink: keep the music playing
 	err := switchCard(card, func() error { return switchCodec(card, level) })
+	if cutOff(err) {
+		// the sound service hangs, and may still make the switch: that is
+		// no answer, and it says nothing about this level
+		log.Printf("bluetooth music: %s: no answer to the switch to %s", card, level)
+		if !waitCodec(card, level, btSettle) {
+			if onTrial {
+				setTrial(c.key, "")
+			}
+			startRecover(c.key, c.name)
+			return false
+		}
+		err = nil
+	}
 	if err != nil {
 		log.Printf("bluetooth music: %s refused %s: %v", card, level, err)
 		if level == "sbc" || c.leave != "" {
@@ -532,7 +593,7 @@ func switchLevel(card string, c btCardState, level, why string) bool {
 			return false                // the choice stays, the app says what plays
 		}
 		saveBtDevice(c.key, func(d *btDevice) {
-			d.Refused, d.Codec = with(d.Refused, level), c.have
+			d.Refused, d.Codec = with(d.Refused, level), ""
 			if d.Trial == level {
 				d.Trial = ""
 			}

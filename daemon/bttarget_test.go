@@ -1,9 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
+	"os/exec"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -97,6 +102,8 @@ func TestLeaveFor(t *testing.T) {
 		{"never to a level that is untried", "sbc_xq_552", btDevice{Failed: both[:1]}, "sbc"},
 		{"to the best one that worked", "sbc_xq_552", btDevice{Failed: both[:1], Proven: both[1:]}, "sbc_xq_453"},
 		{"never up", "sbc_xq_453", btDevice{Failed: both[1:], Proven: both[:1]}, "sbc"},
+		{"the user's Standard comes first", "sbc_xq_552", btDevice{Codec: "sbc", Failed: both[:1], Proven: both[1:]}, "sbc"},
+		{"a choice that is untried does not", "sbc_xq_552", btDevice{Codec: "sbc_xq_453", Failed: both[:1]}, "sbc"},
 		{"both failed", "sbc_xq_552", btDevice{Failed: both}, "sbc"},
 		{"Standard is never left", "sbc", btDevice{Failed: both}, ""},
 	} {
@@ -168,5 +175,57 @@ func TestOldRecordsAreKept(t *testing.T) {
 	d := s.BtDevices[soundcore]
 	if d.Codec != "sbc_xq_552" || !d.Told || !slices.Equal(d.Failed, []string{"sbc_xq_552"}) || !slices.Equal(d.Proven, []string{"sbc_xq_453"}) {
 		t.Errorf("record: %+v", d)
+	}
+}
+
+// Older versions made Standard the choice after a failure, and called a
+// level good after 20 seconds of sound.
+func TestMigrateBtDevices(t *testing.T) {
+	old := map[string]btDevice{
+		soundcore: {Name: "Box", Codec: "sbc", Failed: []string{"sbc_xq_552"}, Proven: []string{"sbc_xq_453"}},
+		earbuds:   {Codec: "sbc", Told: true},
+	}
+	got, changed := migrateBtDevices(old)
+	d := got[soundcore]
+	if !changed || d.Codec != "" || !d.Forget || len(d.Proven) != 0 || len(d.Failed) != 1 || !slices.Equal(d.OldProven, []string{"sbc_xq_453"}) || d.Name != "Box" {
+		t.Errorf("record: %+v", d)
+	}
+	if d := got[earbuds]; d.Codec != "sbc" || d.Forget || !d.Told {
+		t.Errorf("a real choice stays: %+v", d)
+	}
+	if _, again := migrateBtDevices(got); again {
+		t.Error("only once")
+	}
+	useTempSettings(t, settings{})
+	passLevel(earbuds, "sbc_xq_453")
+	if _, again := migrateBtDevices(savedSettings(t).BtDevices); again {
+		t.Error("new results count")
+	}
+}
+
+func TestSavingAtTheSameTimeLosesNothing(t *testing.T) {
+	useTempSettings(t, settings{Preset: "flat"})
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			key := fmt.Sprintf("00:11:22:AA:BB:%02d", i)
+			if err := updateBtDevice(key, func(d *btDevice) { d.Told = true }); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := len(savedSettings(t).BtDevices); n != 20 {
+		t.Errorf("%d of 20 in the file", n)
+	}
+}
+
+func TestCutOff(t *testing.T) {
+	for err, want := range map[error]bool{context.DeadlineExceeded: true, exec.ErrWaitDelay: true, errors.New("no such codec"): false, nil: false} {
+		if cutOff(err) != want {
+			t.Errorf("%v", err)
+		}
 	}
 }
