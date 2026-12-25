@@ -13,7 +13,9 @@ func TestOwnLogIsPrivateMaskedAndCapped(t *testing.T) {
 	names := &nameSet{}
 	names.add("Secret Speaker")
 	l := &ownLog{path: p, max: 2000, now: func() time.Time { return time.Unix(0, 0).UTC() },
-		mask: func(s string) string { return names.hide(maskPersonal(s, "/home/secretuser", "secretuser", "secrethost")) }}
+		mask: func(s string) string {
+			return names.hide(maskPersonal(s, "/home/secretuser", "secretuser", "secrethost"))
+		}}
 	n, err := l.Write([]byte("Secret Speaker 2C:53:D7:11:22:33 on secrethost: /home/secretuser/.config\n"))
 	if err != nil || n == 0 {
 		t.Fatal(n, err)

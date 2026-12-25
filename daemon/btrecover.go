@@ -6,15 +6,17 @@ package main
 // it again whenever the phone connects the device, also when the device
 // hung on it. So a device that failed at a level comes back at that very
 // level, hangs again, and only pairing it again ends that. BlueZ offers no
-// call to forget the endpoint; opening another one replaces it. Hence:
+// call to forget the endpoint; opening another one replaces it, and a small
+// helper can take it out of BlueZ's file (btforget.go). Hence:
 //   - quickFix: a device that comes back at a level it failed at is
 //     switched the moment its card appears, while it may still answer;
 //   - btRecover: a device that is connected without working music after such
 //     a failure gets its music channel connected again, then one full
-//     disconnect and connect; every connect is a new chance for quickFix.
+//     disconnect and connect. In between BlueZ is made to forget the level,
+//     so that the device comes back at Standard.
 //     It is bounded, waits for calls, and stops as soon as the user (or the
-//     device) disconnects. If it does not help, the user is told to pair
-//     the device again; the service never removes a pairing itself.
+//     device) disconnects. If it does not help, the user is told to use
+//     the case, then to pair again; the service never removes a pairing.
 
 import (
 	"context"
@@ -41,28 +43,24 @@ type fixOps struct {
 	sleep    func(time.Duration)
 }
 
-// quickFix switches a card that plays at a failed level; true: it did.
-func quickFix(o fixOps, rec btDevice) bool {
-	if len(rec.Failed) == 0 {
-		return false
-	}
-	target := rec.Codec
-	if codecRank(target) < 0 || slices.Contains(rec.Failed, target) {
-		target = "sbc"
-	}
+// quickFix switches a card away from a level it must not play. leave says
+// where to, "" for nowhere. needed: it had to be switched; ok: it was.
+func quickFix(o fixOps, leave func(have string) string) (needed, ok bool) {
 	for end := o.now().Add(fixFor); o.now().Before(end); o.sleep(fixLook) {
 		have := o.codec()
 		if have == "" {
 			continue // the card is not ready yet
 		}
-		if !slices.Contains(rec.Failed, have) {
-			return false
+		to := leave(have)
+		if to == "" {
+			return needed, needed // a switch that reported an error came through
 		}
-		if o.switchTo(target) == nil {
-			return true
+		needed = true
+		if o.switchTo(to) == nil {
+			return true, true
 		}
 	}
-	return false
+	return needed, false
 }
 
 // ---------- BlueZ's view of the devices that play music ----------
@@ -70,9 +68,11 @@ func quickFix(o fixOps, rec btDevice) bool {
 type btLink struct {
 	path               dbus.ObjectPath
 	addr, name         string
+	adapter            string // the address of the phone's adapter
 	powered, connected bool
 	music              bool // its music channel (a transport) exists
-	high               bool // at a level above Standard
+	high               bool // in the mode of the levels above Standard
+	kbps               int  // the bitrate it is set to, 0 unknown
 }
 
 func variantBool(v dbus.Variant) bool { b, _ := v.Value().(bool); return b }
@@ -92,6 +92,7 @@ func btLinks(objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant) []btLi
 			connected: variantBool(d["Connected"])}
 		if a, ok := d["Adapter"].Value().(dbus.ObjectPath); ok {
 			l.powered = variantBool(objs[a]["org.bluez.Adapter1"]["Powered"])
+			l.adapter = strings.ToUpper(variantString(objs[a]["org.bluez.Adapter1"]["Address"]))
 		}
 		for tp, tifs := range objs {
 			t, ok := tifs["org.bluez.MediaTransport1"]
@@ -101,7 +102,9 @@ func btLinks(objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant) []btLi
 			l.music = true
 			if c, ok := t["Codec"].Value().(byte); ok && c == 0 {
 				s, ok := parseSBC(variantBytes(t["Configuration"]))
-				l.high = l.high || ok && s.dual()
+				if ok {
+					l.high, l.kbps = l.high || s.dual(), s.kbps()
+				}
 			}
 		}
 		res = append(res, l)
@@ -110,6 +113,9 @@ func btLinks(objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant) []btLi
 }
 
 // ---------- the steps back to music ----------
+
+// above: it is still at a higher level than the one it should play now.
+func (l btLink) above(level string) bool { return l.high && int64(l.kbps) > levelKbps[level] }
 
 type recoverAct string
 
@@ -128,6 +134,7 @@ const (
 	recoverFirst   = 5 * time.Second  // for the phone and the device themselves
 	recoverHang    = 15 * time.Second // for a correction, and after each step
 	recoverPause   = 4 * time.Second  // between disconnecting and connecting
+	recoverForget  = 20 * time.Second // the longest to wait there for BlueZ to forget
 	recoverHolds   = 10 * time.Second // music this long: it is back
 	recoverCooling = 5 * time.Minute  // after giving up, before another try
 	recoverLook    = 2 * time.Second
@@ -138,6 +145,7 @@ type recoverView struct {
 	music, high               bool
 	cardOff                   bool // the music channel is there, but nothing uses it
 	call                      bool
+	forgetting                bool // BlueZ is still to forget the failed level
 }
 
 type btRecover struct {
@@ -197,7 +205,7 @@ func (r *btRecover) next(v recoverView, now time.Time) recoverAct {
 			return step(recoverDisconnect)
 		}
 	case 2:
-		if age >= recoverPause {
+		if age >= recoverPause && (!v.forgetting || age >= recoverForget) {
 			return step(recoverConnect)
 		}
 	case 3:
@@ -289,11 +297,15 @@ func stopRecover(addr string) {
 }
 
 func watchRecover() {
+	n := 0
 	for range time.Tick(recoverLook) {
 		recovery.Lock()
-		n := len(recovery.run)
+		running := len(recovery.run) > 0
 		recovery.Unlock()
-		if n > 0 {
+		if n++; running || n%5 == 0 || time.Now().UnixNano() < forgetSoon.Load() {
+			checkForget()
+		}
+		if running {
 			checkRecover()
 		}
 	}
@@ -322,11 +334,11 @@ func checkRecover() {
 	recovery.Lock()
 	for addr, r := range recovery.run {
 		t := todo{addr: addr, card: "bluez_card." + strings.ReplaceAll(addr, ":", "_")}
-		v := recoverView{call: call}
+		v := recoverView{call: call, forgetting: forgetPending(addr)}
 		for _, l := range links {
 			if l.addr == addr {
 				t.link = l
-				v.known, v.powered, v.connected, v.music, v.high = true, l.powered, l.connected, l.music, l.high
+				v.known, v.powered, v.connected, v.music, v.high = true, l.powered, l.connected, l.music, l.above(btDeviceRecord(addr).Codec)
 			}
 		}
 		for _, c := range cards {
@@ -341,6 +353,11 @@ func checkRecover() {
 		switch t.act {
 		case recoverDone, recoverStop, recoverGiveUp:
 			delete(recovery.run, addr)
+		}
+		if d := btDeviceRecord(addr); t.act == recoverDone && slices.Contains(d.Proven, d.Codec) && t.link.addr != "" {
+			// back at Standard after a freeze: once to the best level that works
+			wantLevel(addr, d.Codec, time.Now())
+			go checkBtCodec()
 		}
 		if t.act == recoverGiveUp {
 			if recovery.cooled == nil {
@@ -362,6 +379,8 @@ func checkRecover() {
 		case recoverProfile:
 			err = liveBluez.call(t.link.path, "ConnectProfile", a2dpSinkUUID)
 		case recoverDisconnect:
+			// it hangs: BlueZ must not open the same format again
+			saveBtDevice(t.addr, func(d *btDevice) { d.Forget = true })
 			err = liveBluez.call(t.link.path, "Disconnect")
 		case recoverConnect:
 			err = liveBluez.call(t.link.path, "Connect")

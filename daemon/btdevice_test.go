@@ -60,15 +60,15 @@ func TestSetKeepsBtDevices(t *testing.T) {
 	}
 }
 
-func TestChangingTheDefaultLevelForgetsRefusals(t *testing.T) {
-	useTempSettings(t, settings{Preset: "flat", BtCodec: "sbc_xq_453", BtDevices: map[string]btDevice{
-		soundcore: {Name: "SoundCore 2", Codec: "sbc", Refused: []string{"sbc_xq_552"}, Told: true}}})
+// The app cannot change the old level for all devices any more, and an
+// older app that still sends it switches nothing.
+func TestTheOldDefaultLevelDoesNothing(t *testing.T) {
+	useTempSettings(t, settings{Preset: "flat", BtCodec: "sbc_xq_453"})
 	if err := (api{}).Set(`{"enabled":false,"preset":"flat","btCodec":"sbc_xq_552"}`); err != nil {
 		t.Fatal(err)
 	}
-	d := savedSettings(t).BtDevices[soundcore]
-	if len(d.Refused) != 0 || d.Codec != "sbc" || !d.Told {
-		t.Errorf("want refusals cleared and the rest kept: %+v", d)
+	if s := savedSettings(t); s.BtCodec != "sbc_xq_453" || len(s.BtDevices) != 0 {
+		t.Errorf("settings: %+v", s)
 	}
 }
 
@@ -92,18 +92,6 @@ func TestSetBtDeviceCodec(t *testing.T) {
 		if err := (api{}).SetBtDeviceCodec(bad[0], bad[1]); err == nil {
 			t.Errorf("%v accepted", bad)
 		}
-	}
-}
-
-func TestResetBtDeviceTriesOnlyForThatDevice(t *testing.T) {
-	btc.Lock()
-	btc.tried = map[string]bool{soundcore + "/sbc_xq_552": true, "00:11:22:AA:BB:DD/sbc_xq_552": true}
-	btc.Unlock()
-	resetBtDeviceTries(soundcore)
-	btc.Lock()
-	defer btc.Unlock()
-	if btc.tried[soundcore+"/sbc_xq_552"] || !btc.tried["00:11:22:AA:BB:DD/sbc_xq_552"] {
-		t.Errorf("tries: %v", btc.tried)
 	}
 }
 

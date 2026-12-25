@@ -49,23 +49,36 @@ func notifyXQ(addr, name string) error {
 		remoteAction("org.sfeq", "/org/sfeq", "org.sfeq", "SetBtDeviceCodec", addr, "sbc"))
 }
 
-// notifyFailed tells that a device gave no sound at a higher level.
-func notifyFailed(name string) error {
+// levelName is what the app calls a level.
+func levelName(level string) string {
+	switch level {
+	case "sbc_xq_552":
+		return "Highest"
+	case "sbc_xq_453":
+		return "High"
+	}
+	return "Standard"
+}
+
+// notifyFailed tells that a level did not work on a device; it goes back
+// to another one.
+func notifyFailed(name, back string) error {
 	if name == "" {
 		name = "Your Bluetooth device"
 	}
-	return notify(name+" is back to Standard quality",
-		"It gave no sound at the higher quality. If it stays silent or does not connect, put the headphones in their case and take them out again (or switch the speaker off and on).", "")
+	return notify(name+" is back to "+levelName(back)+" quality",
+		"The higher quality did not work on it. If it stays silent or does not connect, put the headphones in their case and take them out again (or switch the speaker off and on).", "")
 }
 
 // notifyNoMusic tells that a device stays without music after a level
-// failed. Pairing again makes BlueZ forget the level it hangs at.
+// failed. A device that connects by itself starts at Standard; pairing it
+// again is only needed if the case does not help.
 func notifyNoMusic(name string) error {
 	if name == "" {
 		name = "Your Bluetooth device"
 	}
 	return notify("No music on "+name,
-		"It is connected but its music channel does not work. Put the headphones in their case and take them out again. If that does not help, remove the device in the Bluetooth settings and pair it again.", "")
+		"Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). Only if that does not help, remove the device in the Bluetooth settings and pair it again.", "")
 }
 
 // notify shows a notification; action runs when it is tapped, "" for none.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -50,8 +51,8 @@ func TestDeviceInfo(t *testing.T) {
 	if info.Name != "SoundCore 2" || info.Alias != "Kitchen" {
 		t.Errorf("names: %q %q", info.Name, info.Alias)
 	}
-	if !info.capsKnown || !info.dual {
-		t.Errorf("caps: known %v dual %v", info.capsKnown, info.dual)
+	if len(info.caps) != 1 || !info.caps[0].dual() {
+		t.Errorf("caps: %+v", info.caps)
 	}
 	if info.transport != "active" {
 		t.Errorf("transport state %q", info.transport)
@@ -63,17 +64,36 @@ func TestDeviceInfo(t *testing.T) {
 
 func TestDeviceInfoWithoutDualChannel(t *testing.T) {
 	info, _ := deviceInfo(testObjects([]byte{0x31, 0xff, 0x02, 0x35}), "00:11:22:AA:BB:CC")
-	if !info.capsKnown || info.dual {
-		t.Errorf("caps: known %v dual %v", info.capsKnown, info.dual)
+	if len(info.caps) != 1 || info.caps[0].dual() {
+		t.Errorf("caps: %+v", info.caps)
 	}
 }
 
 func TestDeviceInfoWithoutRemoteEndpoints(t *testing.T) {
 	info, ok := deviceInfo(testObjects(nil), "00:11:22:AA:BB:CC")
-	if !ok || info.capsKnown {
-		t.Errorf("found %v, caps known %v: unknown capabilities expected", ok, info.capsKnown)
+	if !ok || len(info.caps) != 0 {
+		t.Errorf("found %v, caps %+v: unknown capabilities expected", ok, info.caps)
 	}
 	if _, ok := deviceInfo(testObjects(nil), "00:00:00:00:00:00"); ok {
 		t.Error("unknown address found")
+	}
+}
+
+func TestDroppedByPhone(t *testing.T) {
+	sig := func(path, reason string) *dbus.Signal {
+		return &dbus.Signal{Path: dbus.ObjectPath(path), Name: "org.bluez.Device1.Disconnected", Body: []interface{}{reason, "text"}}
+	}
+	if a, ok := droppedByPhone(sig(testDev, "org.bluez.Reason.Local")); !ok || a != soundcore {
+		t.Errorf("%q %v", a, ok)
+	}
+	for _, s := range []*dbus.Signal{nil, sig(testDev, "org.bluez.Reason.Remote"), sig(testDev, "org.bluez.Reason.Timeout"),
+		sig("/org/bluez/hci0", "org.bluez.Reason.Local"), {Path: testDev, Name: "org.bluez.Device1.Disconnected"}} {
+		if _, ok := droppedByPhone(s); ok {
+			t.Errorf("%+v", s)
+		}
+	}
+	b := systemBluez{drops: map[string]time.Time{soundcore: time.Unix(1000, 0)}}
+	if !b.dropped(soundcore, time.Unix(999, 0)) || b.dropped(soundcore, time.Unix(1001, 0)) || b.dropped(earbuds, time.Time{}) {
+		t.Error("only this device, and only since then")
 	}
 }

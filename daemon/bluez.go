@@ -6,8 +6,8 @@ package main
 //   - Device1 Name (what the device calls itself, used for the quirks list)
 //     and Alias (the name the user sees, may be renamed);
 //   - the device's remote SBC endpoints (MediaEndpoint1 Capabilities):
-//     whether it can do dual channel, which SBC XQ needs. Older BlueZ
-//     versions do not export them; the capabilities are unknown then;
+//     whether it can play SBC XQ and at what bitrate. Older BlueZ versions
+//     do not export them; the capabilities are unknown then;
 //   - the A2DP transport (MediaTransport1 Configuration): the mode and
 //     bitpool really in use, so the true bitrate.
 
@@ -27,12 +27,12 @@ const (
 )
 
 type btDeviceInfo struct {
-	Name, Alias     string
-	capsKnown, dual bool    // remote SBC endpoint(s) found; one does dual channel
-	conf            sbcInfo // the transport's configuration, if confOK
-	confOK          bool
-	adapter         int    // the number of its Bluetooth adapter, -1 unknown
-	transport       string // the transport's state: idle, pending or active
+	Name, Alias string
+	caps        []sbcInfo // of its SBC endpoints; none: not known
+	conf        sbcInfo   // the transport's configuration, if confOK
+	confOK      bool
+	adapter     int    // the number of its Bluetooth adapter, -1 unknown
+	transport   string // the transport's state: idle, pending or active
 }
 
 // bluezSource is what the codec check asks; tests replace it.
@@ -46,8 +46,57 @@ var (
 )
 
 type systemBluez struct {
-	mu   sync.Mutex
-	conn *dbus.Conn
+	mu    sync.Mutex
+	conn  *dbus.Conn
+	drops map[string]time.Time // when the phone last ended a connection, by address
+}
+
+// droppedByPhone reads BlueZ's signal Device1.Disconnected(reason, message):
+// the address if the phone ended the connection. That is the user's doing.
+// Any other end says nothing: a device that is put away ends it like one
+// that has a problem.
+func droppedByPhone(sig *dbus.Signal) (string, bool) {
+	if sig == nil || sig.Name != "org.bluez.Device1.Disconnected" || len(sig.Body) < 1 {
+		return "", false
+	}
+	_, dev, found := strings.Cut(string(sig.Path), "/dev_")
+	addr := normBtAddr(dev)
+	reason, _ := sig.Body[0].(string)
+	return addr, found && reBtAddr.MatchString(addr) && reason == "org.bluez.Reason.Local"
+}
+
+// dropped: the phone ended the connection of a device since then.
+func (b *systemBluez) dropped(addr string, since time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	at, ok := b.drops[addr]
+	return ok && !at.Before(since)
+}
+
+// watchDrops listens on a connection of its own; the system bus outlives
+// the service.
+func (b *systemBluez) watchDrops() {
+	conn, err := dbus.ConnectSystemBus()
+	if err != nil {
+		return
+	}
+	ch := make(chan *dbus.Signal, 16)
+	conn.Signal(ch)
+	if err := conn.AddMatchSignal(dbus.WithMatchSender("org.bluez"), dbus.WithMatchInterface("org.bluez.Device1"),
+		dbus.WithMatchMember("Disconnected")); err != nil {
+		conn.Close()
+		return
+	}
+	for sig := range ch {
+		if addr, ok := droppedByPhone(sig); ok {
+			b.mu.Lock()
+			if b.drops == nil {
+				b.drops = map[string]time.Time{}
+			}
+			b.drops[addr] = time.Now()
+			b.mu.Unlock()
+		}
+	}
 }
 
 func (b *systemBluez) lookup(addr string) (btDeviceInfo, error) {
@@ -134,8 +183,7 @@ func deviceInfo(objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant, add
 		}
 		if e, ok := ifs["org.bluez.MediaEndpoint1"]; ok && belongs(e) && isSBC(e) {
 			if s, ok := parseSBC(variantBytes(e["Capabilities"])); ok {
-				info.capsKnown = true
-				info.dual = info.dual || s.dual()
+				info.caps = append(info.caps, s)
 			}
 		}
 		if t, ok := ifs["org.bluez.MediaTransport1"]; ok && belongs(t) && isSBCTransport(t) {

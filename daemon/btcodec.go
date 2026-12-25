@@ -1,32 +1,30 @@
 package main
 
-// Bluetooth music quality: Sailfish plays A2DP with plain SBC (bitpool 53,
-// about 330 kbit/s). PulseAudio also offers SBC XQ (the same codec in dual
-// channel mode at a higher bitpool: 453 or 552 kbit/s), which most SBC
-// devices decode, but never selects it.
+// Bluetooth music quality: Sailfish plays A2DP with plain SBC (about 330
+// kbit/s). PulseAudio also offers SBC XQ, the same codec in dual channel
+// mode with a higher bitpool (453 or 552 kbit/s), but never selects it.
 //
-// The level is chosen per device (by its Bluetooth address):
-//  1. the user's level for this device, if set;
-//  2. else Standard if the device is in the quirks list (it accepts SBC XQ
-//     but plays it as noise, see quirks.go);
-//  3. else the default level for all devices, but the highest
-//     one only if it worked on this device;
-//  4. then lower, past the levels this device refused and past SBC XQ if
-//     its capabilities lack dual channel (when BlueZ tells them); Standard
-//     if it gave no sound at that level (see bttrial.go).
+// The level belongs to one device (by its Bluetooth address) and is changed
+// only when the user chooses one: one switch, once, never again at the next
+// connection. Until then a device plays what it connected with, which is
+// Standard for a new one. BlueZ itself opens the last format again.
+//
+// What a device can use is found out in two steps, without a list:
+//   - A level is offered only if the device's own SBC capabilities, read
+//     from BlueZ, allow it and it is better there than the one below it (the
+//     device's highest bitpool may make two levels equal).
+//   - That a device allows a level does not mean that it can play it. A
+//     level is on trial when the user chooses it (see bttrial.go). An A2DP
+//     sink has to take 512 kbit/s; the app warns before a level above that
+//     until it has passed.
+//
+// The only switch the service makes by itself is away from a level that
+// failed on the device, to the best one that passed. That one is made at once
+// when the card appears, before anything else plays.
 //
 // Switching the codec while the device is still setting up its connection
-// breaks it (the A2DP profile disappears until it reconnects), so a card is
-// only switched once it has been in A2DP mode for a few seconds, one switch
-// at a time. A higher level is tried only once per device while the service
-// runs (not again after every call or reconnect): a level the device
-// refuses is remembered (also in the settings) and the next lower one is
-// tried at the next check. Going down to the target is always allowed: a
-// device may reconnect with the level it had before (BlueZ remembers it),
-// so after every connect it is switched down when its target is lower,
-// sooner than up: BlueZ then remembers the lower level.
-// Changing the default level forgets all refusals, changing a device's own
-// level forgets that device's.
+// breaks it, so a level the user chooses is switched to once the card has
+// been in music mode for a few seconds.
 
 import (
 	"errors"
@@ -43,13 +41,17 @@ import (
 // from best to plain
 var btCodecs = []string{"sbc_xq_552", "sbc_xq_453", "sbc"}
 
-const btSettle = 6 * time.Second
+const (
+	btSettle = 6 * time.Second
+	// a choice that could not be carried out by then is dropped, so that it
+	// does not surprise the user at a later connection
+	btWantFor = 2 * time.Minute
+)
 
 var btc struct {
 	sync.Mutex
-	seen  map[string]time.Time // card -> since when it is in A2DP mode
-	tried map[string]bool      // device + "/" + codec, while the service runs
-	// cards whose level was corrected in this connection
+	seen map[string]time.Time // card -> since when it is in A2DP mode
+	// cards that were moved off a level by the service in this connection
 	corrected map[string]bool
 	trials    map[string]*btTrial // card -> the level it is trying out
 	judged    map[string]string   // card -> the level that passed in this connection
@@ -68,34 +70,126 @@ type btDeviceState struct {
 	Addr     string `json:"addr"`
 	Name     string `json:"name"`
 	CodecNow string `json:"codecNow"`
-	Kbps     int    `json:"kbps"`   // 0: unknown
-	Choice   string `json:"choice"` // the user's level for it, "" follows the default
-	Reason   string `json:"reason"` // default, choice, quirk, refused, nodual, failed or unproven
-	// a higher level is known not to work: "quirk" (the list) or "failed"
-	// (tried here); "limit": the highest one has not been proven here
-	Warn string `json:"warn,omitempty"`
-	card string // the card it was read from
+	Kbps     int    `json:"kbps"`   // what it plays at, 0: unknown
+	Level    string `json:"level"`  // the level being switched to, else codecNow
+	Choice   string `json:"choice"` // what the user chose for it, "": nothing yet
+	// unsupported: the device takes Standard only; unknown: what it takes
+	// could not be read; reconnected: it came back at another level than
+	// the chosen one
+	Reason string    `json:"reason,omitempty"`
+	Levels []btLevel `json:"levels"` // what it can be asked for, from plain to best
+	// its radio lacks the 3 Mbit/s mode that PulseAudio lays the highest
+	// level out for: a sign that this level may not work, no proof
+	SlowRadio bool   `json:"slowRadio,omitempty"`
+	card      string // the card it was read from
+}
+
+// btLevel is a level on one device. State: "" nothing to say, "proven",
+// "testing", "maybe" (not proven, and more than a device has to take),
+// "noise" (listed as playing it as noise), "failed" or "refused".
+type btLevel struct {
+	ID    string `json:"id"`
+	Kbps  int    `json:"kbps"` // its real bitrate on this device, 0: unknown
+	State string `json:"state,omitempty"`
+}
+
+// mustTake is the bitrate every A2DP sink has to support for two channels.
+const mustTake = 512
+
+func levelStates(rates map[string]int, rec btDevice, have string, noise bool) []btLevel {
+	var res []btLevel
+	for i := len(btCodecs) - 1; i >= 0; i-- {
+		id := btCodecs[i]
+		kbps, ok := rates[id]
+		if !ok && id != "sbc" && id != have {
+			continue
+		}
+		l := btLevel{ID: id, Kbps: kbps}
+		switch {
+		case id == "sbc":
+		case slices.Contains(rec.Failed, id):
+			l.State = "failed"
+		case slices.Contains(rec.Refused, id):
+			l.State = "refused"
+		case rec.Trial == id:
+			l.State = "testing"
+		case slices.Contains(rec.Proven, id):
+			l.State = "proven"
+		case noise:
+			l.State = "noise"
+		case kbps > mustTake:
+			l.State = "maybe"
+		}
+		res = append(res, l)
+	}
+	return res
+}
+
+// show fills in what changes between two checks: the user's choice and the
+// level being switched to, "" for none.
+func (b *btDeviceState) show(choice, switching string) {
+	b.Choice, b.Level = choice, b.CodecNow
+	if switching != "" {
+		b.Level = switching
+	} else if choice != "" && choice != b.CodecNow && b.Reason == "" {
+		b.Reason = "reconnected"
+	}
 }
 
 // btDevice is what the service keeps per Bluetooth device, by address.
 type btDevice struct {
 	Name    string   `json:"name,omitempty"`
-	Codec   string   `json:"codec,omitempty"`   // "" follows the default level
+	Codec   string   `json:"codec,omitempty"`   // the user's choice, "" for none
 	Refused []string `json:"refused,omitempty"` // levels switch-codec rejected
 	Told    bool     `json:"told,omitempty"`    // the SBC XQ notification was shown
 	Failed  []string `json:"failed,omitempty"`  // levels that gave no sound, until chosen again
 	Proven  []string `json:"proven,omitempty"`  // levels that played well
 	Trial   string   `json:"trial,omitempty"`   // the level it is trying out
+	Forget  bool     `json:"forget,omitempty"`  // BlueZ may still open a level that failed (see btforget.go)
+	Fast    string   `json:"fast,omitempty"`    // its radio has the 3 Mbit/s mode: yes or no, "" unknown
 }
 
-func btCodecWanted() string {
-	mu.Lock()
-	defer mu.Unlock()
-	switch cur.BtCodec {
-	case "sbc_xq_552", "sbc_xq_453":
-		return cur.BtCodec
+// wanted holds the levels the user chose that are still to be switched to.
+var wanted struct {
+	sync.Mutex
+	m map[string]wantedLevel // by device
+}
+
+type wantedLevel struct {
+	level string
+	at    time.Time
+}
+
+func wantLevel(key, level string, now time.Time) {
+	wanted.Lock()
+	defer wanted.Unlock()
+	if wanted.m == nil {
+		wanted.m = map[string]wantedLevel{}
 	}
-	return "sbc"
+	delete(wanted.m, key)
+	if level != "" {
+		wanted.m[key] = wantedLevel{level, now}
+	}
+}
+
+func levelWanted(key string, now time.Time) (wantedLevel, bool) {
+	wanted.Lock()
+	defer wanted.Unlock()
+	w, ok := wanted.m[key]
+	if ok && now.Sub(w.at) > btWantFor {
+		delete(wanted.m, key)
+		ok = false
+	}
+	return w, ok
+}
+
+// levelDone: this choice was carried out, or cannot be; a newer one stays.
+func levelDone(key string, w wantedLevel) {
+	wanted.Lock()
+	defer wanted.Unlock()
+	if wanted.m[key] == w {
+		delete(wanted.m, key)
+	}
 }
 
 type btCard struct{ name, desc string }
@@ -123,11 +217,11 @@ func a2dpCards() []btCard {
 
 func liveFixOps(card string) fixOps {
 	return fixOps{
-		codec:    func() string { return cardCodec(card) },
+		codec: func() string { return cardCodec(card) },
 		switchTo: func(level string) error {
 			return switchCard(card, func() error { return switchCodec(card, level) })
 		},
-		now:      time.Now, sleep: time.Sleep,
+		now: time.Now, sleep: time.Sleep,
 	}
 }
 
@@ -169,64 +263,24 @@ func cardAddr(card string) string {
 	return a
 }
 
-type btTargetIn struct {
-	choice          string   // the user's level for this device, "" follows the default
-	global          string   // the default level for all devices
-	noXQ            bool     // listed in the quirks file
-	refused         []string // levels this device refused
-	failed          []string // levels that gave no sound on it
-	proven          []string // levels that played well on it
-	capsKnown, dual bool     // its capabilities are known; it can do dual channel
-}
-
-// pickTarget returns the level a device should play and why.
-func pickTarget(in btTargetIn) (string, string) {
-	t, why := in.global, "default"
-	switch {
-	case in.choice != "":
-		t, why = in.choice, "choice"
-	case in.noXQ:
-		t, why = "sbc", "quirk"
-	}
-	if codecRank(t) < 0 {
-		t = "sbc"
-	}
-	if why == "default" && levelKbps[t] > carefulKbps && !slices.Contains(in.proven, t) {
-		t, why = btCodecs[codecRank(t)+1], "unproven"
-	}
-	for t != "sbc" {
-		switch {
-		case slices.Contains(in.failed, t):
-			return "sbc", "failed"
-		case slices.Contains(in.refused, t):
-			why = "refused"
-		case in.capsKnown && !in.dual:
-			why = "nodual"
-		default:
-			return t, why
-		}
-		t = btCodecs[codecRank(t)+1]
-	}
-	return t, why
-}
-
-// nextSwitch returns the codec to switch to now, "" for none: down to the
-// target always, up only to a level not tried yet, the best first, and
-// never below what plays.
-func nextSwitch(have, target string, tried func(string) bool) string {
-	hr, tr := codecRank(have), codecRank(target)
-	if hr < 0 || tr < 0 || hr == tr {
-		return ""
-	}
-	if tr > hr {
-		return target
-	}
-	for _, c := range btCodecs[tr:hr] {
-		if !tried(c) {
-			return c
-		}
+// leaveFor returns the level to switch a device to at once because it
+// must not play the one it has, "" if that one may stay.
+func leaveFor(have string, rec btDevice) string {
+	if slices.Contains(rec.Failed, have) {
+		return bestProven(rec, have)
 	}
 	return ""
+}
+
+// bestProven is the best level below this one that passed on the device,
+// Standard if none did.
+func bestProven(rec btDevice, below string) string {
+	for _, l := range btCodecs[codecRank(below)+1:] {
+		if slices.Contains(rec.Proven, l) && !slices.Contains(rec.Failed, l) {
+			return l
+		}
+	}
+	return "sbc"
 }
 
 // btDeviceRecord returns a copy of the record of a device.
@@ -257,30 +311,19 @@ func updateBtDevice(addr string, fn func(*btDevice)) error {
 	return save(s)
 }
 
-// withoutRefusals returns a copy of the device records with every refusal
-// forgotten.
-func withoutRefusals(m map[string]btDevice) map[string]btDevice {
-	if m == nil {
-		return nil
-	}
-	out := make(map[string]btDevice, len(m))
-	for k, d := range m {
-		d.Refused = nil
-		out[k] = d
-	}
-	return out
-}
-
 // btCardState is what is known about a card in music mode.
 type btCardState struct {
 	key, name, match string // record key, the user's name for it, its own name
-	have, target     string
-	why, warn        string
+	have             string
+	leave            string         // the level to switch to because it must not stay at this one
+	rates            map[string]int // the levels it can play and their bitrates
+	why              string
+	levels           []btLevel
 	rec              btDevice
 	info             btDeviceInfo
 }
 
-// readBtCard reads the level a card plays and the one it should play; the
+// readBtCard reads the level a card plays and what its device can do; the
 // error is BlueZ's, the rest is filled in then too.
 func readBtCard(card btCard) (btCardState, error) {
 	c := btCardState{have: cardCodec(card.name), info: btDeviceInfo{adapter: -1}}
@@ -306,20 +349,14 @@ func readBtCard(card btCard) (btCardState, error) {
 		c.name = c.match
 	}
 	c.rec = btDeviceRecord(c.key)
-	noXQ := quirkNo(loadQuirks(quirkPaths...), "sbc-xq", c.match, addr)
-	if noXQ {
-		c.warn = "quirk"
-	} else if !slices.Contains(c.rec.Proven, "sbc_xq_552") {
-		c.warn = "limit"
-	}
-	if len(c.rec.Failed) > 0 {
-		c.warn = "failed"
-	}
-	c.target, c.why = pickTarget(btTargetIn{choice: c.rec.Codec, global: btCodecWanted(),
-		noXQ: noXQ, refused: c.rec.Refused,
-		failed: c.rec.Failed, proven: c.rec.Proven, capsKnown: c.info.capsKnown, dual: c.info.dual})
-	if c.target == "sbc" && len(c.rec.Failed) > 0 {
-		c.why = "failed" // Standard became its own level because of that
+	c.rates = levelRates(c.info.caps, c.info.conf.freq)
+	c.leave = leaveFor(c.have, c.rec)
+	c.levels = levelStates(c.rates, c.rec, c.have, quirkNo(loadQuirks(quirkPaths...), "sbc-xq", c.match, addr))
+	switch {
+	case len(c.info.caps) == 0:
+		c.why = "unknown"
+	case len(c.rates) < 2:
+		c.why = "unsupported"
 	}
 	return c, err
 }
@@ -331,8 +368,8 @@ func checkBtCodec() {
 	if btc.seen == nil {
 		btc.seen = map[string]time.Time{}
 	}
-	if btc.tried == nil {
-		btc.tried = map[string]bool{}
+	if btc.corrected == nil {
+		btc.corrected = map[string]bool{}
 	}
 	btLive.Lock()
 	prev := btLive.st
@@ -343,22 +380,7 @@ func checkBtCodec() {
 		present[card.name] = true
 		since, ok := btc.seen[card.name]
 		if !ok {
-			// a level it failed at makes the device hang: do not wait
-			addr := cardAddr(card.name)
-			if rec := btDeviceRecord(addr); quickFix(liveFixOps(card.name), rec) {
-				log.Printf("bluetooth music: %s came back at a level that failed on it, corrected", card.name)
-				if btc.corrected == nil {
-					btc.corrected = map[string]bool{}
-				}
-				btc.corrected[card.name] = true
-				if rec.Codec == "sbc" {
-					startRecover(addr, card.desc)
-				}
-			} else if c, _ := readBtCard(card); needsTrial(c.rec, c.have) {
-				// it may hang before the first regular look
-				setTrial(c.key, c.have)
-				beginTrial(card.name, c.key, c.name, c.have, c.info.adapter, false, false)
-			}
+			newBtCard(card)
 			btc.seen[card.name] = time.Now()
 			time.AfterFunc(btQuick, checkBtCodec)
 			time.AfterFunc(btSettle+time.Second, checkBtCodec)
@@ -372,7 +394,7 @@ func checkBtCodec() {
 			continue
 		}
 		c, err := readBtCard(card)
-		if codecRank(c.have) < 0 {
+		if c.key == "" {
 			continue // unknown codec or not ready: leave it alone
 		}
 		if err == nil {
@@ -381,88 +403,72 @@ func checkBtCodec() {
 			btc.bluezErr = err.Error()
 			log.Printf("bluetooth music: BlueZ: %v (going by the card's name)", err)
 		}
-		have, target, why, key, name, rec, info := c.have, c.target, c.why, c.key, c.name, c.rec, c.info
-		deviceNames.add(card.desc, c.match, name)
-		if name != "" && rec.Name != name {
-			if err := updateBtDevice(key, func(d *btDevice) { d.Name = name }); err != nil {
-				log.Printf("settings: %v", err)
+		deviceNames.add(card.desc, c.match, c.name)
+		if c.name != "" && c.rec.Name != c.name {
+			saveBtDevice(c.key, func(d *btDevice) { d.Name = c.name })
+		}
+		if f := radioFast(c.key); f != "" && c.rec.Fast != f {
+			saveBtDevice(c.key, func(d *btDevice) { d.Fast = f })
+			c.rec.Fast = f
+		}
+		shown := live == nil
+		if shown {
+			live = &btDeviceState{Addr: c.key, Name: c.name, CodecNow: c.have, Reason: c.why, Levels: c.levels,
+				SlowRadio: c.rec.Fast == "no", card: card.name}
+			if c.info.confOK {
+				live.Kbps = c.info.conf.kbps()
 			}
 		}
-		if live == nil {
-			live = &btDeviceState{Addr: key, Name: name, CodecNow: have, Choice: rec.Codec, Reason: why, Warn: c.warn, card: card.name}
-			if info.confOK {
-				live.Kbps = info.conf.kbps()
-			}
-		}
-		if t := btc.trials[card.name]; t != nil && t.level != have {
+		if t := btc.trials[card.name]; t != nil && t.level != c.have {
 			endTrial(card.name) // it plays another level now
-			setTrial(key, "")
+			setTrial(c.key, "")
 		}
-		if have == target && have != "sbc" && btc.trials[card.name] == nil && btc.judged[card.name] != have {
-			// BlueZ connected it at this level
-			unproven := needsTrial(rec, have)
-			if unproven {
-				setTrial(key, have)
-			}
-			beginTrial(card.name, key, name, have, info.adapter, false, !unproven)
-		}
-		if age < settleWait(have, target, info.transport, btc.corrected[card.name]) {
-			continue
-		}
-		next := nextSwitch(have, target, func(c string) bool { return btc.tried[key+"/"+c] })
-		if next == "" {
-			continue
-		}
-		btc.tried[key+"/"+next] = true
-		up := codecRank(next) < codecRank(have)
-		onTrial := up && needsTrial(rec, next)
-		if onTrial {
-			setTrial(key, next) // before the switch: it may be the last thing that works
-		} else if !up {
-			if btc.corrected == nil {
-				btc.corrected = map[string]bool{}
+		if c.leave != "" {
+			// it was switched when it appeared, but still plays that level
+			if btc.corrected[card.name] {
+				levelFailed(card.name, c.key, c.name, c.have, "it could not be moved to another level")
+				btc.seen[card.name] = time.Now()
+				continue
 			}
 			btc.corrected[card.name] = true
-		}
-		// the switch recreates the card's sink: keep the music playing
-		err = switchCard(card.name, func() error { return switchCodec(card.name, next) })
-		if err != nil {
-			log.Printf("bluetooth music: %s refused %s: %v", card.name, next, err)
-			if onTrial {
-				setTrial(key, "")
-			}
-			if next != "sbc" {
-				if err := updateBtDevice(key, func(d *btDevice) {
-					if !slices.Contains(d.Refused, next) {
-						d.Refused = append(d.Refused, next)
-					}
-				}); err != nil {
-					log.Printf("settings: %v", err)
-				}
-				time.AfterFunc(btSettle, checkBtCodec) // next lower level
-			}
+			switchLevel(card.name, c, c.leave, "it failed on this device")
 			continue
 		}
-		if onTrial && !waitCodec(card.name, next, btSettle) {
-			levelFailed(card.name, key, name, next, "the switch did not come through")
-			btc.seen[card.name] = time.Now()
-			time.AfterFunc(btQuick, checkBtCodec)
+		if c.have != "sbc" && btc.trials[card.name] == nil && btc.judged[card.name] != c.have {
+			// BlueZ connected it at this level
+			unproven := needsTrial(c.rec, c.have)
+			if unproven {
+				setTrial(c.key, c.have)
+			}
+			beginTrial(card.name, c.key, c.name, c.have, c.info.adapter, false, !unproven)
+		}
+		if c.rec.Forget && age >= btSettle {
+			// it connected at this level or was switched to it, so BlueZ
+			// remembers this one now
+			saveBtDevice(c.key, func(d *btDevice) { d.Forget = false })
+		}
+		w, ok := levelWanted(c.key, time.Now())
+		switch {
+		case !ok:
+			continue
+		case w.level == c.have:
+			levelDone(c.key, w)
+			continue
+		case age < btSettle:
+			continue
+		case w.level != "sbc" && c.rates[w.level] == 0:
+			if err != nil {
+				continue // BlueZ did not answer: ask again at the next look
+			}
+			log.Printf("bluetooth music: %s cannot use %s", card.name, w.level)
+			saveBtDevice(c.key, func(d *btDevice) { d.Codec = c.have })
+			levelDone(c.key, w)
 			continue
 		}
-		if onTrial {
-			beginTrial(card.name, key, name, next, info.adapter, true, false)
-		}
-		log.Printf("bluetooth music: %s switched from %s to %s (%s)", card.name, have, next, why)
-		// the switch recreates the card's sink; settle again before any
-		// further step, then look again
-		btc.seen[card.name] = time.Now()
-		time.AfterFunc(btSettle+time.Second, checkBtCodec)
-		if next != "sbc" && !rec.Told && cardAddr(card.name) != "" {
-			if err := notifyXQ(key, name); err != nil {
-				log.Printf("bluetooth music: notification: %v", err)
-			} else if err := updateBtDevice(key, func(d *btDevice) { d.Told = true }); err != nil {
-				log.Printf("settings: %v", err)
-			}
+		done := switchLevel(card.name, c, w.level, "the user's choice")
+		levelDone(c.key, w)
+		if done && shown {
+			live.CodecNow, live.Kbps = w.level, 0
 		}
 	}
 	// devices that are gone or left music mode settle again when back
@@ -478,30 +484,93 @@ func checkBtCodec() {
 	btLive.Unlock()
 }
 
-// resetBtCodecTries: the user changed the default level, let every level
-// be tried again.
-func resetBtCodecTries() {
-	btc.Lock()
-	btc.tried = map[string]bool{}
-	btc.Unlock()
+// newBtCard looks at a card that just appeared. The device may hang again at
+// a level that failed on it: leave it before anything else plays; btc is
+// locked.
+func newBtCard(card btCard) {
+	addr := cardAddr(card.name)
+	key := addr
+	if addr == "" {
+		key = card.name
+	}
+	rec := btDeviceRecord(key)
+	var was string
+	needed, ok := quickFix(liveFixOps(card.name), func(have string) string {
+		was = have
+		return leaveFor(have, rec)
+	})
+	if !needed {
+		if c, _ := readBtCard(card); c.key != "" && needsTrial(c.rec, c.have) {
+			// it may hang before the first regular look
+			setTrial(c.key, c.have)
+			beginTrial(card.name, c.key, c.name, c.have, c.info.adapter, false, false)
+		}
+		return
+	}
+	btc.corrected[card.name] = true
+	if !ok {
+		levelFailed(card.name, key, card.desc, was, "it could not be moved to another level")
+		return
+	}
+	log.Printf("bluetooth music: %s connected at %s, which failed on it: moved to %s", card.name, was, leaveFor(was, rec))
+	startRecover(key, card.desc) // looks after it until the music channel stands
 }
 
-// resetBtDeviceTries: the user changed one device's level.
-func resetBtDeviceTries(addr string) {
-	btc.Lock()
-	defer btc.Unlock()
-	for k := range btc.tried {
-		if strings.HasPrefix(k, addr+"/") {
-			delete(btc.tried, k)
+// switchLevel makes one switch; btc is locked. False: the device did not
+// take the level.
+func switchLevel(card string, c btCardState, level, why string) bool {
+	onTrial := needsTrial(c.rec, level)
+	if onTrial {
+		setTrial(c.key, level) // before the switch: it may be the last thing that works
+	}
+	// the switch recreates the card's sink: keep the music playing
+	err := switchCard(card, func() error { return switchCodec(card, level) })
+	if err != nil {
+		log.Printf("bluetooth music: %s refused %s: %v", card, level, err)
+		if level == "sbc" || c.leave != "" {
+			startRecover(c.key, c.name) // it may hang
+			return false                // the choice stays, the app says what plays
+		}
+		saveBtDevice(c.key, func(d *btDevice) {
+			d.Refused, d.Codec = with(d.Refused, level), c.have
+			if d.Trial == level {
+				d.Trial = ""
+			}
+		})
+		return false
+	}
+	onTrial = onTrial && level != "sbc"
+	// settle again before anything else, then look again
+	defer func() {
+		btc.seen[card] = time.Now()
+		time.AfterFunc(btQuick, checkBtCodec)
+		time.AfterFunc(btSettle+time.Second, checkBtCodec)
+	}()
+	if level == "sbc" {
+		startRecover(c.key, c.name) // looks after it until the music channel stands
+	} else {
+		if onTrial && !waitCodec(card, level, btSettle) {
+			levelFailed(card, c.key, c.name, level, "the switch did not come through")
+			return false
+		}
+		beginTrial(card, c.key, c.name, level, c.info.adapter, true, !onTrial)
+	}
+	log.Printf("bluetooth music: %s switched from %s to %s (%s)", card, c.have, level, why)
+	if level != "sbc" && !c.rec.Told && cardAddr(card) != "" {
+		if err := notifyXQ(c.key, c.name); err != nil {
+			log.Printf("bluetooth music: notification: %v", err)
+		} else {
+			saveBtDevice(c.key, func(d *btDevice) { d.Told = true })
 		}
 	}
+	return true
 }
 
-// SetBtDeviceCodec sets the level of one Bluetooth device: "" follows the
-// default level, else sbc, sbc_xq_453 or sbc_xq_552. It also forgets the
-// levels that device refused, so they are tried again, and that the chosen
-// level gave no sound. The notification
-// after the first switch to SBC XQ calls it with "sbc".
+// SetBtDeviceCodec is the user's choice for one Bluetooth device: sbc,
+// sbc_xq_453 or sbc_xq_552; "" takes the choice back and switches nothing.
+// The device is switched once. The levels it refused and the failure of the
+// chosen level are forgotten, so choosing is always a new try. The notification after
+// the first switch to SBC XQ calls it with "sbc".
 func (api) SetBtDeviceCodec(addr, codec string) *dbus.Error {
 	a := normBtAddr(addr)
 	if !reBtAddr.MatchString(a) {
@@ -514,12 +583,14 @@ func (api) SetBtDeviceCodec(addr, codec string) *dbus.Error {
 		d.Codec = codec
 		d.Refused = nil
 		d.Failed = without(d.Failed, codec)
-		d.Proven = without(d.Proven, codec)
+		if codec != "" && codec != "sbc" {
+			d.Forget = false // the user wants it to be remembered
+		}
 	})
-	resetBtDeviceTries(a)
-	if codec != "sbc" {
+	if codec != "" && codec != "sbc" {
 		stopRecover(a) // a new trial of what the user wants
 	}
+	wantLevel(a, codec, time.Now())
 	go checkBtCodec()
 	if err != nil {
 		return dbus.MakeFailedError(err)

@@ -52,70 +52,77 @@ func TestViewBtCard(t *testing.T) {
 	}
 }
 
+// trialRun lets a trial of the highest level see one look after another.
+type trialRun struct {
+	tr   *btTrial
+	now  time.Time
+	sent int64
+	got  trialResult
+}
+
+func newTrialRun(switched, proven bool) *trialRun {
+	t0 := time.Unix(1000, 0)
+	r := &trialRun{tr: newTrial(earbuds, "Buds", "sbc_xq_552", switched, t0), now: t0, got: trialOpen}
+	r.tr.proven = proven
+	return r
+}
+
+// see looks every step seconds for so many seconds; the adapter sends kbps
+// (-1: its counter cannot be read).
+func (r *trialRun) see(v trialView, seconds, step int, kbps int64) *trialRun {
+	for s := 0; s < seconds && r.got == trialOpen; s += step {
+		r.now = r.now.Add(time.Duration(step) * time.Second)
+		if kbps >= 0 {
+			r.sent += kbps * 125 * int64(step)
+			v.tx, v.txOK = r.sent, true
+		}
+		r.got = r.tr.see(v, r.now)
+	}
+	return r
+}
+
 func TestTrial(t *testing.T) {
 	playing, silent := btScene("a2dp_sink", "RUNNING", true), btScene("a2dp_sink", "SUSPENDED", true)
 	quiet, off, call := btScene("a2dp_sink", "SUSPENDED", false), btScene("off", "", false), btScene("handsfree_head_unit", "", false)
-	hung, unused := off, off
-	hung.linked = true
+	idle, hung, unused, cut := quiet, off, off, off
+	idle.idle, hung.linked, cut.byPhone = true, true, true
 	unused.linked, unused.channel = true, true
-	// the adapter has sent this many kB in all
-	sent := func(v trialView, kB int64) trialView { v.tx, v.txOK = kB*1000, true; return v }
-	type at struct {
-		s int
-		v trialView
-	}
+	on := func() *trialRun { return newTrialRun(true, false) }
 	for _, c := range []struct {
-		name     string
-		switched bool
-		seen     []at
-		want     trialResult
+		name string
+		run  *trialRun
+		want trialResult
 	}{
-		// 552 kbit/s are 69 kB a second
-		{"sound flows long enough", true, []at{{1, sent(playing, 0)}, {8, sent(playing, 480)}, {15, sent(playing, 960)}, {22, sent(playing, 1440)}}, trialPassed},
-		{"not long enough yet", true, []at{{1, sent(playing, 0)}, {8, sent(playing, 480)}, {12, sent(playing, 760)}}, trialOpen},
-		{"pauses do not count as sound", true, []at{{40, sent(playing, 0)}, {45, sent(playing, 345)}, {50, sent(quiet, 400)}, {90, sent(quiet, 400)}, {91, sent(playing, 400)}, {96, sent(playing, 745)}}, trialOpen},
-		{"the transport runs but the device takes no data", true, []at{{40, sent(playing, 0)}, {42, sent(playing, 20)}, {44, sent(playing, 20)}, {46, sent(playing, 20)}, {48, sent(playing, 20)}}, trialFailed},
-		{"a short hiccup is no failure", true, []at{{40, sent(playing, 0)}, {42, sent(playing, 0)}, {44, sent(playing, 140)}, {46, sent(playing, 140)}, {48, sent(playing, 280)}}, trialOpen},
-		{"data counter unknown: no quick pass", true, []at{{1, playing}, {8, playing}, {15, playing}, {22, playing}, {29, playing}}, trialOpen},
-		{"data counter unknown: a long time will do", true, []at{{1, playing}, {11, playing}, {21, playing}, {31, playing}, {41, playing}, {51, playing}, {61, playing}}, trialPassed},
-		{"the transport cannot start", true, []at{{60, silent}, {63, silent}, {66, silent}}, trialFailed},
-		{"a normal start takes a moment", true, []at{{60, silent}, {61, playing}, {62, playing}}, trialOpen},
-		{"the card goes off soon after the switch", true, []at{{10, off}}, trialFailed},
-		{"the device drops while a player wants to play", false, []at{{60, silent}, {63, off}}, trialFailed},
-		{"put away without playing: nothing learned", true, []at{{40, quiet}, {300, off}}, trialEnded},
-		{"a short visit without a switch: nothing learned", false, []at{{2, quiet}, {10, off}}, trialEnded},
-		{"hangs without a player: no music channel, still connected", false, []at{{2, quiet}, {4, hung}, {6, hung}, {10, hung}}, trialFailed},
-		{"on its way out: the music channel ends first", true, []at{{40, quiet}, {42, hung}, {44, off}}, trialEnded},
-		{"another Bluetooth output took over: the channel is still there", true, []at{{10, unused}}, trialEnded},
-		{"a call is no failure", true, []at{{5, call}, {60, call}, {61, quiet}}, trialOpen},
+		{"music, and the device answers the pause", on().see(playing, 126, 2, 552).see(idle, 24, 2, 0), trialPassed},
+		{"the pause has not lasted long enough", on().see(playing, 126, 2, 552).see(idle, 16, 2, 0), trialOpen},
+		{"music again after a short pause", on().see(playing, 126, 2, 552).see(idle, 6, 2, 0).see(playing, 6, 2, 552), trialPassed},
+		{"music without a pause", on().see(playing, 600, 2, 552), trialOpen},
+		{"a pause BlueZ does not call idle", on().see(playing, 126, 2, 552).see(quiet, 60, 2, 0), trialOpen},
+		{"no answer to the pause: BlueZ removes the channel", on().see(playing, 126, 2, 552).see(idle, 12, 2, 0).see(hung, 8, 2, 0), trialFailed},
+		{"no answer to the first pause after a second", on().see(playing, 4, 2, 552).see(idle, 20, 2, 0).see(hung, 8, 2, 0), trialFailed},
+		{"music for 40 seconds proves nothing", on().see(playing, 40, 2, 552).see(idle, 60, 2, 0), trialOpen},
+		{"stops in the middle of the music", on().see(playing, 40, 2, 552).see(playing, 10, 2, 0), trialFailed},
+		{"the transport runs but the device takes no data", on().see(playing, 12, 2, 5), trialFailed},
+		{"a short hiccup is no failure", on().see(playing, 6, 2, 552).see(playing, 2, 2, 0).see(playing, 6, 2, 552), trialOpen},
+		{"it stutters", on().see(playing, 200, 2, 250).see(idle, 30, 2, 0), trialOpen},
+		{"counter unknown: longer", on().see(playing, 126, 2, -1).see(idle, 30, 2, -1), trialOpen},
+		{"counter unknown: long enough", on().see(playing, 190, 2, -1).see(idle, 30, 2, -1), trialPassed},
+		{"nobody looked for a long time", on().see(playing, 600, 60, 552).see(idle, 30, 2, 0), trialOpen},
+		{"the transport cannot start", on().see(silent, 8, 2, 0), trialFailed},
+		{"a normal start takes a moment", on().see(silent, 2, 2, 0).see(playing, 2, 2, 552), trialOpen},
+		{"the card goes off soon after the switch", on().see(quiet, 10, 2, 0).see(off, 2, 2, 0), trialFailed},
+		{"the user disconnected it soon after the switch", on().see(quiet, 10, 2, 0).see(cut, 2, 2, 0), trialEnded},
+		{"the device drops while a player wants to play", newTrialRun(false, false).see(silent, 4, 2, 0).see(off, 2, 2, 0), trialFailed},
+		{"the user disconnected it while a player waited", newTrialRun(false, false).see(silent, 4, 2, 0).see(cut, 2, 2, 0), trialEnded},
+		{"put away without playing", on().see(quiet, 40, 2, 0).see(off, 2, 2, 0), trialEnded},
+		{"a short visit without a switch", newTrialRun(false, false).see(quiet, 4, 2, 0).see(off, 2, 2, 0), trialEnded},
+		{"loses its music mode without a player", newTrialRun(false, false).see(quiet, 2, 2, 0).see(hung, 10, 2, 0), trialFailed},
+		{"on its way out: the music channel ends first", on().see(quiet, 40, 2, 0).see(hung, 2, 2, 0).see(off, 2, 2, 0), trialEnded},
+		{"another Bluetooth output took over", on().see(quiet, 10, 2, 0).see(unused, 2, 2, 0), trialEnded},
+		{"a call is no failure", on().see(call, 60, 2, 0).see(quiet, 2, 2, 0), trialOpen},
 	} {
-		t0 := time.Unix(1000, 0)
-		tr := newTrial(earbuds, "Buds", "sbc_xq_552", c.switched, t0)
-		got := trialOpen
-		for _, a := range c.seen {
-			if got = tr.see(a.v, t0.Add(time.Duration(a.s)*time.Second)); got != trialOpen {
-				break
-			}
-		}
-		if got != c.want {
-			t.Errorf("%s: %v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
-func TestFailedLevelGoesToStandard(t *testing.T) {
-	for _, c := range []struct {
-		name      string
-		in        btTargetIn
-		want, why string
-	}{
-		{"failed default", btTargetIn{global: "sbc_xq_453", failed: []string{"sbc_xq_453"}}, "sbc", "failed"},
-		{"not the next lower one, unlike a refusal", btTargetIn{choice: "sbc_xq_552", failed: []string{"sbc_xq_552"}}, "sbc", "failed"},
-		{"another level is not affected", btTargetIn{global: "sbc_xq_453", failed: []string{"sbc_xq_552"}}, "sbc_xq_453", "default"},
-		{"refused, and the next one failed", btTargetIn{global: "sbc_xq_552", refused: []string{"sbc_xq_552"}, failed: []string{"sbc_xq_453"}}, "sbc", "failed"},
-	} {
-		if got, why := pickTarget(c.in); got != c.want || why != c.why {
-			t.Errorf("%s: %s (%s), want %s (%s)", c.name, got, why, c.want, c.why)
+		if c.run.got != c.want {
+			t.Errorf("%s: %v (%s), want %v", c.name, c.run.got, c.run.tr.why, c.want)
 		}
 	}
 }
@@ -148,27 +155,32 @@ func TestFailureIsKept(t *testing.T) {
 	if d := btDeviceRecord(earbuds); !slices.Equal(d.Failed, []string{"sbc_xq_552"}) || d.Trial != "" {
 		t.Errorf("after a restart: %+v", d)
 	}
-	// the app sends its settings, also with another default level
+	// the app sends its settings
 	if err := (api{}).Set(`{"enabled":false,"preset":"flat","btCodec":"sbc_xq_453"}`); err != nil {
 		t.Fatal(err)
 	}
 	if d := btDeviceRecord(earbuds); len(d.Failed) != 1 {
-		t.Errorf("a new default level must not forget a failure: %+v", d)
+		t.Errorf("this must not forget a failure: %+v", d)
 	}
 	// only choosing that very level for this device tries it again
 	_ = (api{}).SetBtDeviceCodec(earbuds, "")
 	if d := btDeviceRecord(earbuds); len(d.Failed) != 1 {
-		t.Errorf("following the default must not forget a failure: %+v", d)
+		t.Errorf("taking the choice back must not forget a failure: %+v", d)
 	}
 	_ = (api{}).SetBtDeviceCodec(earbuds, "sbc_xq_552")
 	if d := btDeviceRecord(earbuds); len(d.Failed) != 0 || d.Codec != "sbc_xq_552" {
 		t.Errorf("chosen again: %+v", d)
 	}
-	// it fails again: the choice goes back to Standard, so that it can be
-	// chosen once more in the app
+	// it fails again: back to Standard, and BlueZ has to forget it
 	failLevel(earbuds, "sbc_xq_552")
-	if d := btDeviceRecord(earbuds); d.Codec != "sbc" || len(d.Failed) != 1 || len(d.Proven) != 0 {
+	if d := btDeviceRecord(earbuds); d.Codec != "sbc" || len(d.Failed) != 1 || len(d.Proven) != 0 || !d.Forget {
 		t.Errorf("failed after a choice: %+v", d)
+	}
+	// a lower level that works is better than Standard
+	passLevel(earbuds, "sbc_xq_453")
+	failLevel(earbuds, "sbc_xq_552")
+	if d := btDeviceRecord(earbuds); d.Codec != "sbc_xq_453" {
+		t.Errorf("back to the best level that worked: %+v", d)
 	}
 }
 
@@ -255,15 +267,6 @@ func TestPassedLevelIsNotTriedAgain(t *testing.T) {
 	}
 }
 
-func TestChoosingALevelTriesItAnew(t *testing.T) {
-	useTempSettings(t, settings{Preset: "flat"})
-	passLevel(earbuds, "sbc_xq_552")
-	_ = (api{}).SetBtDeviceCodec(earbuds, "sbc_xq_552")
-	if d := btDeviceRecord(earbuds); !needsTrial(d, "sbc_xq_552") {
-		t.Errorf("a level the user picks goes through the trial again: %+v", d)
-	}
-}
-
 func TestAdapterOf(t *testing.T) {
 	for in, want := range map[string]int{testDev: 0, "/org/bluez/hci1/dev_00_11_22_AA_BB_CC": 1, "/org/bluez": -1, "": -1} {
 		if got := adapterOf(in); got != want {
@@ -280,38 +283,18 @@ func TestSentBytes(t *testing.T) {
 	}
 }
 
-func TestSettleWait(t *testing.T) {
-	for _, c := range []struct {
-		name                    string
-		have, target, transport string
-		corrected               bool
-		want                    time.Duration
-	}{
-		{"a level that is too high is corrected quickly", "sbc_xq_552", "sbc", "idle", false, btQuick},
-		{"also when BlueZ tells no state", "sbc_xq_552", "sbc", "", false, btQuick},
-		{"not while the transport is being set up", "sbc_xq_552", "sbc", "pending", false, btSettle},
-		{"only once per connection", "sbc_xq_552", "sbc", "idle", true, btSettle},
-		{"going up takes its time", "sbc", "sbc_xq_552", "idle", false, btSettle},
-		{"nothing to do", "sbc", "sbc", "idle", false, btSettle},
-	} {
-		if got := settleWait(c.have, c.target, c.transport, c.corrected); got != c.want {
-			t.Errorf("%s: %v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
 func TestEqualizerWaitsForTheCorrection(t *testing.T) {
 	h := btHold{}
 	t0 := time.Unix(1000, 0)
-	if !h.wait("bt", "sbc_xq_552", "sbc", t0) || !h.wait("bt", "sbc_xq_552", "sbc", t0.Add(5*time.Second)) {
-		t.Error("the equalizer starts the transport: not while the level is still to be corrected")
+	if !h.wait("bt", true, t0) || !h.wait("bt", true, t0.Add(5*time.Second)) {
+		t.Error("the equalizer starts the transport: not while a level is still to be left")
 	}
-	if h.wait("bt", "sbc_xq_552", "sbc", t0.Add(btHoldMax)) {
+	if h.wait("bt", true, t0.Add(btHoldMax)) {
 		t.Error("never wait forever")
 	}
 	h = btHold{}
-	if h.wait("bt", "sbc", "sbc_xq_552", t0) || h.wait("bt", "sbc", "sbc", t0) || h.wait("bt", "", "sbc", t0) {
-		t.Error("nothing to correct: load at once")
+	if h.wait("bt", false, t0) {
+		t.Error("nothing to leave: load at once")
 	}
 }
 

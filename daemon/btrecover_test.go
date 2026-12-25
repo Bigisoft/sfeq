@@ -190,19 +190,21 @@ func TestQuickFix(t *testing.T) {
 		codecs []string // what get-codec answers, the last one stays
 		errs   int      // so many switches fail
 		want   []string // the switches
-		fixed  bool
+		needed bool
+		ok     bool
 	}{
-		{"BlueZ opened the failed level: at once", failed, []string{"sbc_xq_552"}, 0, []string{"sbc"}, true},
-		{"not ready at the first look", failed, []string{"", "", "sbc_xq_552"}, 0, []string{"sbc"}, true},
-		{"a switch that comes too early is repeated", failed, []string{"sbc_xq_552"}, 1, []string{"sbc", "sbc"}, true},
-		{"at Standard: nothing to do", failed, []string{"sbc"}, 0, nil, false},
-		{"another codec: leave it alone", failed, []string{"aptx"}, 0, nil, false},
-		{"back to the level the user chose since", btDevice{Codec: "sbc_xq_453", Failed: []string{"sbc_xq_552"}}, []string{"sbc_xq_552"}, 0, []string{"sbc_xq_453"}, true},
-		{"never failed: no hurry", btDevice{Codec: "sbc"}, []string{"sbc_xq_552"}, 0, nil, false},
+		{"BlueZ opened the failed level: at once", failed, []string{"sbc_xq_552"}, 0, []string{"sbc"}, true, true},
+		{"not ready at the first look", failed, []string{"", "", "sbc_xq_552"}, 0, []string{"sbc"}, true, true},
+		{"a switch that comes too early is repeated", failed, []string{"sbc_xq_552"}, 1, []string{"sbc", "sbc"}, true, true},
+		{"at Standard: nothing to do", failed, []string{"sbc"}, 0, nil, false, false},
+		{"another codec: leave it alone", failed, []string{"aptx"}, 0, nil, false, false},
+		{"to the best level that worked", btDevice{Codec: "sbc_xq_453", Failed: []string{"sbc_xq_552"}, Proven: []string{"sbc_xq_453"}}, []string{"sbc_xq_552"}, 0, []string{"sbc_xq_453"}, true, true},
+		{"the switch reported an error but came through", failed, []string{"sbc_xq_552", "sbc"}, 1, []string{"sbc"}, true, true},
+		{"never failed: no hurry", btDevice{Codec: "sbc"}, []string{"sbc_xq_552"}, 0, nil, false, false},
 	} {
 		var got []string
 		now, n, errs := time.Unix(1000, 0), 0, c.errs
-		fixed := quickFix(fixOps{
+		needed, ok := quickFix(fixOps{
 			codec: func() string {
 				x := c.codecs[min(n, len(c.codecs)-1)]
 				n++
@@ -217,20 +219,72 @@ func TestQuickFix(t *testing.T) {
 			},
 			now:   func() time.Time { return now },
 			sleep: func(d time.Duration) { now = now.Add(d) },
-		}, c.rec)
-		if fixed != c.fixed || !slices.Equal(got, c.want) {
-			t.Errorf("%s: %v %v, want %v %v", c.name, fixed, got, c.fixed, c.want)
+		}, func(have string) string { return leaveFor(have, c.rec) })
+		if needed != c.needed || ok != c.ok || !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v %v %v, want %v %v %v", c.name, needed, ok, got, c.needed, c.ok, c.want)
 		}
 	}
 }
 
 func TestQuickFixGivesUp(t *testing.T) {
 	now := time.Unix(1000, 0)
-	quickFix(fixOps{codec: func() string { return "sbc_xq_552" },
+	needed, ok := quickFix(fixOps{codec: func() string { return "sbc_xq_552" },
 		switchTo: func(string) error { now = now.Add(5 * time.Second); return errors.New("timeout") },
 		now:      func() time.Time { return now }, sleep: func(d time.Duration) { now = now.Add(d) }},
-		btDevice{Codec: "sbc", Failed: []string{"sbc_xq_552"}})
+		func(string) string { return "sbc" })
+	if !needed || ok {
+		t.Error("it is still at that level")
+	}
 	if now.Sub(time.Unix(1000, 0)) > 6*time.Second {
 		t.Error("a sound service that hangs must not hold up everything else")
+	}
+}
+
+func TestRecoverWaitsForBlueZToForget(t *testing.T) {
+	run := func(until int) (connected int) {
+		t0 := time.Unix(1000, 0)
+		r := newRecover("Buds", t0)
+		off := -1
+		for s := 0; s < 200; s += 2 {
+			v := atXQ
+			if off >= 0 {
+				v = unlinked
+				v.forgetting = s < off+until
+			}
+			switch r.next(v, t0.Add(time.Duration(s)*time.Second)) {
+			case recoverDisconnect:
+				off = s
+			case recoverConnect:
+				return s - off
+			}
+		}
+		return -1
+	}
+	if got := run(0); got != 4 {
+		t.Errorf("nothing to forget: %d s", got)
+	}
+	if got := run(10); got != 10 {
+		t.Errorf("connect again as soon as it has forgotten: %d s", got)
+	}
+	if got := run(1000); got != 20 {
+		t.Errorf("not forever: %d s", got)
+	}
+}
+
+func TestStillAboveItsLevel(t *testing.T) {
+	for _, c := range []struct {
+		l     btLink
+		level string
+		want  bool
+	}{
+		{btLink{}, "sbc", false},
+		{btLink{high: true, kbps: 551}, "sbc", true},
+		{btLink{high: true, kbps: 551}, "sbc_xq_453", true},
+		{btLink{high: true, kbps: 452}, "sbc_xq_453", false},
+		{btLink{high: true, kbps: 452}, "sbc", true},
+	} {
+		if got := c.l.above(c.level); got != c.want {
+			t.Errorf("%+v over %s: %v", c.l, c.level, got)
+		}
 	}
 }

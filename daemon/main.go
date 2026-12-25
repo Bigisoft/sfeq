@@ -114,11 +114,11 @@ type settings struct {
 	NoBtProtect bool `json:"noBtProtect,omitempty"`
 	// Bluetooth HD voice (off by default).
 	HDVoice bool `json:"hdVoice,omitempty"`
-	// Bluetooth music codec, the default for all devices: "" (plain SBC),
-	// "sbc_xq_453" or "sbc_xq_552".
+	// The Bluetooth music level for all devices of older versions. Nothing
+	// uses it any more: every device has its own (BtDevices).
 	BtCodec string `json:"btCodec,omitempty"`
-	// Per Bluetooth device (by address): its own level, refused levels,
-	// whether it was told about SBC XQ. Kept by the service: Set leaves it
+	// Per Bluetooth device (by address): the level the user chose, what was
+	// learned about it. Kept by the service: Set leaves it
 	// alone, SetBtDeviceCodec changes it.
 	BtDevices map[string]btDevice `json:"btDevices,omitempty"`
 	// Music level during app calls, 0..100 % of the normal music volume;
@@ -285,7 +285,9 @@ func (api) State() (string, *dbus.Error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if bt != nil {
-		bt.Choice = cur.BtDevices[bt.Addr].Codec // as set now, also before the next check
+		// as set now, also before the next check
+		w, _ := levelWanted(bt.Addr, time.Now())
+		bt.show(cur.BtDevices[bt.Addr].Codec, w.level)
 	}
 	st := struct {
 		settings
@@ -338,24 +340,17 @@ func (api) Set(js string) *dbus.Error {
 	mu.Lock()
 	s.CallMusic = cur.CallMusic // only SetCallMusic changes it
 	s.BtDevices = cur.BtDevices // only the service and SetBtDeviceCodec change it
+	s.BtCodec = cur.BtCodec
 	hdChanged := cur.HDVoice != s.HDVoice
-	codecChanged := cur.BtCodec != s.BtCodec
 	if s.AppCallMic != "headset" {
 		s.AppCallMic = ""
 	}
 	micChanged := cur.AppCallMic != s.AppCallMic
-	if codecChanged {
-		s.BtDevices = withoutRefusals(s.BtDevices) // a new default: try every level again
-	}
 	cur = s
 	mu.Unlock()
 	if hdChanged {
 		resetHDFailure()
 		go applyHDFlag()
-	}
-	if codecChanged {
-		resetBtCodecTries()
-		go checkBtCodec()
 	}
 	if micChanged {
 		go checkAppMic()
@@ -654,13 +649,13 @@ func btEqName(bt string) string {
 // btHeld is guarded by routeMu.
 var btHeld = btHold{}
 
-// holdBtEq: the device's level is about to be corrected, load the
-// equalizer after that.
+// holdBtEq: the device is about to leave its level, load the equalizer
+// after that.
 func holdBtEq(sink string) bool {
 	dev, _, _ := strings.Cut(strings.TrimPrefix(sink, "bluez_sink."), ".")
 	c, _ := readBtCard(btCard{name: "bluez_card." + dev})
 	_, waiting := btHeld[sink]
-	if !btHeld.wait(sink, c.have, c.target, time.Now()) {
+	if !btHeld.wait(sink, c.leave != "", time.Now()) {
 		return false
 	}
 	if !waiting {
@@ -851,6 +846,7 @@ func watch() {
 					watchLost()
 				}
 				if strings.Contains(l, "on card") {
+					forgetSoon.Store(time.Now().Add(forgetEager).UnixNano())
 					go checkHDVoice()
 					go checkBtCodec()
 					go checkAppMic()
@@ -891,7 +887,9 @@ func main() {
 		log.Fatal(err)
 	}
 	if b, err := os.ReadFile(settingsPath); err == nil {
-		_ = json.Unmarshal(b, &cur)
+		if err := json.Unmarshal(b, &cur); err != nil {
+			log.Printf("settings: %v", err)
+		}
 	}
 	for _, d := range cur.BtDevices {
 		deviceNames.add(d.Name)
@@ -940,6 +938,8 @@ func main() {
 		}
 	}()
 	go watchTrials()
+	go liveBluez.watchDrops()
+	go watchRadioFeatures()
 	go watchRecover()
 	watch()
 }
