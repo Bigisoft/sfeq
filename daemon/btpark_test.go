@@ -50,6 +50,9 @@ func (f *fakeAudio) sinks() string {
 func (f *fakeAudio) inputs() string {
 	var b strings.Builder
 	for _, id := range []string{"20", "21", "22", "23"} {
+		if f.where[id] == "" {
+			continue
+		}
 		corked := "no"
 		if id == f.corked {
 			corked = "yes"
@@ -233,5 +236,37 @@ func TestKeepPlayingWaitsForABlockedSoundService(t *testing.T) {
 		if f.where["20"] != c.want || f.where["21"] != c.want || f.standin {
 			t.Errorf("%s: no stream may stay on the stand-in: %v, stand-in %v", c.name, f.where, f.standin)
 		}
+	}
+}
+
+// While a level is corrected the equalizer is not loaded on the device yet:
+// the player sits on the Bluetooth sink itself.
+func TestKeepPlayingWithoutTheEqualizer(t *testing.T) {
+	f := newFakeAudio()
+	f.where = map[string]string{"21": "7"}
+	_ = keepPlaying((&fakePlayers{}).ops(f), "bluez_card.AA_BB_CC_DD_EE_FF", func() error { f.btIdx, f.cmds = "17", nil; return nil })
+	if len(f.cmds) < 2 || !strings.HasPrefix(f.cmds[1], "move-sink-input 21 bluez_sink.") || f.standin {
+		t.Errorf("the player goes straight to the new sink: %v", f.cmds)
+	}
+}
+
+// The service was killed in the middle of a switch.
+func TestClearStandin(t *testing.T) {
+	f := newFakeAudio()
+	f.standin, f.standinOf = true, "42"
+	f.where["20"], f.where["21"] = "9", "9"
+	clearStandin((&fakePlayers{}).ops(f))
+	if f.where["20"] != "7" || f.where["21"] != "7" || f.standin {
+		t.Errorf("back to the headphones: %v, stand-in %v", f.where, f.standin)
+	}
+	f.standin, f.btGone, f.btIdx, f.where["21"] = true, true, "17", "9"
+	clearStandin((&fakePlayers{}).ops(f))
+	if f.where["21"] != "0" || f.standin {
+		t.Errorf("no headphones: to the phone, %v, stand-in %v", f.where, f.standin)
+	}
+	f.log = nil
+	clearStandin((&fakePlayers{}).ops(f))
+	if len(f.log) != 0 {
+		t.Errorf("nothing left behind: nothing to do, %v", f.log)
 	}
 }
