@@ -9,7 +9,8 @@ package main
 //  1. the user's level for this device, if set;
 //  2. else Standard if the device is in the quirks list (it accepts SBC XQ
 //     but plays it as noise, see quirks.go);
-//  3. else the default level for all devices;
+//  3. else the default level for all devices, but one above the bitrate
+//     that A2DP devices had to support only if it worked on this device;
 //  4. then lower, past the levels this device refused and past SBC XQ if
 //     its capabilities lack dual channel (when BlueZ tells them); Standard
 //     if it gave no sound at that level (see bttrial.go).
@@ -69,9 +70,10 @@ type btDeviceState struct {
 	CodecNow string `json:"codecNow"`
 	Kbps     int    `json:"kbps"`   // 0: unknown
 	Choice   string `json:"choice"` // the user's level for it, "" follows the default
-	Reason   string `json:"reason"` // default, choice, quirk, refused, nodual or failed
+	Reason   string `json:"reason"` // default, choice, quirk, refused, nodual, failed or unproven
 	// a higher level is known not to work: "quirk" (the list) or "failed"
-	// (tried here), "" otherwise
+	// (tried here); "limit": the highest one is above what headphones must
+	// be able to play and has not been proven here
 	Warn string `json:"warn,omitempty"`
 	card string // the card it was read from
 }
@@ -172,6 +174,7 @@ type btTargetIn struct {
 	noXQ            bool     // listed in the quirks file
 	refused         []string // levels this device refused
 	failed          []string // levels that gave no sound on it
+	proven          []string // levels that played well on it
 	capsKnown, dual bool     // its capabilities are known; it can do dual channel
 }
 
@@ -186,6 +189,9 @@ func pickTarget(in btTargetIn) (string, string) {
 	}
 	if codecRank(t) < 0 {
 		t = "sbc"
+	}
+	if why == "default" && levelKbps[t] > a2dpMaxKbps && !slices.Contains(in.proven, t) {
+		t, why = btCodecs[codecRank(t)+1], "unproven"
 	}
 	for t != "sbc" {
 		switch {
@@ -302,13 +308,15 @@ func readBtCard(card btCard) (btCardState, error) {
 	noXQ := quirkNo(loadQuirks(quirkPaths...), "sbc-xq", c.match, addr)
 	if noXQ {
 		c.warn = "quirk"
+	} else if !slices.Contains(c.rec.Proven, "sbc_xq_552") {
+		c.warn = "limit"
 	}
 	if len(c.rec.Failed) > 0 {
 		c.warn = "failed"
 	}
 	c.target, c.why = pickTarget(btTargetIn{choice: c.rec.Codec, global: btCodecWanted(),
 		noXQ: noXQ, refused: c.rec.Refused,
-		failed: c.rec.Failed, capsKnown: c.info.capsKnown, dual: c.info.dual})
+		failed: c.rec.Failed, proven: c.rec.Proven, capsKnown: c.info.capsKnown, dual: c.info.dual})
 	if c.target == "sbc" && len(c.rec.Failed) > 0 {
 		c.why = "failed" // Standard became its own level because of that
 	}

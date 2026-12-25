@@ -71,6 +71,11 @@ type trialView struct {
 // levelKbps is the bitrate of the levels that need a trial.
 var levelKbps = map[string]int64{"sbc_xq_552": 552, "sbc_xq_453": 453}
 
+// a2dpMaxKbps: the two-channel bitrate up to which A2DP 1.2 asked every
+// device to play SBC. A device cannot say in its capabilities that it stops
+// there: the bitpool limit it gives counts per channel in dual channel mode.
+const a2dpMaxKbps = 512
+
 var reSinkState = regexp.MustCompile(`(?m)^\s+State: (\S+)`)
 
 // sinkState reads the state of a sink from `pactl list sinks`.
