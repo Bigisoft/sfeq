@@ -279,7 +279,7 @@ func (api) State() (string, *dbus.Error) {
 	active, msbc := sinkExists(), msbcLoaded()
 	_, err := os.Stat(hdFlag)
 	flag := err == nil
-	bt := currentBtDevice()
+	bt, silent := currentBtDevice(), silentDevices()
 	cm, cg := compatState()
 	rules := callRulesState()
 	mu.Lock()
@@ -307,6 +307,8 @@ func (api) State() (string, *dbus.Error) {
 		CallMusicLevel int  `json:"callMusicLevel"`
 		// the connected Bluetooth music device, if any
 		BtDevice *btDeviceState `json:"btDevice,omitempty"`
+		// devices that are connected but have no music channel
+		BtSilent []btSilent `json:"btSilent,omitempty"`
 		// compatibility mode: the equalizer's own stream is not in the
 		// policy group "internal" on this phone, so no stream is routed
 		// through it (CompatGroup: the group it got)
@@ -318,7 +320,7 @@ func (api) State() (string, *dbus.Error) {
 		// the app call routing the sound service uses: "" the installed one,
 		// "old", "missing" (until its next start) or "unknown"
 		CallRules string `json:"callRules,omitempty"`
-	}{cur, active, onSpeaker.Load(), onBluetooth.Load(), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt, cm, cg, oldPlugin.Load(), rules}
+	}{cur, active, onSpeaker.Load(), onBluetooth.Load(), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules}
 	b, _ := json.Marshal(st)
 	return string(b), nil
 }
@@ -934,5 +936,6 @@ func main() {
 		}
 	}()
 	go watchTrials()
+	go watchRecover()
 	watch()
 }

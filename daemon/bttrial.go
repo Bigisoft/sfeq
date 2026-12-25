@@ -17,8 +17,9 @@ package main
 //   - fails when a player waits trialStall for the transport or for the
 //     data to flow, when the device goes away while a player wants to
 //     play, or within trialSoon after our switch;
+//   - also fails when the device stays connected but loses its music mode;
 //   - ends undecided when the device goes away without having been used, or
-//     while the sound was flowing.
+//     while the sound was flowing, or when another output takes over.
 //
 // A level that passed is still watched once per connection, because what
 // worked with both earbuds may not work with one; then only silence counts
@@ -31,6 +32,7 @@ package main
 // too (Trial), so one that the service did not survive counts as failed.
 
 import (
+	"fmt"
 	"log"
 	"regexp"
 	"slices"
@@ -60,6 +62,8 @@ type trialView struct {
 	call    bool // it is in its call profile
 	player  bool // a player that is not paused plays to it
 	running bool // its sink runs, so its transport has started
+	linked  bool // without music mode only: BlueZ still has the device connected
+	channel bool // and its music channel still exists
 	txOK    bool // the adapter's counter was read
 	tx      int64
 }
@@ -129,6 +133,7 @@ type btTrial struct {
 	flowed           time.Duration
 	before           trialView // the last look
 	kbps             int64     // sent between the last two looks, -1 unknown
+	lastKbps         int64     // the last known rate, for the log
 	why              string    // of a failure, for the log
 }
 
@@ -144,6 +149,14 @@ func (t *btTrial) see(v trialView, now time.Time) trialResult {
 	if v.call {
 		t.stall = time.Time{}
 		return trialOpen
+	}
+	if !v.present && v.channel {
+		return trialEnded // the phone plays to another device: nothing learned
+	}
+	if !v.present && v.linked {
+		// a device that is put away may lose its music mode first
+		t.why = "the device lost its music mode but stayed connected"
+		return t.stalled(now, now)
 	}
 	if !v.present {
 		soon := t.switched && now.Sub(t.since) < trialSoon
@@ -169,6 +182,7 @@ func (t *btTrial) see(v trialView, now time.Time) trialResult {
 	if v.txOK && before.txOK {
 		need = trialSound
 		t.kbps = (v.tx - before.tx) * 8 / gap.Milliseconds()
+		t.lastKbps = t.kbps
 		if t.kbps < levelKbps[t.level]/5 {
 			t.why = "the transport started but the device took no data"
 			return t.stalled(since, now)
@@ -359,6 +373,7 @@ func endTrial(card string) {
 func levelFailed(card, key, name, level, why string) {
 	endTrial(card)
 	isNew := failLevel(key, level)
+	startRecover(key, name) // it may hang now, or have lost its music channel
 	log.Printf("bluetooth music: %s failed at %s: %s; back to Standard", card, level, why)
 	if isNew {
 		go func() {
@@ -391,6 +406,15 @@ func checkBtTrials() {
 	cards, ins, now, plays := parseCards(cardsOut), parseInputs(insOut), time.Now(), false
 	for card, t := range btc.trials {
 		v := viewBtCard(card, cards, sinksOut, ins)
+		if !v.present {
+			if links, err := liveBluez.links(); err == nil {
+				for _, l := range links {
+					if l.addr == t.key {
+						v.linked, v.channel = l.connected, l.music
+					}
+				}
+			}
+		}
 		if t.adapter >= 0 {
 			v.tx, v.txOK = adapterSent(t.adapter)
 		}
@@ -407,13 +431,13 @@ func checkBtTrials() {
 			passLevel(t.key, t.level)
 			log.Printf("bluetooth music: %s plays well at %s (%d kbit/s sent)", card, t.level, t.kbps)
 		case trialFailed:
-			levelFailed(card, t.key, t.name, t.level, t.why)
+			levelFailed(card, t.key, t.name, t.level, fmt.Sprintf("%s (sound for %d s, last rate %d kbit/s)", t.why, int(t.flowed.Seconds()), t.lastKbps))
 			go checkBtCodec()
 		case trialEnded:
 			endTrial(card)
 			setTrial(t.key, "")
 		default:
-			plays = plays || v.player
+			plays = plays || v.player || !v.present
 		}
 	}
 	trialPlays.Store(plays)

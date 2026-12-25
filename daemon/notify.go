@@ -58,6 +58,16 @@ func notifyFailed(name string) error {
 		"It gave no sound at the higher quality. If it stays silent or does not connect, put the headphones in their case and take them out again (or switch the speaker off and on).", "")
 }
 
+// notifyNoMusic tells that a device stays without music after a level
+// failed. Pairing again makes BlueZ forget the level it hangs at.
+func notifyNoMusic(name string) error {
+	if name == "" {
+		name = "Your Bluetooth device"
+	}
+	return notify("No music on "+name,
+		"It is connected but its music channel does not work. Put the headphones in their case and take them out again. If that does not help, remove the device in the Bluetooth settings and pair it again.", "")
+}
+
 // notify shows a notification; action runs when it is tapped, "" for none.
 func notify(summary, body, action string) error {
 	if busConn == nil {

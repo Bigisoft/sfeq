@@ -120,6 +120,19 @@ func a2dpCards() []btCard {
 	return cards
 }
 
+func liveFixOps(card string) fixOps {
+	return fixOps{
+		codec:    func() string { return cardCodec(card) },
+		switchTo: func(level string) error { return switchCodec(card, level) },
+		now:      time.Now, sleep: time.Sleep,
+	}
+}
+
+func switchCodec(card, level string) error {
+	_, err := pactl("send-message", "/card/"+card+"/bluez", "switch-codec", `"`+level+`"`)
+	return err
+}
+
 func cardCodec(card string) string {
 	out, err := pactl("send-message", "/card/"+card+"/bluez", "get-codec")
 	if err != nil {
@@ -321,6 +334,22 @@ func checkBtCodec() {
 		present[card.name] = true
 		since, ok := btc.seen[card.name]
 		if !ok {
+			// a level it failed at makes the device hang: do not wait
+			addr := cardAddr(card.name)
+			if rec := btDeviceRecord(addr); quickFix(liveFixOps(card.name), rec) {
+				log.Printf("bluetooth music: %s came back at a level that failed on it, corrected", card.name)
+				if btc.corrected == nil {
+					btc.corrected = map[string]bool{}
+				}
+				btc.corrected[card.name] = true
+				if rec.Codec == "sbc" {
+					startRecover(addr, card.desc)
+				}
+			} else if c, _ := readBtCard(card); needsTrial(c.rec, c.have) {
+				// it may hang before the first regular look
+				setTrial(c.key, c.have)
+				beginTrial(card.name, c.key, c.name, c.have, c.info.adapter, false, false)
+			}
 			btc.seen[card.name] = time.Now()
 			time.AfterFunc(btQuick, checkBtCodec)
 			time.AfterFunc(btSettle+time.Second, checkBtCodec)
@@ -387,10 +416,7 @@ func checkBtCodec() {
 			btc.corrected[card.name] = true
 		}
 		// the switch recreates the card's sink: keep the music playing
-		err = switchCard(card.name, func() error {
-			_, err := pactl("send-message", "/card/"+card.name+"/bluez", "switch-codec", `"`+next+`"`)
-			return err
-		})
+		err = switchCard(card.name, func() error { return switchCodec(card.name, next) })
 		if err != nil {
 			log.Printf("bluetooth music: %s refused %s: %v", card.name, next, err)
 			if onTrial {
@@ -482,6 +508,9 @@ func (api) SetBtDeviceCodec(addr, codec string) *dbus.Error {
 		d.Proven = without(d.Proven, codec)
 	})
 	resetBtDeviceTries(a)
+	if codec != "sbc" {
+		stopRecover(a) // a new trial of what the user wants
+	}
 	go checkBtCodec()
 	if err != nil {
 		return dbus.MakeFailedError(err)
