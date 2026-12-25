@@ -6,8 +6,8 @@
  *     removed file means bypass, and the call duck still turns the music
  *     down smoothly;
  *   - cleanup() returns (a helper thread is stopped).
- * Build: gcc -O2 -fPIC -shared -o sfeq_host.so plugin/sfeq.c -lm -lpthread
- *        gcc -O2 -rdynamic -o plugin_test plugin/plugin_test.c -ldl -lm -lpthread
+ * Build: gcc -O2 -U_FORTIFY_SOURCE -fPIC -shared -o sfeq_host.so plugin/sfeq.c -lm -lpthread
+ *        gcc -O2 -U_FORTIFY_SOURCE -rdynamic -o plugin_test plugin/plugin_test.c -ldl -lm -lpthread
  * Run:   ./plugin_test ./sfeq_host.so */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -31,47 +31,47 @@ static void note(const char *what) {
         io_in_run++;
     }
 }
-#define NEXT(name, type) static type real_##name; if (!real_##name) real_##name = (type)dlsym(RTLD_NEXT, #name)
+#define NEXT(name) static __typeof__(name) *real_##name; if (!real_##name) real_##name = (__typeof__(name) *)dlsym(RTLD_NEXT, #name)
 
 int open(const char *p, int flags, ...) {
     va_list ap; va_start(ap, flags); mode_t m = va_arg(ap, mode_t); va_end(ap);
-    NEXT(open, int (*)(const char *, int, ...));
+    NEXT(open);
     note("open");
     return real_open(p, flags, m);
 }
 int open64(const char *p, int flags, ...) {
     va_list ap; va_start(ap, flags); mode_t m = va_arg(ap, mode_t); va_end(ap);
-    NEXT(open64, int (*)(const char *, int, ...));
+    NEXT(open64);
     note("open64");
     return real_open64(p, flags, m);
 }
 ssize_t pread(int fd, void *b, size_t n, off_t o) {
-    NEXT(pread, ssize_t (*)(int, void *, size_t, off_t));
+    NEXT(pread);
     note("pread");
     return real_pread(fd, b, n, o);
 }
 ssize_t pread64(int fd, void *b, size_t n, off_t o) {
-    NEXT(pread64, ssize_t (*)(int, void *, size_t, off_t));
+    NEXT(pread64);
     note("pread64");
     return real_pread64(fd, b, n, o);
 }
 ssize_t read(int fd, void *b, size_t n) {
-    NEXT(read, ssize_t (*)(int, void *, size_t));
+    NEXT(read);
     note("read");
     return real_read(fd, b, n);
 }
 int stat(const char *restrict p, struct stat *restrict s) {
-    NEXT(stat, int (*)(const char *, struct stat *));
+    NEXT(stat);
     note("stat");
     return real_stat(p, s);
 }
 int fstat(int fd, struct stat *s) {
-    NEXT(fstat, int (*)(int, struct stat *));
+    NEXT(fstat);
     note("fstat");
     return real_fstat(fd, s);
 }
 int close(int fd) {
-    NEXT(close, int (*)(int));
+    NEXT(close);
     note("close");
     return real_close(fd);
 }
