@@ -24,7 +24,8 @@
 //     of the phone, and the app says so.
 //   - Calls, alarms, ringtones and system sounds are left alone.
 //   - D-Bus API on the session bus for the settings app: org.sfeq
-//     /org/sfeq State() -> JSON, Set(JSON).
+//     /org/sfeq State() -> JSON, Set(JSON), SetCallMusic(int),
+//     SetBtDeviceCodec(address, codec).
 package main
 
 import (
@@ -112,8 +113,13 @@ type settings struct {
 	NoBtProtect bool `json:"noBtProtect,omitempty"`
 	// Bluetooth HD voice (off by default).
 	HDVoice bool `json:"hdVoice,omitempty"`
-	// Bluetooth music codec: "" (plain SBC), "sbc_xq_453" or "sbc_xq_552".
+	// Bluetooth music codec, the default for all devices: "" (plain SBC),
+	// "sbc_xq_453" or "sbc_xq_552".
 	BtCodec string `json:"btCodec,omitempty"`
+	// Per Bluetooth device (by address): its own level, refused levels,
+	// whether it was told about SBC XQ. Kept by the service: Set leaves it
+	// alone, SetBtDeviceCodec changes it.
+	BtDevices map[string]btDevice `json:"btDevices,omitempty"`
 	// Music level during app calls, 0..100 % of the normal music volume;
 	// nil: 100. Set only through SetCallMusic.
 	CallMusic *int `json:"callMusic,omitempty"`
@@ -268,8 +274,12 @@ func (api) State() (string, *dbus.Error) {
 	active, msbc := sinkExists(), msbcLoaded()
 	_, err := os.Stat(hdFlag)
 	flag := err == nil
+	bt := currentBtDevice()
 	mu.Lock()
 	defer mu.Unlock()
+	if bt != nil {
+		bt.Choice = cur.BtDevices[bt.Addr].Codec // as set now, also before the next check
+	}
 	st := struct {
 		settings
 		Active    bool `json:"active"`
@@ -288,7 +298,9 @@ func (api) State() (string, *dbus.Error) {
 		// calls, 0..100 % of the normal music volume
 		AppCall        bool `json:"appCall"`
 		CallMusicLevel int  `json:"callMusicLevel"`
-	}{cur, active, onSpeaker.Load(), onBluetooth.Load(), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur)}
+		// the connected Bluetooth music device, if any
+		BtDevice *btDeviceState `json:"btDevice,omitempty"`
+	}{cur, active, onSpeaker.Load(), onBluetooth.Load(), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt}
 	b, _ := json.Marshal(st)
 	return string(b), nil
 }
@@ -305,8 +317,12 @@ func (api) Set(js string) *dbus.Error {
 	s.Width, s.Bass, s.Loudness = clamp(s.Width, 0, 100), clamp(s.Bass, 0, 100), clamp(s.Loudness, 0, 100)
 	mu.Lock()
 	s.CallMusic = cur.CallMusic // only SetCallMusic changes it
+	s.BtDevices = cur.BtDevices // only the service and SetBtDeviceCodec change it
 	hdChanged := cur.HDVoice != s.HDVoice
 	codecChanged := cur.BtCodec != s.BtCodec
+	if codecChanged {
+		s.BtDevices = withoutRefusals(s.BtDevices) // a new default: try every level again
+	}
 	cur = s
 	mu.Unlock()
 	if hdChanged {
