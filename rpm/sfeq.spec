@@ -46,6 +46,7 @@ install -D -m 644 %{_sourcedir}/zz-sfeq.pa %{buildroot}/etc/pulse/default_sailfi
 install -D -m 644 %{_sourcedir}/sfeq-policy.conf %{buildroot}/etc/pulse/xpolicy.conf.d/sfeq.conf
 install -D -m 644 %{_sourcedir}/zz-sfeq-voip.conf %{buildroot}/etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf
 install -D -m 644 %{_sourcedir}/bluez5_discover_custom.pa %{buildroot}/etc/pulse/bluez5_discover_custom.pa
+install -D -m 644 %{_sourcedir}/bt-quirks.conf %{buildroot}/usr/share/sfeq/bt-quirks.conf
 install -D -m 644 %{_sourcedir}/CallMusicSlider.qml %{buildroot}/usr/share/sfeq/topmenu/CallMusicSlider.qml
 install -D -m 644 %{_sourcedir}/sfeq.json %{buildroot}/usr/share/jolla-settings/entries/sfeq.json
 install -D -m 755 %{_sourcedir}/sfeq-topmenu %{buildroot}/usr/lib/oneshot.d/sfeq-topmenu

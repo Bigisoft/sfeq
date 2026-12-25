@@ -1,0 +1,64 @@
+package main
+
+// The notification after a device's first switch to SBC XQ: some devices
+// accept SBC XQ but play it as noise, and nothing can detect that, so the
+// user is asked once per device. Tapping it calls SetBtDeviceCodec(addr,
+// "sbc") on this service through a Sailfish remote action: the hint
+// x-nemo-remote-action-default holds "service path interface method"
+// followed by each argument as a base64 QDataStream QVariant (the same
+// format the update check uses for its tap action).
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf16"
+
+	"github.com/godbus/dbus/v5"
+)
+
+// qvariantString is a QVariant holding a QString as QDataStream (Qt 5)
+// writes it: type 10, not null, byte length, UTF-16 big endian.
+func qvariantString(s string) []byte {
+	u := utf16.Encode([]rune(s))
+	b := binary.BigEndian.AppendUint32(nil, 10)
+	b = append(b, 0)
+	b = binary.BigEndian.AppendUint32(b, uint32(2*len(u)))
+	for _, c := range u {
+		b = binary.BigEndian.AppendUint16(b, c)
+	}
+	return b
+}
+
+func remoteAction(service, path, iface, method string, args ...string) string {
+	f := []string{service, path, iface, method}
+	for _, a := range args {
+		f = append(f, base64.StdEncoding.EncodeToString(qvariantString(a)))
+	}
+	return strings.Join(f, " ")
+}
+
+func notifyXQ(addr, name string) error {
+	if busConn == nil {
+		return errors.New("no session bus")
+	}
+	if name == "" {
+		name = "your Bluetooth device"
+	}
+	summary := "High quality on " + name
+	body := "Sounds wrong? Tap to use Standard for this speaker."
+	hints := map[string]dbus.Variant{
+		"x-nemo-remote-action-default": dbus.MakeVariant(remoteAction("org.sfeq", "/org/sfeq", "org.sfeq", "SetBtDeviceCodec", addr, "sbc")),
+		"urgency":                      dbus.MakeVariant(byte(1)),
+		"x-nemo-preview-summary":       dbus.MakeVariant(summary),
+		"x-nemo-preview-body":          dbus.MakeVariant(body),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return busConn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications").CallWithContext(ctx,
+		"org.freedesktop.Notifications.Notify", 0, "Equalizer", uint32(0), "icon-lock-information",
+		summary, body, []string{"default", ""}, hints, int32(-1)).Err
+}
