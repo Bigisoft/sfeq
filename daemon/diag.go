@@ -26,7 +26,7 @@ import (
 )
 
 var (
-	reBtAddrAny = regexp.MustCompile(`([0-9A-Fa-f]{2})([:_])([0-9A-Fa-f]{2})[:_]([0-9A-Fa-f]{2})[:_][0-9A-Fa-f]{2}[:_][0-9A-Fa-f]{2}[:_][0-9A-Fa-f]{2}`)
+	reBtAddrAny  = regexp.MustCompile(`([0-9A-Fa-f]{2})([:_])([0-9A-Fa-f]{2})[:_]([0-9A-Fa-f]{2})[:_][0-9A-Fa-f]{2}[:_][0-9A-Fa-f]{2}[:_][0-9A-Fa-f]{2}`)
 	reSecretLine = regexp.MustCompile(`(?m)^(\s*(?:Cookie|Host Name):).*$`)
 )
 
