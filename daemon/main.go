@@ -275,6 +275,7 @@ func (api) State() (string, *dbus.Error) {
 	_, err := os.Stat(hdFlag)
 	flag := err == nil
 	bt := currentBtDevice()
+	cm, cg := compatState()
 	mu.Lock()
 	defer mu.Unlock()
 	if bt != nil {
@@ -300,7 +301,12 @@ func (api) State() (string, *dbus.Error) {
 		CallMusicLevel int  `json:"callMusicLevel"`
 		// the connected Bluetooth music device, if any
 		BtDevice *btDeviceState `json:"btDevice,omitempty"`
-	}{cur, active, onSpeaker.Load(), onBluetooth.Load(), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt}
+		// compatibility mode: the equalizer's own stream is not in the
+		// policy group "internal" on this phone, so no stream is routed
+		// through it (CompatGroup: the group it got)
+		Compat      bool   `json:"compat"`
+		CompatGroup string `json:"compatGroup,omitempty"`
+	}{cur, active, onSpeaker.Load(), onBluetooth.Load(), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt, cm, cg}
 	b, _ := json.Marshal(st)
 	return string(b), nil
 }
@@ -417,13 +423,17 @@ func sinkExists() bool {
 }
 
 var (
-	reInput = regexp.MustCompile(`^Sink Input #(\d+)`)
-	reSink  = regexp.MustCompile(`^\s+Sink: (\d+)`)
-	reProp  = regexp.MustCompile(`^\s+([a-z0-9._-]+) = "(.*)"$`)
+	reInput  = regexp.MustCompile(`^Sink Input #(\d+)`)
+	reSink   = regexp.MustCompile(`^\s+Sink: (\d+)`)
+	reCorked = regexp.MustCompile(`^\s+Corked: (\S+)`)
+	reModule = regexp.MustCompile(`^\s+Owner Module: (\d+)`)
+	reProp   = regexp.MustCompile(`^\s+([a-z0-9._-]+) = "(.*)"$`)
 )
 
 type input struct {
 	id, sink string
+	corked   bool
+	module   string // owner module, "" for client streams
 	props    map[string]string
 }
 
@@ -432,6 +442,11 @@ func inputs() []input {
 	if err != nil {
 		return nil
 	}
+	return parseInputs(out)
+}
+
+// parseInputs reads `pactl list sink-inputs` (C locale).
+func parseInputs(out string) []input {
 	var res []input
 	var c *input
 	for _, l := range strings.Split(out, "\n") {
@@ -445,6 +460,10 @@ func inputs() []input {
 		}
 		if m := reSink.FindStringSubmatch(l); m != nil {
 			c.sink = m[1]
+		} else if m := reCorked.FindStringSubmatch(l); m != nil {
+			c.corked = m[1] == "yes"
+		} else if m := reModule.FindStringSubmatch(l); m != nil {
+			c.module = m[1]
 		} else if m := reProp.FindStringSubmatch(l); m != nil {
 			c.props[m[1]] = m[2]
 		}
@@ -474,6 +493,16 @@ func route() {
 	if !sinkExists() {
 		return
 	}
+	ins := inputs()
+	// check, don't assume: the policy rule must really have put the
+	// equalizer's stream in the group "internal"
+	if g, bad := eqPolicyProblem(ins); bad {
+		if setCompat(true, g) {
+			releaseStreams()
+		}
+		return
+	}
+	setCompat(false, "")
 	// forget load failures of Bluetooth sinks that are gone
 	present := map[string]bool{}
 	for _, n := range sk {
@@ -506,8 +535,17 @@ func route() {
 	if loaded {
 		go checkOutput()
 	}
-	for _, in := range inputs() {
-		if in.props["media.name"] == "sfeq-equalizer" || in.props["media.role"] == "filter" || strings.HasPrefix(in.props["media.name"], "LADSPA") {
+	if loaded {
+		ins = inputs() // the new instance's stream
+		if g, bad := eqPolicyProblem(ins); bad {
+			if setCompat(true, g) {
+				releaseStreams()
+			}
+			return
+		}
+	}
+	for _, in := range ins {
+		if isEqStream(in) {
 			continue // an equalizer's own stream
 		}
 		if !eqGroups[in.props["policy.group"]] {
@@ -573,6 +611,12 @@ func loadBtEq(bt, name string) bool {
 // restarts or their Bluetooth sink goes away).
 func release() {
 	releaseHDVoice()
+	releaseStreams()
+}
+
+// releaseStreams moves every stream that plays through an equalizer to
+// the output that equalizer plays on. Equalizer streams stay where they are.
+func releaseStreams() {
 	out, err := pactl("list", "sinks")
 	if err != nil {
 		return
@@ -588,10 +632,13 @@ func release() {
 			to[name] = m[1]
 		}
 	}
+	sinkCacheAt = time.Time{}
 	sk := sinks()
 	for _, in := range inputs() {
-		if dst, ok := to[sk[in.sink]]; ok && in.props["media.name"] != "sfeq-equalizer" {
-			_, _ = pactl("move-sink-input", in.id, dst)
+		if dst, ok := to[sk[in.sink]]; ok && !isEqStream(in) {
+			if _, err := pactl("move-sink-input", in.id, dst); err != nil {
+				log.Printf("move %s (%s) back to %s: %v", in.id, in.props["application.name"], dst, err)
+			}
 		}
 	}
 }
