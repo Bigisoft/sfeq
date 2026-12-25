@@ -109,7 +109,7 @@ func TestFailedLevelGoesToStandard(t *testing.T) {
 		in        btTargetIn
 		want, why string
 	}{
-		{"failed default", btTargetIn{global: "sbc_xq_552", failed: []string{"sbc_xq_552"}}, "sbc", "failed"},
+		{"failed default", btTargetIn{global: "sbc_xq_453", failed: []string{"sbc_xq_453"}}, "sbc", "failed"},
 		{"not the next lower one, unlike a refusal", btTargetIn{choice: "sbc_xq_552", failed: []string{"sbc_xq_552"}}, "sbc", "failed"},
 		{"another level is not affected", btTargetIn{global: "sbc_xq_453", failed: []string{"sbc_xq_552"}}, "sbc_xq_453", "default"},
 		{"refused, and the next one failed", btTargetIn{global: "sbc_xq_552", refused: []string{"sbc_xq_552"}, failed: []string{"sbc_xq_453"}}, "sbc", "failed"},

@@ -14,13 +14,17 @@ func TestPickTarget(t *testing.T) {
 		{"listed device kept at standard", btTargetIn{global: "sbc_xq_552", noXQ: true}, "sbc", "quirk"},
 		{"the user's choice beats the list", btTargetIn{global: "sbc", choice: "sbc_xq_453", noXQ: true}, "sbc_xq_453", "choice"},
 		{"the user's standard beats the global level", btTargetIn{global: "sbc_xq_552", choice: "sbc"}, "sbc", "choice"},
-		{"refused level steps down", btTargetIn{global: "sbc_xq_552", refused: []string{"sbc_xq_552"}}, "sbc_xq_453", "refused"},
+		{"refused level steps down", btTargetIn{global: "sbc_xq_552", proven: []string{"sbc_xq_552"}, refused: []string{"sbc_xq_552"}}, "sbc_xq_453", "refused"},
 		{"both refused", btTargetIn{global: "sbc_xq_552", refused: []string{"sbc_xq_552", "sbc_xq_453"}}, "sbc", "refused"},
-		{"refused lower level does not matter", btTargetIn{global: "sbc_xq_552", refused: []string{"sbc_xq_453"}}, "sbc_xq_552", "default"},
+		{"refused lower level does not matter", btTargetIn{global: "sbc_xq_552", proven: []string{"sbc_xq_552"}, refused: []string{"sbc_xq_453"}}, "sbc_xq_552", "default"},
 		{"no dual channel: no XQ", btTargetIn{global: "sbc_xq_552", capsKnown: true}, "sbc", "nodual"},
 		{"no dual channel beats the user's choice", btTargetIn{global: "sbc", choice: "sbc_xq_453", capsKnown: true}, "sbc", "nodual"},
-		{"dual channel: XQ", btTargetIn{global: "sbc_xq_552", capsKnown: true, dual: true}, "sbc_xq_552", "default"},
-		{"unknown capabilities: as before", btTargetIn{global: "sbc_xq_552"}, "sbc_xq_552", "default"},
+		{"dual channel: XQ", btTargetIn{global: "sbc_xq_453", capsKnown: true, dual: true}, "sbc_xq_453", "default"},
+		{"unknown capabilities: as before", btTargetIn{global: "sbc_xq_453"}, "sbc_xq_453", "default"},
+		{"above the A2DP limit: never by itself", btTargetIn{global: "sbc_xq_552"}, "sbc_xq_453", "unproven"},
+		{"above the limit, but it worked on this device", btTargetIn{global: "sbc_xq_552", proven: []string{"sbc_xq_552"}}, "sbc_xq_552", "default"},
+		{"above the limit, the user's choice", btTargetIn{global: "sbc", choice: "sbc_xq_552"}, "sbc_xq_552", "choice"},
+		{"not above the limit, and the lower one failed", btTargetIn{global: "sbc_xq_552", failed: []string{"sbc_xq_453"}}, "sbc", "failed"},
 	} {
 		got, why := pickTarget(c.in)
 		if got != c.want || why != c.why {
