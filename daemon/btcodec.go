@@ -314,7 +314,12 @@ func checkBtCodec() {
 			continue
 		}
 		btc.tried[key+"/"+next] = true
-		if _, err := pactl("send-message", "/card/"+card.name+"/bluez", "switch-codec", `"`+next+`"`); err != nil {
+		// the switch recreates the card's sink: keep the music playing
+		err := switchCard(card.name, func() error {
+			_, err := pactl("send-message", "/card/"+card.name+"/bluez", "switch-codec", `"`+next+`"`)
+			return err
+		})
+		if err != nil {
 			log.Printf("bluetooth music: %s refused %s: %v", card.name, next, err)
 			if next != "sbc" {
 				if err := updateBtDevice(key, func(d *btDevice) {
