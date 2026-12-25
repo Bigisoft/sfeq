@@ -223,7 +223,7 @@ ApplicationWindow {
         if (l && l.state === "testing")
             t += " This level is being tested: play music for a few minutes, then pause it for half a minute."
         if (btDev.reason === "reconnected")
-            t += " You chose " + btLevelName(btDev.choice) + ", but the device connected at " + now + ". Choose " + btLevelName(btDev.choice) + " again to use it."
+            t += " You chose " + btLevelName(btDev.choice) + ", but the device connected at " + now + ". Choose " + btLevelName(btDev.choice) + " again to use it, or tap " + now + " to keep it."
         else if (btDev.reason === "unsupported")
             t += " This device cannot play a higher level."
         else if (btDev.reason === "unknown")
@@ -264,6 +264,13 @@ ApplicationWindow {
             return
         }
         sendBtDevCodec(addr, id)
+    }
+
+    // the device came back at another level than the chosen one, and the
+    // user taps the one that plays: that is the choice now
+    function keepBtLevel(id) {
+        if (btDev && btDev.choice && btDev.choice !== id && id === btDev.codecNow && id === btDev.level)
+            sendBtDevCodec(btDev.addr, id)
     }
 
     function sendBtDevCodec(addr, id) {
@@ -642,9 +649,9 @@ ApplicationWindow {
                         Binding on currentIndex { value: app.btDev ? Math.max(0, app.btLevelIds.indexOf(app.btDev.level)) : 0 }
                         description: app.btDevText()
                         menu: ContextMenu {
-                            MenuItem { text: app.btLevelText("sbc") }
-                            MenuItem { text: app.btLevelText("sbc_xq_453"); visible: app.btLevel("sbc_xq_453") !== null }
-                            MenuItem { text: app.btLevelText("sbc_xq_552"); visible: app.btLevel("sbc_xq_552") !== null }
+                            MenuItem { text: app.btLevelText("sbc"); onClicked: app.keepBtLevel("sbc") }
+                            MenuItem { text: app.btLevelText("sbc_xq_453"); onClicked: app.keepBtLevel("sbc_xq_453"); visible: app.btLevel("sbc_xq_453") !== null }
+                            MenuItem { text: app.btLevelText("sbc_xq_552"); onClicked: app.keepBtLevel("sbc_xq_552"); visible: app.btLevel("sbc_xq_552") !== null }
                         }
                         onCurrentIndexChanged: app.setBtDevCodec(app.btLevelIds[currentIndex])
                     }
