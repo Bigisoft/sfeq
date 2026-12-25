@@ -21,7 +21,10 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
-const a2dpSinkUUID = "0000110b-0000-1000-8000-00805f9b34fb"
+const (
+	a2dpSinkUUID   = "0000110b-0000-1000-8000-00805f9b34fb"
+	a2dpSourceUUID = "0000110a-0000-1000-8000-00805f9b34fb"
+)
 
 type btDeviceInfo struct {
 	Name, Alias     string
@@ -37,7 +40,10 @@ type bluezSource interface {
 	lookup(addr string) (btDeviceInfo, error)
 }
 
-var bluez bluezSource = &systemBluez{}
+var (
+	liveBluez             = &systemBluez{}
+	bluez     bluezSource = liveBluez
+)
 
 type systemBluez struct {
 	mu   sync.Mutex
@@ -45,12 +51,24 @@ type systemBluez struct {
 }
 
 func (b *systemBluez) lookup(addr string) (btDeviceInfo, error) {
+	objs, err := b.objects()
+	if err != nil {
+		return btDeviceInfo{}, err
+	}
+	info, ok := deviceInfo(objs, addr)
+	if !ok {
+		return btDeviceInfo{}, errors.New("BlueZ does not know " + addr)
+	}
+	return info, nil
+}
+
+func (b *systemBluez) objects() (map[dbus.ObjectPath]map[string]map[string]dbus.Variant, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.conn == nil {
 		c, err := dbus.ConnectSystemBus()
 		if err != nil {
-			return btDeviceInfo{}, err
+			return nil, err
 		}
 		b.conn = c
 	}
@@ -63,13 +81,9 @@ func (b *systemBluez) lookup(addr string) (btDeviceInfo, error) {
 		// connect again next time (the bus or BlueZ may have restarted)
 		b.conn.Close()
 		b.conn = nil
-		return btDeviceInfo{}, err
+		return nil, err
 	}
-	info, ok := deviceInfo(objs, addr)
-	if !ok {
-		return btDeviceInfo{}, errors.New("BlueZ does not know " + addr)
-	}
-	return info, nil
+	return objs, nil
 }
 
 func variantString(v dbus.Variant) string { s, _ := v.Value().(string); return s }
@@ -84,6 +98,14 @@ func isSBC(props map[string]dbus.Variant) bool {
 	}
 	u := variantString(props["UUID"])
 	return u == "" || strings.EqualFold(u, a2dpSinkUUID)
+}
+
+// isSBCTransport: a transport carries the UUID of the phone's own endpoint,
+// which is the source of the music.
+func isSBCTransport(props map[string]dbus.Variant) bool {
+	c, ok := props["Codec"].Value().(byte)
+	u := variantString(props["UUID"])
+	return ok && c == 0 && (u == "" || strings.EqualFold(u, a2dpSourceUUID))
 }
 
 // deviceInfo finds the device with this address in GetManagedObjects'
@@ -116,7 +138,7 @@ func deviceInfo(objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant, add
 				info.dual = info.dual || s.dual()
 			}
 		}
-		if t, ok := ifs["org.bluez.MediaTransport1"]; ok && belongs(t) && isSBC(t) {
+		if t, ok := ifs["org.bluez.MediaTransport1"]; ok && belongs(t) && isSBCTransport(t) {
 			info.transport = variantString(t["State"])
 			if s, ok := parseSBC(variantBytes(t["Configuration"])); ok {
 				info.conf, info.confOK = s, true
