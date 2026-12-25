@@ -55,6 +55,9 @@ func TestViewBtCard(t *testing.T) {
 func TestTrial(t *testing.T) {
 	playing, silent := btScene("a2dp_sink", "RUNNING", true), btScene("a2dp_sink", "SUSPENDED", true)
 	quiet, off, call := btScene("a2dp_sink", "SUSPENDED", false), btScene("off", "", false), btScene("handsfree_head_unit", "", false)
+	hung, unused := off, off
+	hung.linked = true
+	unused.linked, unused.channel = true, true
 	// the adapter has sent this many kB in all
 	sent := func(v trialView, kB int64) trialView { v.tx, v.txOK = kB*1000, true; return v }
 	type at struct {
@@ -81,6 +84,9 @@ func TestTrial(t *testing.T) {
 		{"the device drops while a player wants to play", false, []at{{60, silent}, {63, off}}, trialFailed},
 		{"put away without playing: nothing learned", true, []at{{40, quiet}, {300, off}}, trialEnded},
 		{"a short visit without a switch: nothing learned", false, []at{{2, quiet}, {10, off}}, trialEnded},
+		{"hangs without a player: no music channel, still connected", false, []at{{2, quiet}, {4, hung}, {6, hung}, {10, hung}}, trialFailed},
+		{"on its way out: the music channel ends first", true, []at{{40, quiet}, {42, hung}, {44, off}}, trialEnded},
+		{"another Bluetooth output took over: the channel is still there", true, []at{{10, unused}}, trialEnded},
 		{"a call is no failure", true, []at{{5, call}, {60, call}, {61, quiet}}, trialOpen},
 	} {
 		t0 := time.Unix(1000, 0)
