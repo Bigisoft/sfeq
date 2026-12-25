@@ -31,6 +31,8 @@ ApplicationWindow {
     property bool appCall: false
     property int callMusicLevel: -1
     property string btCodec: ""
+    // microphone in app calls: "" the phone's, "headset" the headphones'
+    property string appCallMic: ""
     // the connected Bluetooth music device from the service, or null:
     // { addr, name, codecNow, kbps, choice, reason }
     property var btDev: null
@@ -110,6 +112,7 @@ ApplicationWindow {
             if (typeof s.callMusicLevel === "number")
                 callMusicLevel = s.callMusicLevel
             btCodec = s.btCodec || ""
+            appCallMic = s.appCallMic || ""
             btDev = s.btDevice || null
             stereoWidth = s.width || 0
             bass = s.bass || 0
@@ -163,7 +166,8 @@ ApplicationWindow {
         onTriggered: {
             var s = { "enabled": app.eqOn, "preamp": app.preamp, "gains": app.gains, "preset": app.preset,
                       "width": app.stereoWidth, "bass": app.bass, "loudness": app.loudness, "enhancer": app.enhancer,
-                      "noBtProtect": !app.btProtect, "hdVoice": app.hdVoice, "btCodec": app.btCodec }
+                      "noBtProtect": !app.btProtect, "hdVoice": app.hdVoice, "btCodec": app.btCodec,
+                      "appCallMic": app.appCallMic }
             if (app.custom)
                 s.custom = app.custom
             svc.typedCall("Set", [{ "type": "s", "value": JSON.stringify(s) }])
@@ -546,6 +550,23 @@ ApplicationWindow {
                         checked: app.hdVoice
                         onClicked: { app.hdVoice = !app.hdVoice; app.send(); pendingCheck.restart() }
                         Timer { id: pendingCheck; interval: 600; onTriggered: app.refreshStatus() }
+                    }
+
+                    ComboBox {
+                        id: appMicBox
+                        width: parent.width
+                        label: "Microphone in app calls"
+                        readonly property var ids: ["", "headset"]
+                        Binding on currentIndex { value: Math.max(0, appMicBox.ids.indexOf(app.appCallMic)) }
+                        description: "For calls in Android apps (Discord, Teams, ...) with Bluetooth headphones. Phone: the phone's microphone, the headphones keep the best sound. Headphones: the headphones' microphone, in call quality while the call lasts; music returns to full quality after the call."
+                        menu: ContextMenu {
+                            MenuItem { text: "Phone (best sound)" }
+                            MenuItem { text: "Headphones (call quality)" }
+                        }
+                        onCurrentIndexChanged: {
+                            var id = ids[currentIndex]
+                            if (app.settingsOk && id !== app.appCallMic) { app.appCallMic = id; app.send() }
+                        }
                     }
 
                     // only while an app call runs, like the top menu slider
