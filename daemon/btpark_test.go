@@ -1,0 +1,177 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fakeAudio plays the sound service for the parking tests: a Bluetooth
+// sink with an equalizer instance on it, a player directly on the
+// Bluetooth sink (an app the equalizer does not handle) and one on the
+// equalizer. switch-codec recreates the Bluetooth sink with a new index.
+type fakeAudio struct {
+	btIdx     string
+	btGone    bool // the switch never brings the sink back
+	standin   bool
+	standinOf string // module index
+	where     map[string]string // stream id -> sink index
+	log       []string
+	switchErr error
+}
+
+func newFakeAudio() *fakeAudio {
+	return &fakeAudio{btIdx: "7", where: map[string]string{
+		"20": "7", // the equalizer instance's own stream, on the Bluetooth sink
+		"21": "7", // an app straight on the Bluetooth sink
+		"22": "8", // a player on the equalizer instance
+		"23": "0", // an alarm on the phone output: not touched
+	}}
+}
+
+func (f *fakeAudio) sinks() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Sink #0\n\tName: sink.deep_buffer\n\tOwner Module: 4\n")
+	if !f.btGone || f.btIdx == "7" {
+		fmt.Fprintf(&b, "Sink #%s\n\tName: bluez_sink.AA_BB_CC_DD_EE_FF.a2dp_sink\n\tOwner Module: 30\n", f.btIdx)
+	}
+	fmt.Fprintf(&b, "Sink #8\n\tName: sink.sfeq_bt_AA_BB_CC_DD_EE_FF\n\tOwner Module: 31\n\tProperties:\n\t\tdevice.master_device = \"bluez_sink.AA_BB_CC_DD_EE_FF.a2dp_sink\"\n")
+	if f.standin {
+		fmt.Fprintf(&b, "Sink #9\n\tName: %s\n\tOwner Module: %s\n", standinSink, f.standinOf)
+	}
+	return b.String()
+}
+
+func (f *fakeAudio) inputs() string {
+	var b strings.Builder
+	for _, id := range []string{"20", "21", "22", "23"} {
+		mod, name := "3", "app"
+		if id == "20" {
+			mod, name = "31", "sfeq-equalizer"
+		}
+		fmt.Fprintf(&b, "Sink Input #%s\n\tOwner Module: %s\n\tSink: %s\n\tCorked: no\n\tProperties:\n\t\tmedia.name = \"%s\"\n", id, mod, f.where[id], name)
+	}
+	return b.String()
+}
+
+func (f *fakeAudio) pactl(args ...string) (string, error) {
+	cmd := strings.Join(args, " ")
+	switch {
+	case cmd == "list sinks":
+		return f.sinks(), nil
+	case cmd == "list sink-inputs":
+		return f.inputs(), nil
+	case cmd == "info":
+		return "Default Sink: sink.deep_buffer\n", nil
+	case strings.HasPrefix(cmd, "load-module module-null-sink"):
+		f.log = append(f.log, "load standin")
+		f.standin, f.standinOf = true, "42"
+		return "42\n", nil
+	case cmd == "unload-module 42":
+		f.log = append(f.log, "unload standin")
+		f.standin = false
+		return "", nil
+	case args[0] == "move-sink-input":
+		f.log = append(f.log, "move "+args[1]+" "+args[2])
+		idx := map[string]string{standinSink: "9", "sink.deep_buffer": "0", "bluez_sink.AA_BB_CC_DD_EE_FF.a2dp_sink": f.btIdx}[args[2]]
+		if idx == "" {
+			return "", errors.New("no such sink " + args[2])
+		}
+		f.where[args[1]] = idx
+		return "", nil
+	}
+	return "", errors.New("unexpected pactl " + cmd)
+}
+
+type fakePlayers struct {
+	playing []string
+	log     []string
+}
+
+func (p *fakePlayers) ops(f *fakeAudio) parkOps {
+	return parkOps{
+		pactl:   f.pactl,
+		playing: func() []string { return p.playing },
+		pause:   func(n string) error { p.log = append(p.log, "pause "+n); return nil },
+		play:    func(n string) error { p.log = append(p.log, "play "+n); return nil },
+		sleep:   func(time.Duration) {},
+		timeout: 10 * time.Millisecond,
+	}
+}
+
+func TestKeepPlayingParksAndReturnsStreams(t *testing.T) {
+	f := newFakeAudio()
+	pl := &fakePlayers{playing: []string{"org.mpris.MediaPlayer2.jolla-mediaplayer"}}
+	err := keepPlaying(pl.ops(f), "bluez_card.AA_BB_CC_DD_EE_FF", func() error {
+		f.log = append(f.log, "switch")
+		f.btIdx = "17" // the sink is recreated
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"load standin",
+		"move 20 " + standinSink, "move 21 " + standinSink,
+		"switch",
+		"move 20 bluez_sink.AA_BB_CC_DD_EE_FF.a2dp_sink", "move 21 bluez_sink.AA_BB_CC_DD_EE_FF.a2dp_sink",
+		"unload standin",
+	}
+	if !slices.Equal(f.log, want) {
+		t.Errorf("sequence\n got %v\nwant %v", f.log, want)
+	}
+	if f.where["22"] != "8" || f.where["23"] != "0" {
+		t.Errorf("streams that are not on the Bluetooth sink must stay: %v", f.where)
+	}
+	if !slices.Equal(pl.log, []string{"pause org.mpris.MediaPlayer2.jolla-mediaplayer", "play org.mpris.MediaPlayer2.jolla-mediaplayer"}) {
+		t.Errorf("players: %v", pl.log)
+	}
+}
+
+func TestKeepPlayingSinkNeverBack(t *testing.T) {
+	f := newFakeAudio()
+	f.btGone = true
+	pl := &fakePlayers{}
+	_ = keepPlaying(pl.ops(f), "bluez_card.AA_BB_CC_DD_EE_FF", func() error {
+		f.btIdx = "17"
+		return nil
+	})
+	if f.where["20"] != "0" || f.where["21"] != "0" {
+		t.Errorf("nothing may stay parked: streams must go to the default sink, got %v", f.where)
+	}
+	if f.standin {
+		t.Error("the stand-in must be unloaded")
+	}
+}
+
+func TestKeepPlayingSwitchFails(t *testing.T) {
+	f := newFakeAudio()
+	pl := &fakePlayers{playing: []string{"org.mpris.MediaPlayer2.a"}}
+	err := keepPlaying(pl.ops(f), "bluez_card.AA_BB_CC_DD_EE_FF", func() error { return errors.New("refused") })
+	if err == nil || err.Error() != "refused" {
+		t.Fatalf("the switch error must come back, got %v", err)
+	}
+	// the old sink still exists: the streams go back to it
+	if f.where["20"] != "7" || f.where["21"] != "7" || f.standin {
+		t.Errorf("after a refused switch everything must be as before: %v standin=%v", f.where, f.standin)
+	}
+	if !slices.Contains(pl.log, "play org.mpris.MediaPlayer2.a") {
+		t.Errorf("a paused player must be resumed: %v", pl.log)
+	}
+}
+
+func TestKeepPlayingNothingOnTheSink(t *testing.T) {
+	f := newFakeAudio()
+	f.where = map[string]string{"23": "0"}
+	pl := &fakePlayers{}
+	switched := false
+	if err := keepPlaying(pl.ops(f), "bluez_card.AA_BB_CC_DD_EE_FF", func() error { switched = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !switched || slices.Contains(f.log, "load standin") {
+		t.Errorf("no stream on the sink: switch without a stand-in; log %v", f.log)
+	}
+}
