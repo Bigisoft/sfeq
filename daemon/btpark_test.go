@@ -17,7 +17,7 @@ type fakeAudio struct {
 	btIdx     string
 	btGone    bool // the switch never brings the sink back
 	standin   bool
-	standinOf string // module index
+	standinOf string            // module index
 	where     map[string]string // stream id -> sink index
 	log       []string
 	switchErr error
@@ -96,7 +96,6 @@ func (p *fakePlayers) ops(f *fakeAudio) parkOps {
 		pactl:   f.pactl,
 		playing: func() []string { return p.playing },
 		pause:   func(n string) error { p.log = append(p.log, "pause "+n); return nil },
-		play:    func(n string) error { p.log = append(p.log, "play "+n); return nil },
 		sleep:   func(time.Duration) {},
 		timeout: 10 * time.Millisecond,
 		phone:   func() string { return "sink.deep_buffer" },
@@ -127,15 +126,15 @@ func TestKeepPlayingParksAndReturnsStreams(t *testing.T) {
 	if f.where["22"] != "8" || f.where["23"] != "0" {
 		t.Errorf("streams that are not on the Bluetooth sink must stay: %v", f.where)
 	}
-	if !slices.Equal(pl.log, []string{"pause org.mpris.MediaPlayer2.jolla-mediaplayer", "play org.mpris.MediaPlayer2.jolla-mediaplayer"}) {
-		t.Errorf("players: %v", pl.log)
+	if len(pl.log) != 0 {
+		t.Errorf("a pause is told to the headphones too, in the middle of their switch: leave the players alone, got %v", pl.log)
 	}
 }
 
 func TestKeepPlayingSinkNeverBack(t *testing.T) {
 	f := newFakeAudio()
 	f.btGone = true
-	pl := &fakePlayers{}
+	pl := &fakePlayers{playing: []string{"org.mpris.MediaPlayer2.a"}}
 	_ = keepPlaying(pl.ops(f), "bluez_card.AA_BB_CC_DD_EE_FF", func() error {
 		f.btIdx = "17"
 		return nil
@@ -145,6 +144,9 @@ func TestKeepPlayingSinkNeverBack(t *testing.T) {
 	}
 	if f.standin {
 		t.Error("the stand-in must be unloaded")
+	}
+	if !slices.Equal(pl.log, []string{"pause org.mpris.MediaPlayer2.a"}) {
+		t.Errorf("the headphones are gone: the player is paused and must not play on from the speaker: %v", pl.log)
 	}
 }
 
@@ -159,8 +161,8 @@ func TestKeepPlayingSwitchFails(t *testing.T) {
 	if f.where["20"] != "7" || f.where["21"] != "7" || f.standin {
 		t.Errorf("after a refused switch everything must be as before: %v standin=%v", f.where, f.standin)
 	}
-	if !slices.Contains(pl.log, "play org.mpris.MediaPlayer2.a") {
-		t.Errorf("a paused player must be resumed: %v", pl.log)
+	if len(pl.log) != 0 {
+		t.Errorf("the players go on as they were: %v", pl.log)
 	}
 }
 
