@@ -11,12 +11,19 @@ package main
 //     instance's own stream (so that instance and the players on it
 //     survive), are parked on a silent stand-in sink;
 //  2. the switch runs;
-//  3. once the card's new sink exists they are moved onto it; if it does
+//  3. once the card's new sink exists they are moved onto it at once, the
+//     ones that play first: PulseAudio suspends a sink that is idle for a
+//     second, which stops the stream it has just started. If the sink does
 //     not come back in time, the players are paused (MPRIS), as when
 //     headphones are pulled out, and the streams go onto the phone's
 //     output, so nothing stays parked; if the switch was refused, back
 //     onto the old sink;
 //  4. the stand-in is unloaded.
+//
+// A device that hangs blocks the sound service for more than 20 seconds.
+// Every call is cut off then, so steps 3 and 4 wait until it answers again:
+// a player left on the stand-in would play on without a sound.
+//
 // The players are not paused for the switch itself: mpris-proxy passes
 // every pause and play on to the headphones (AVRCP), which would get them
 // in the middle of their switch. About a second of the music goes to the
@@ -39,6 +46,7 @@ type parkOps struct {
 	pause   func(name string) error
 	sleep   func(time.Duration)
 	timeout time.Duration // how long to wait for the new sink
+	blocked time.Duration // how long to wait for a sound service that hangs
 	phone   func() string // the phone's own output
 }
 
@@ -69,12 +77,17 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 	if err != nil {
 		return change()
 	}
-	var park []string
+	var park, paused []string
 	for _, in := range parseInputs(insOut) {
-		if in.sink == bt.idx {
+		switch {
+		case in.sink != bt.idx:
+		case in.corked:
+			paused = append(paused, in.id)
+		default:
 			park = append(park, in.id)
 		}
 	}
+	park = append(park, paused...) // the ones that play first
 	if len(park) == 0 {
 		return change()
 	}
@@ -94,37 +107,58 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 		}
 	}
 	cerr := change()
-	dst := bt.name
-	if cerr == nil {
-		dst = ""
-		for end := time.Now().Add(o.timeout); time.Now().Before(end); o.sleep(100 * time.Millisecond) {
-			if out, err := o.pactl("list", "sinks"); err == nil {
-				if s, ok := btSinkOf(parseSinks(out), card); ok && s.idx != bt.idx {
-					dst = s.name
-					break
-				}
+	// answer repeats a call while the sound service hangs
+	hangs := time.Now().Add(o.blocked)
+	answer := func(args ...string) (string, error) {
+		for {
+			out, err := o.pactl(args...)
+			if err == nil || !time.Now().Before(hangs) {
+				return out, err
 			}
-		}
-		if dst == "" {
-			dst = o.phone()
-			log.Printf("bluetooth switch: %s did not come back, pausing the music and moving it to %s", card, dst)
-			for _, p := range o.playing() {
-				if err := o.pause(p); err != nil {
-					log.Printf("bluetooth switch: pause %s: %v", p, err)
-				}
-			}
-			o.sleep(200 * time.Millisecond) // let the players cork their streams
+			o.sleep(250 * time.Millisecond)
 		}
 	}
-	// move back what is still parked
-	if out, err := o.pactl("list", "sinks"); err == nil {
+	dst, end := "", time.Time{}
+	for end.IsZero() || time.Now().Before(end) {
+		out, err := answer("list", "sinks")
+		if err != nil {
+			break
+		}
+		// refused: the old sink still exists; cut off: it may be a new one
+		if s, ok := btSinkOf(parseSinks(out), card); ok && (cerr != nil || s.idx != bt.idx) {
+			dst = s.name
+			break
+		}
+		if end.IsZero() {
+			end = time.Now().Add(o.timeout) // it answers: from now on
+		}
+		o.sleep(50 * time.Millisecond)
+	}
+	if dst == "" {
+		dst = o.phone()
+		log.Printf("bluetooth switch: %s did not come back, pausing the music and moving it to %s", card, dst)
+		for _, p := range o.playing() {
+			if err := o.pause(p); err != nil {
+				log.Printf("bluetooth switch: pause %s: %v", p, err)
+			}
+		}
+		o.sleep(200 * time.Millisecond) // let the players cork their streams
+	}
+	if dst != "" {
+		for _, id := range park {
+			_, _ = o.pactl("move-sink-input", id, dst) // it may have ended
+		}
+	}
+	// whatever is still there
+	if out, err := answer("list", "sinks"); err == nil && dst != "" {
 		if st, ok := findSink(parseSinks(out), standinSink); ok {
-			if insOut, err := o.pactl("list", "sink-inputs"); err == nil {
+			if insOut, err := answer("list", "sink-inputs"); err == nil {
 				for _, in := range parseInputs(insOut) {
-					if in.sink == st.idx && dst != "" {
-						if _, err := o.pactl("move-sink-input", in.id, dst); err != nil {
-							log.Printf("bluetooth switch: move %s to %s: %v", in.id, dst, err)
-						}
+					if in.sink != st.idx {
+						continue
+					}
+					if _, err := o.pactl("move-sink-input", in.id, dst); err != nil {
+						log.Printf("bluetooth switch: move %s to %s: %v", in.id, dst, err)
 					}
 				}
 			}
@@ -193,6 +227,7 @@ func liveParkOps() parkOps {
 		pause:   func(n string) error { return mprisCall(n, "Pause") },
 		sleep:   time.Sleep,
 		timeout: 5 * time.Second,
+		blocked: 40 * time.Second,
 		phone:   phoneOutput,
 	}
 }
