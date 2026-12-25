@@ -120,6 +120,10 @@ type settings struct {
 	// Music level during app calls, 0..100 % of the normal music volume;
 	// nil: 100. Set only through SetCallMusic.
 	CallMusic *int `json:"callMusic,omitempty"`
+	// Microphone in app calls: "" (the phone's, headphones stay in music
+	// mode) or "headset" (headphones switch to their call profile for the
+	// call). See appmic.go.
+	AppCallMic string `json:"appCallMic,omitempty"`
 }
 
 var (
@@ -323,6 +327,10 @@ func (api) Set(js string) *dbus.Error {
 	s.BtDevices = cur.BtDevices // only the service and SetBtDeviceCodec change it
 	hdChanged := cur.HDVoice != s.HDVoice
 	codecChanged := cur.BtCodec != s.BtCodec
+	if s.AppCallMic != "headset" {
+		s.AppCallMic = ""
+	}
+	micChanged := cur.AppCallMic != s.AppCallMic
 	if codecChanged {
 		s.BtDevices = withoutRefusals(s.BtDevices) // a new default: try every level again
 	}
@@ -335,6 +343,9 @@ func (api) Set(js string) *dbus.Error {
 	if codecChanged {
 		resetBtCodecTries()
 		go checkBtCodec()
+	}
+	if micChanged {
+		go checkAppMic()
 	}
 	if err := writeBands(s); err != nil {
 		return dbus.MakeFailedError(err)
@@ -858,6 +869,7 @@ func watch() {
 				if strings.Contains(l, "on card") {
 					go checkHDVoice()
 					go checkBtCodec()
+					go checkAppMic()
 				}
 				if strings.Contains(l, "sink-input") && (strings.Contains(l, "'new'") || strings.Contains(l, "'change'")) ||
 					strings.Contains(l, "on sink #") && (strings.Contains(l, "'new'") || strings.Contains(l, "'remove'")) {
@@ -870,6 +882,7 @@ func watch() {
 				pending = false
 				checkCallMusic() // first: route() follows a call with the equalizer off
 				route()
+				go checkAppMic() // after checkCallMusic: it follows the app call
 			}
 		}
 		_ = cmd.Wait()
