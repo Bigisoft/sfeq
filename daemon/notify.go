@@ -42,23 +42,40 @@ func remoteAction(service, path, iface, method string, args ...string) string {
 }
 
 func notifyXQ(addr, name string) error {
-	if busConn == nil {
-		return errors.New("no session bus")
-	}
 	if name == "" {
 		name = "your Bluetooth device"
 	}
-	summary := "High quality on " + name
-	body := "Sounds wrong? Tap to use Standard for this speaker."
+	return notify("High quality on "+name, "Sounds wrong? Tap to use Standard for this speaker.",
+		remoteAction("org.sfeq", "/org/sfeq", "org.sfeq", "SetBtDeviceCodec", addr, "sbc"))
+}
+
+// notifyFailed tells that a device gave no sound at a higher level.
+func notifyFailed(name string) error {
+	if name == "" {
+		name = "Your Bluetooth device"
+	}
+	return notify(name+" is back to Standard quality",
+		"It gave no sound at the higher quality. If it stays silent or does not connect, put the headphones in their case and take them out again (or switch the speaker off and on).", "")
+}
+
+// notify shows a notification; action runs when it is tapped, "" for none.
+func notify(summary, body, action string) error {
+	if busConn == nil {
+		return errors.New("no session bus")
+	}
 	hints := map[string]dbus.Variant{
-		"x-nemo-remote-action-default": dbus.MakeVariant(remoteAction("org.sfeq", "/org/sfeq", "org.sfeq", "SetBtDeviceCodec", addr, "sbc")),
-		"urgency":                      dbus.MakeVariant(byte(1)),
-		"x-nemo-preview-summary":       dbus.MakeVariant(summary),
-		"x-nemo-preview-body":          dbus.MakeVariant(body),
+		"urgency":                dbus.MakeVariant(byte(1)),
+		"x-nemo-preview-summary": dbus.MakeVariant(summary),
+		"x-nemo-preview-body":    dbus.MakeVariant(body),
+	}
+	var actions []string
+	if action != "" {
+		hints["x-nemo-remote-action-default"] = dbus.MakeVariant(action)
+		actions = []string{"default", ""}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return busConn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications").CallWithContext(ctx,
 		"org.freedesktop.Notifications.Notify", 0, "Equalizer", uint32(0), "icon-lock-information",
-		summary, body, []string{"default", ""}, hints, int32(-1)).Err
+		summary, body, actions, hints, int32(-1)).Err
 }

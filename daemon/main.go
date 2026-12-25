@@ -533,6 +533,16 @@ func route() {
 			delete(failedBt, bt)
 		}
 	}
+	for bt := range btHeld {
+		if !present[bt] {
+			delete(btHeld, bt)
+		}
+	}
+	for id, bt := range strayBtEqs(sk, ins) {
+		if _, err := pactl("move-sink-input", id, bt); err != nil {
+			log.Printf("move the equalizer %s back to %s: %v", id, bt, err)
+		}
+	}
 	// check, don't assume: the policy rule must really have put the
 	// equalizer's stream in the group "internal"
 	mainEq, bad := chooseEq(mainEqs(sk), ins, pausedEq)
@@ -547,10 +557,14 @@ func route() {
 		if anyCurrent(older) {
 			continue
 		}
+		_, waited := btHeld[s.name]
+		if holdBtEq(s.name) {
+			continue
+		}
 		if n := liveName(base, sk); n != "" && !pausedEq[n] && loadBtEq(s.name, n) {
 			loaded = true
-			if len(older) > 0 {
-				tracker.reset() // the streams on the older one move over too
+			if len(older) > 0 || waited {
+				tracker.reset() // the streams already there move over too
 			}
 		}
 	}
@@ -633,6 +647,24 @@ func btEqName(bt string) string {
 		d = d[:i]
 	}
 	return btPrefix + d
+}
+
+// btHeld is guarded by routeMu.
+var btHeld = btHold{}
+
+// holdBtEq: the device's level is about to be corrected, load the
+// equalizer after that.
+func holdBtEq(sink string) bool {
+	dev, _, _ := strings.Cut(strings.TrimPrefix(sink, "bluez_sink."), ".")
+	c, _ := readBtCard(btCard{name: "bluez_card." + dev})
+	_, waiting := btHeld[sink]
+	if !btHeld.wait(sink, c.have, c.target, time.Now()) {
+		return false
+	}
+	if !waiting {
+		time.AfterFunc(btHoldMax, route)
+	}
+	return true
 }
 
 // failedBt remembers Bluetooth sinks an equalizer could not be loaded for,
@@ -806,6 +838,9 @@ func watch() {
 					strings.Contains(l, "'remove' on sink #") || strings.Contains(l, "'new' on sink #") {
 					go checkOutput()
 				}
+				if strings.Contains(l, "on card") || strings.Contains(l, "on sink") {
+					trialWake.Store(true)
+				}
 				if strings.Contains(l, "on card") || strings.Contains(l, "on sink-input") || strings.Contains(l, "'remove' on sink #") {
 					watchLost()
 				}
@@ -856,6 +891,7 @@ func main() {
 		deviceNames.add(d.Name)
 	}
 	startOwnLog()
+	failOpenTrials()
 	onSpeaker.Store(true)
 	if err := writeBands(cur); err != nil {
 		log.Printf("bands: %v", err)
@@ -878,6 +914,7 @@ func main() {
 	go func() {
 		<-sig
 		// never leave a player on the equalizer without the service
+		stopTrials()
 		routeMu.Lock()
 		releaseStreams()
 		stopHDVoice()
@@ -896,5 +933,6 @@ func main() {
 			}
 		}
 	}()
+	go watchTrials()
 	watch()
 }

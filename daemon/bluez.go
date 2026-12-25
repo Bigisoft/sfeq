@@ -28,6 +28,8 @@ type btDeviceInfo struct {
 	capsKnown, dual bool    // remote SBC endpoint(s) found; one does dual channel
 	conf            sbcInfo // the transport's configuration, if confOK
 	confOK          bool
+	adapter         int    // the number of its Bluetooth adapter, -1 unknown
+	transport       string // the transport's state: idle, pending or active
 }
 
 // bluezSource is what the codec check asks; tests replace it.
@@ -100,6 +102,7 @@ func deviceInfo(objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant, add
 	if dev == "" {
 		return info, false
 	}
+	info.adapter = adapterOf(string(dev))
 	for p, ifs := range objs {
 		belongs := func(props map[string]dbus.Variant) bool {
 			if d, ok := props["Device"].Value().(dbus.ObjectPath); ok {
@@ -114,6 +117,7 @@ func deviceInfo(objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant, add
 			}
 		}
 		if t, ok := ifs["org.bluez.MediaTransport1"]; ok && belongs(t) && isSBC(t) {
+			info.transport = variantString(t["State"])
 			if s, ok := parseSBC(variantBytes(t["Configuration"])); ok {
 				info.conf, info.confOK = s, true
 			}
