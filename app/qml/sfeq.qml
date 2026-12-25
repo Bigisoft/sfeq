@@ -32,6 +32,8 @@ ApplicationWindow {
     property bool settingsOk: false
     property bool appCall: false
     property int callMusicLevel: -1
+    // the slider for it is being dragged: do not move it meanwhile
+    property bool callMusicDragging: false
     property string btCodec: ""
     // microphone in app calls: "" the phone's, "headset" the headphones'
     property string appCallMic: ""
@@ -144,7 +146,7 @@ ApplicationWindow {
             hdVoiceRefused = s.hdVoiceRefused === true
             appCall = s.appCall === true
             btDev = s.btDevice || null
-            if (!callMusicSlider.down && typeof s.callMusicLevel === "number")
+            if (!callMusicDragging && typeof s.callMusicLevel === "number")
                 callMusicLevel = s.callMusicLevel
             serviceUp = true
             // the service came up after the app: read its settings now
@@ -602,7 +604,7 @@ ApplicationWindow {
                         value: app.callMusicLevel >= 0 ? app.callMusicLevel : 100
                         valueText: Math.round(value) + "%"
                         onValueChanged: if (down && !callMusicTimer.running) callMusicTimer.start()
-                        onDownChanged: if (!down) callMusicTimer.restart()
+                        onDownChanged: { app.callMusicDragging = down; if (!down) callMusicTimer.restart() }
                         Timer {
                             id: callMusicTimer
                             interval: 120
