@@ -207,7 +207,7 @@ ApplicationWindow {
     }
 
     function setBtDevCodec(id) {
-        if (!btDev || id === btDev.choice)
+        if (!btDev || id === (btDev.choice || "sbc"))
             return
         var addr = btDev.addr, old = btDev.choice
         showBtDevChoice(id)
@@ -562,23 +562,14 @@ ApplicationWindow {
                         text: "Warning: with Bluetooth protection off, the full deep bass and peaks go to your Bluetooth device. Small Bluetooth speakers cannot play the deepest bass: at high volume with bass boosts it pushes them beyond their limits, and they can distort, rattle and be damaged for good."
                     }
 
-                    ComboBox {
-                        id: btCodecBox
-                        width: parent.width
-                        label: "Bluetooth music quality"
-                        readonly property var ids: ["", "sbc_xq_453", "sbc_xq_552"]
-                        // follows the setting also after the user picked a level
-                        Binding on currentIndex { value: Math.max(0, btCodecBox.ids.indexOf(app.btCodec)) }
-                        description: "The level for all Bluetooth speakers and headphones. Devices that cannot play a level get the next lower one by themselves, and one that goes silent goes back to Standard. If one speaker sounds distorted, set that speaker to Standard."
-                        menu: ContextMenu {
-                            MenuItem { text: "Standard (SBC)" }
-                            MenuItem { text: "High (SBC XQ 453 kbit/s)" }
-                            MenuItem { text: "Highest (SBC XQ 552 kbit/s)" }
-                        }
-                        onCurrentIndexChanged: {
-                            var id = ids[currentIndex]
-                            if (app.settingsOk && id !== app.btCodec) { app.btCodec = id; app.send() }
-                        }
+                    Label {
+                        visible: app.btDev === null
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        color: Theme.secondaryHighlightColor
+                        text: "Bluetooth music quality: every device starts at Standard. Connect it and play music to choose a higher level for it here."
                     }
 
                     // only while a Bluetooth device plays music
@@ -587,11 +578,10 @@ ApplicationWindow {
                         visible: app.btDev !== null
                         width: parent.width
                         label: "Quality for " + (app.btDev && app.btDev.name ? app.btDev.name : "this device")
-                        readonly property var ids: ["", "sbc", "sbc_xq_453", "sbc_xq_552"]
+                        readonly property var ids: ["sbc", "sbc_xq_453", "sbc_xq_552"]
                         Binding on currentIndex { value: app.btDev ? Math.max(0, btDevBox.ids.indexOf(app.btDev.choice || "")) : 0 }
                         description: app.btDevText()
                         menu: ContextMenu {
-                            MenuItem { text: "Same as above" }
                             MenuItem { text: "Standard (SBC)" }
                             MenuItem { text: "High (SBC XQ 453 kbit/s)" }
                             MenuItem { text: "Highest (SBC XQ 552 kbit/s)" }

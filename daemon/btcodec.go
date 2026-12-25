@@ -87,15 +87,10 @@ type btDevice struct {
 	Trial   string   `json:"trial,omitempty"`   // the level it is trying out
 }
 
-func btCodecWanted() string {
-	mu.Lock()
-	defer mu.Unlock()
-	switch cur.BtCodec {
-	case "sbc_xq_552", "sbc_xq_453":
-		return cur.BtCodec
-	}
-	return "sbc"
-}
+// btCodecWanted is the level of a device without one of its own: always
+// Standard, which every device plays. The setting btCodec of earlier
+// versions (a level for all devices) is kept but no longer raises any.
+func btCodecWanted() string { return "sbc" }
 
 type btCard struct{ name, desc string }
 
