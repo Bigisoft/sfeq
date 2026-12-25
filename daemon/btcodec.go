@@ -124,7 +124,9 @@ func a2dpCards() []btCard {
 func liveFixOps(card string) fixOps {
 	return fixOps{
 		codec:    func() string { return cardCodec(card) },
-		switchTo: func(level string) error { return switchCodec(card, level) },
+		switchTo: func(level string) error {
+			return switchCard(card, func() error { return switchCodec(card, level) })
+		},
 		now:      time.Now, sleep: time.Sleep,
 	}
 }

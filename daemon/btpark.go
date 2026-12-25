@@ -172,6 +172,47 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 	return cerr
 }
 
+// clearStandin takes away what a switch left behind when the service was
+// killed in the middle of it: the streams go back to the headphones, or to
+// the phone without them.
+func clearStandin(o parkOps) {
+	out, err := o.pactl("list", "sinks")
+	if err != nil {
+		return
+	}
+	sk := parseSinks(out)
+	st, ok := findSink(sk, standinSink)
+	if !ok {
+		return
+	}
+	dst := ""
+	for _, s := range sk {
+		if strings.HasPrefix(s.name, "bluez_sink.") {
+			dst = s.name
+			break
+		}
+	}
+	if dst == "" {
+		dst = o.phone()
+	}
+	insOut, err := o.pactl("list", "sink-inputs")
+	if err != nil || dst == "" {
+		return
+	}
+	log.Printf("bluetooth switch: a stand-in was left behind, moving its streams to %s", dst)
+	for _, in := range parseInputs(insOut) {
+		if in.sink == st.idx {
+			if _, err := o.pactl("move-sink-input", in.id, dst); err != nil {
+				log.Printf("bluetooth switch: move %s to %s: %v", in.id, dst, err)
+				return // better a silent player than one without a sink
+			}
+		}
+	}
+	if st.module != "" {
+		_, _ = o.pactl("unload-module", st.module)
+	}
+}
+
 func findSink(sk []sinkInfo, name string) (sinkInfo, bool) {
 	for _, s := range sk {
 		if s.name == name {

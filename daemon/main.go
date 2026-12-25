@@ -708,6 +708,7 @@ func soundState() ([]sinkInfo, []input, bool) {
 // restarts or their Bluetooth sink goes away).
 func release() {
 	releaseHDVoice()
+	clearStandin(liveParkOps())
 	releaseStreams()
 }
 
@@ -812,6 +813,9 @@ func watch() {
 		}
 		resetRouting() // a (re)started sound service numbers its streams anew
 		ensureSink()
+		routeMu.Lock()
+		clearStandin(liveParkOps())
+		routeMu.Unlock()
 		checkOutput()
 		checkCallMusic()
 		route()
