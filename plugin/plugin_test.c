@@ -162,26 +162,32 @@ int main(int argc, char **argv) {
     d->connect_port(h, 2, outl); d->connect_port(h, 3, outr);
     if (d->activate) d->activate(h);
     double r = 0;
+    int ok;
 
-    check(until(300, bypass, &r), "no settings file: bypass", r);
+    ok = until(300, bypass, &r);
+    check(ok, "no settings file: bypass", r);
 
     float v[18] = { 0 };
     v[0] = 1;           /* enabled */
     v[2 + 5] = 12;      /* 1 kHz band +12 dB */
     write_bands(v, 18);
-    check(until(2000, louder, &r), "a new file is found and applies (+12 dB at 1 kHz)", r);
+    ok = until(2000, louder, &r);
+    check(ok, "a new file is found and applies (+12 dB at 1 kHz)", r);
 
     v[2 + 5] = -12;
     write_bands(v, 18);
-    check(until(1000, quieter, &r), "1 kHz -12 dB applies within a second", r);
+    ok = until(1000, quieter, &r);
+    check(ok, "1 kHz -12 dB applies within a second", r);
 
     memset(v, 0, sizeof v);
     v[17] = 1;          /* equalizer off, app call: duck fully */
     write_bands(v, 18);
-    check(until(1000, silent, &r), "call duck turns the music down", r);
+    ok = until(1000, silent, &r);
+    check(ok, "call duck turns the music down", r);
 
     unlink(bands);
-    check(until(2500, bypass, &r), "removed settings file: bypass", r);
+    ok = until(2500, bypass, &r);
+    check(ok, "removed settings file: bypass", r);
 
     check(io_in_run == 0, "no file I/O inside run()", (double)io_in_run);
 
