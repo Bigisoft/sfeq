@@ -20,7 +20,9 @@ type fakeAudio struct {
 	standinOf string            // module index
 	where     map[string]string // stream id -> sink index
 	log       []string
-	switchErr error
+	corked    string   // a stream that is paused
+	cmds      []string // every call, also the ones that only look
+	blocked   int      // so many calls get no answer
 }
 
 func newFakeAudio() *fakeAudio {
@@ -48,17 +50,26 @@ func (f *fakeAudio) sinks() string {
 func (f *fakeAudio) inputs() string {
 	var b strings.Builder
 	for _, id := range []string{"20", "21", "22", "23"} {
+		corked := "no"
+		if id == f.corked {
+			corked = "yes"
+		}
 		mod, name := "3", "app"
 		if id == "20" {
 			mod, name = "31", "sfeq-equalizer"
 		}
-		fmt.Fprintf(&b, "Sink Input #%s\n\tOwner Module: %s\n\tSink: %s\n\tCorked: no\n\tProperties:\n\t\tmedia.name = \"%s\"\n", id, mod, f.where[id], name)
+		fmt.Fprintf(&b, "Sink Input #%s\n\tOwner Module: %s\n\tSink: %s\n\tCorked: %s\n\tProperties:\n\t\tmedia.name = \"%s\"\n", id, mod, f.where[id], corked, name)
 	}
 	return b.String()
 }
 
 func (f *fakeAudio) pactl(args ...string) (string, error) {
 	cmd := strings.Join(args, " ")
+	f.cmds = append(f.cmds, cmd)
+	if f.blocked > 0 {
+		f.blocked--
+		return "", errors.New("signal: killed")
+	}
 	switch {
 	case cmd == "list sinks":
 		return f.sinks(), nil
@@ -98,6 +109,7 @@ func (p *fakePlayers) ops(f *fakeAudio) parkOps {
 		pause:   func(n string) error { p.log = append(p.log, "pause "+n); return nil },
 		sleep:   func(time.Duration) {},
 		timeout: 10 * time.Millisecond,
+		blocked: time.Second,
 		phone:   func() string { return "sink.deep_buffer" },
 	}
 }
@@ -176,5 +188,50 @@ func TestKeepPlayingNothingOnTheSink(t *testing.T) {
 	}
 	if !switched || slices.Contains(f.log, "load standin") {
 		t.Errorf("no stream on the sink: switch without a stand-in; log %v", f.log)
+	}
+}
+
+// PulseAudio suspends a sink one second after nothing plays on it any more,
+// and starts counting when the switch creates the new sink.
+func TestKeepPlayingFillsTheNewSinkAtOnce(t *testing.T) {
+	f := newFakeAudio()
+	f.corked = "20"
+	pl := &fakePlayers{}
+	_ = keepPlaying(pl.ops(f), "bluez_card.AA_BB_CC_DD_EE_FF", func() error {
+		f.btIdx, f.cmds = "17", nil
+		return nil
+	})
+	want := []string{"list sinks", "move-sink-input 21 bluez_sink.AA_BB_CC_DD_EE_FF.a2dp_sink"}
+	if len(f.cmds) < 2 || !slices.Equal(f.cmds[:2], want) {
+		t.Errorf("the stream that plays goes first, without another look: %v", f.cmds)
+	}
+	if f.where["20"] != "17" {
+		t.Error("the paused stream must follow")
+	}
+}
+
+// A device that hangs blocks PulseAudio for more than 20 seconds: every
+// call is cut off, the switch too.
+func TestKeepPlayingWaitsForABlockedSoundService(t *testing.T) {
+	cut := errors.New("signal: killed")
+	for _, c := range []struct {
+		name string
+		gone bool // the sink does not come back
+		err  error
+		want string
+	}{
+		{"cut off, and the sink is gone after that", true, cut, "0"},
+		{"cut off, but the switch came through", false, cut, "17"},
+		{"it blocks after the switch", true, nil, "0"},
+	} {
+		f := newFakeAudio()
+		pl := &fakePlayers{}
+		_ = keepPlaying(pl.ops(f), "bluez_card.AA_BB_CC_DD_EE_FF", func() error {
+			f.blocked, f.btIdx, f.btGone = 6, "17", c.gone
+			return c.err
+		})
+		if f.where["20"] != c.want || f.where["21"] != c.want || f.standin {
+			t.Errorf("%s: no stream may stay on the stand-in: %v, stand-in %v", c.name, f.where, f.standin)
+		}
 	}
 }
