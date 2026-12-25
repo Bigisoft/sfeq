@@ -34,11 +34,11 @@ ApplicationWindow {
     property int callMusicLevel: -1
     // the slider for it is being dragged: do not move it meanwhile
     property bool callMusicDragging: false
-    property string btCodec: ""
     // microphone in app calls: "" the phone's, "headset" the headphones'
     property string appCallMic: ""
     // the connected Bluetooth music device from the service, or null:
-    // { addr, name, codecNow, kbps, choice, reason, warn }
+    // { addr, name, codecNow, kbps, level, choice, reason, slowRadio,
+    //   levels: [{ id, kbps, state }] }, the levels it can be asked for
     property var btDev: null
     // connected devices without a music channel: { name, working }
     property var btSilent: []
@@ -119,7 +119,6 @@ ApplicationWindow {
             appCall = s.appCall === true
             if (typeof s.callMusicLevel === "number")
                 callMusicLevel = s.callMusicLevel
-            btCodec = s.btCodec || ""
             appCallMic = s.appCallMic || ""
             btDev = s.btDevice || null
             btSilent = s.btSilent || []
@@ -178,7 +177,7 @@ ApplicationWindow {
         onTriggered: {
             var s = { "enabled": app.eqOn, "preamp": app.preamp, "gains": app.gains, "preset": app.preset,
                       "width": app.stereoWidth, "bass": app.bass, "loudness": app.loudness, "enhancer": app.enhancer,
-                      "noBtProtect": !app.btProtect, "hdVoice": app.hdVoice, "btCodec": app.btCodec,
+                      "noBtProtect": !app.btProtect, "hdVoice": app.hdVoice,
                       "appCallMic": app.appCallMic }
             if (app.custom)
                 s.custom = app.custom
@@ -186,23 +185,53 @@ ApplicationWindow {
         }
     }
 
-    function codecName(c) {
-        return c === "sbc" ? "SBC" : c.indexOf("sbc_xq") === 0 ? "SBC XQ" : c
+    readonly property var btLevelIds: ["sbc", "sbc_xq_453", "sbc_xq_552"]
+    readonly property var btLevelNames: ["Standard", "High", "Highest"]
+
+    function btLevelName(id) {
+        var i = btLevelIds.indexOf(id)
+        return i < 0 ? id : btLevelNames[i]
     }
 
-    // the live state of the connected device, and why it plays below the
-    // default level
+    // a level of the connected device, null: it cannot use that one
+    function btLevel(id) {
+        var l = btDev && btDev.levels ? btDev.levels.filter(function (x) { return x.id === id }) : []
+        return l.length > 0 ? l[0] : null
+    }
+
+    function btLevelText(id) {
+        var l = btLevel(id), t = btLevelName(id)
+        if (!l)
+            return t
+        if (l.kbps > 0)
+            t += ", " + l.kbps + " kbit/s"
+        return t + (l.state === "testing" ? " (being tested)"
+                  : l.state === "failed" ? " (did not work)"
+                  : l.state === "refused" ? " (refused)"
+                  : l.state === "noise" ? " (plays as noise)"
+                  : l.state === "maybe" ? " (may not work)" : "")
+    }
+
+    // what the connected device really plays, and why that is not the choice
     function btDevText() {
         if (!btDev)
             return ""
-        var t = btDev.codecNow ? "Now: " + codecName(btDev.codecNow) + (btDev.kbps > 0 ? ", " + btDev.kbps + " kbit/s" : "") + "." : ""
-        var why = btDev.reason === "quirk" ? "Kept at Standard: this speaker is known to play higher levels as noise."
-                : btDev.reason === "refused" ? "Kept lower: this speaker refused a higher level."
-                : btDev.reason === "failed" ? "Kept at Standard: a higher level gave no sound on this device."
-                : btDev.reason === "unproven" ? "Kept at High: the highest level has not been proven on this device. You can still choose it for this device."
-                : btDev.reason === "nodual" ? "Kept at Standard: this speaker cannot play the higher levels."
-                : ""
-        return why ? t + " " + why : t
+        var now = btLevelName(btDev.codecNow), l = btLevel(btDev.codecNow)
+        var t = "Playing now: " + now + (btDev.kbps > 0 ? ", " + btDev.kbps + " kbit/s" : "") + "."
+        if (btDev.level !== btDev.codecNow)
+            return t + " Switching to " + btLevelName(btDev.level) + "."
+        if (l && l.state === "testing")
+            t += " This level is being tested: play music for a few minutes, then pause it for half a minute."
+        if (btDev.reason === "reconnected")
+            t += " You chose " + btLevelName(btDev.choice) + ", but the device connected at " + now + ". Choose " + btLevelName(btDev.choice) + " again to use it."
+        else if (btDev.reason === "unsupported")
+            t += " This device cannot play a higher level."
+        else if (btDev.reason === "unknown")
+            t += " The device did not say which higher levels it can play."
+        var bad = (btDev.levels || []).filter(function (x) { return x.state === "failed" })
+        if (bad.length > 0)
+            t += " " + bad.map(function (x) { return btLevelName(x.id) }).join(" and ") + " did not work on this device."
+        return t
     }
 
     // devices that are connected but have no music channel
@@ -211,25 +240,27 @@ ApplicationWindow {
             var n = d.name || "A Bluetooth device"
             return n + " is connected, but its music channel is not: no sound can go to it. "
                    + (d.working ? "Trying to get it back, this can take a minute."
-                                : "Put the headphones in their case and take them out again (or switch the speaker off and on). If that does not help, remove the device in the Bluetooth settings and pair it again.")
+                                : "Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). Only if that does not help, remove the device in the Bluetooth settings and pair it again.")
         }).join("\n")
     }
 
-    function showBtDevChoice(id) {
+    function showBtDevLevel(id) {
         var d = JSON.parse(JSON.stringify(btDev))
-        d.choice = id
+        d.level = id
         btDev = d
     }
 
     function setBtDevCodec(id) {
-        if (!btDev || id === btDev.choice)
+        if (!btDev || id === btDev.level)
             return
-        var addr = btDev.addr, old = btDev.choice
-        showBtDevChoice(id)
-        if (btDev.warn && id.indexOf("sbc_xq") === 0 && (btDev.warn !== "limit" || id === "sbc_xq_552")) {
-            var dialog = pageStack.push(btWarning, { "warn": btDev.warn, "deviceName": btDev.name || "this device" })
+        var addr = btDev.addr, old = btDev.level, l = btLevel(id)
+        var warn = l && l.state ? l.state : ""
+        showBtDevLevel(id)
+        if (warn === "failed" || warn === "maybe" || warn === "noise") {
+            var dialog = pageStack.push(btWarning, { "warn": warn, "level": btLevelName(id), "slowRadio": btDev.slowRadio === true,
+                                                     "deviceName": btDev.name || "this device" })
             dialog.accepted.connect(function () { app.sendBtDevCodec(addr, id) })
-            dialog.rejected.connect(function () { if (app.btDev && app.btDev.addr === addr) app.showBtDevChoice(old) })
+            dialog.rejected.connect(function () { if (app.btDev && app.btDev.addr === addr) app.showBtDevLevel(old) })
             return
         }
         sendBtDevCodec(addr, id)
@@ -240,24 +271,27 @@ ApplicationWindow {
                       function () { app.refreshStatus() }, function () { app.refreshStatus() })
     }
 
-    // before a higher level on a device it is known not to work on
+    // before a level that did not work on the device, or may not
     Component {
         id: btWarning
         Dialog {
             property string warn
+            property string level
+            property bool slowRadio
             property string deviceName
             Column {
                 width: parent.width
                 spacing: Theme.paddingLarge
-                DialogHeader { acceptText: "Use it"; cancelText: "Cancel" }
+                DialogHeader { acceptText: "Try it"; cancelText: "Cancel" }
                 Label {
                     x: Theme.horizontalPageMargin
                     width: parent.width - 2 * x
                     wrapMode: Text.Wrap
                     color: Theme.highlightColor
-                    text: warn === "failed" ? "A higher level gave no sound on " + deviceName + " before. It may go silent and not connect again until you put the headphones in their case and take them out, or even remove the device and pair it again. If it fails again, it goes back to Standard by itself."
-                        : warn === "limit" ? "The highest level has not been proven on " + deviceName + " yet. Some headphones went silent at it and hung until they were put in their case and taken out, or even removed and paired again. If it fails, it goes back to Standard by itself."
-                                 : deviceName + " is known to play the higher levels as noise. Turn the volume down before you try."
+                    text: warn === "noise" ? deviceName + " is known to play the higher levels as noise. Turn the volume down before you try."
+                        : (warn === "failed" ? level + " did not work on " + deviceName + " before."
+                                             : level + " may not work on " + deviceName + (slowRadio ? ": its radio is slower than this level is made for." : "."))
+                          + " The headphones may freeze: they go silent and do not connect until you put them in their case and take them out again (or switch the speaker off and on). If it does not work, the equalizer goes back to a level that does."
                 }
             }
         }
@@ -578,23 +612,14 @@ ApplicationWindow {
                         text: "Warning: with Bluetooth protection off, the full deep bass and peaks go to your Bluetooth device. Small Bluetooth speakers cannot play the deepest bass: at high volume with bass boosts it pushes them beyond their limits, and they can distort, rattle and be damaged for good."
                     }
 
-                    ComboBox {
-                        id: btCodecBox
-                        width: parent.width
-                        label: "Bluetooth music quality"
-                        readonly property var ids: ["", "sbc_xq_453", "sbc_xq_552"]
-                        // follows the setting also after the user picked a level
-                        Binding on currentIndex { value: Math.max(0, btCodecBox.ids.indexOf(app.btCodec)) }
-                        description: "The level for all Bluetooth speakers and headphones. Devices that cannot play a level get the next lower one by themselves, and one that goes silent goes back to Standard. If one speaker sounds distorted, set that speaker to Standard."
-                        menu: ContextMenu {
-                            MenuItem { text: "Standard (SBC)" }
-                            MenuItem { text: "High (SBC XQ 453 kbit/s)" }
-                            MenuItem { text: "Highest (SBC XQ 552 kbit/s)" }
-                        }
-                        onCurrentIndexChanged: {
-                            var id = ids[currentIndex]
-                            if (app.settingsOk && id !== app.btCodec) { app.btCodec = id; app.send() }
-                        }
+                    Label {
+                        visible: app.btDev === null
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        color: Theme.secondaryHighlightColor
+                        text: "Bluetooth music quality: every device has its own. Connect one to see what it can play and to choose a level for it."
                     }
 
                     Label {
@@ -613,16 +638,15 @@ ApplicationWindow {
                         visible: app.btDev !== null
                         width: parent.width
                         label: "Quality for " + (app.btDev && app.btDev.name ? app.btDev.name : "this device")
-                        readonly property var ids: ["", "sbc", "sbc_xq_453", "sbc_xq_552"]
-                        Binding on currentIndex { value: app.btDev ? Math.max(0, btDevBox.ids.indexOf(app.btDev.choice || "")) : 0 }
+                        // what plays, or is being switched to; hidden items count too
+                        Binding on currentIndex { value: app.btDev ? Math.max(0, app.btLevelIds.indexOf(app.btDev.level)) : 0 }
                         description: app.btDevText()
                         menu: ContextMenu {
-                            MenuItem { text: "Same as above" }
-                            MenuItem { text: "Standard (SBC)" }
-                            MenuItem { text: "High (SBC XQ 453 kbit/s)" }
-                            MenuItem { text: "Highest (SBC XQ 552 kbit/s)" }
+                            MenuItem { text: app.btLevelText("sbc") }
+                            MenuItem { text: app.btLevelText("sbc_xq_453"); visible: app.btLevel("sbc_xq_453") !== null }
+                            MenuItem { text: app.btLevelText("sbc_xq_552"); visible: app.btLevel("sbc_xq_552") !== null }
                         }
-                        onCurrentIndexChanged: app.setBtDevCodec(ids[currentIndex])
+                        onCurrentIndexChanged: app.setBtDevCodec(app.btLevelIds[currentIndex])
                     }
 
                     // ---- calls
