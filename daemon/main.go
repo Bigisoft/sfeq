@@ -344,9 +344,7 @@ func (api) Set(js string) *dbus.Error {
 	if err := save(s); err != nil {
 		return dbus.MakeFailedError(err)
 	}
-	if s.Enabled {
-		go route()
-	}
+	go route() // on: routes the streams; off: moves them back to the output
 	return nil
 }
 
@@ -476,7 +474,11 @@ var routeMu sync.Mutex
 // route sends media streams through the equalizer on the output the policy
 // chose for them: the phone output through sink.sfeq, a Bluetooth sink
 // through its own instance, loaded here when missing. Equalizer streams
-// themselves are never moved.
+// themselves are never moved. A stream is moved when it is new, or when
+// the policy put it on another output since (headphones connected), never
+// twice for the same placement; a stream the policy keeps moving back is
+// left alone (see moveTracker). When the equalizer is turned off the
+// streams are moved back to the output.
 func route() {
 	routeMu.Lock()
 	defer routeMu.Unlock()
@@ -485,7 +487,16 @@ func route() {
 	mu.Unlock()
 	// during an app call media goes through the equalizer sink even with
 	// the equalizer off (the plugin then only applies the call level)
-	if !enabled && !appCall.Load() {
+	release, reset := gate.step(enabled || appCall.Load())
+	if release {
+		log.Printf("equalizer off: moving the music back to the output")
+		releaseStreams()
+	}
+	if reset {
+		tracker.reset()
+		clear(pausedEq)
+	}
+	if !gate.on {
 		return
 	}
 	sinkCacheAt = time.Time{}
@@ -515,7 +526,7 @@ func route() {
 	}
 	// one equalizer per Bluetooth sink
 	eqFor := map[string]string{} // output sink index -> equalizer sink name
-	if m, ok := sinkByName(master()); ok {
+	if m, ok := sinkByName(master()); ok && !pausedEq[eqSink] {
 		eqFor[m] = eqSink
 	}
 	loaded := false
@@ -524,6 +535,9 @@ func route() {
 			continue
 		}
 		e := btEqName(n)
+		if pausedEq[e] {
+			continue
+		}
 		if _, ok := sinkByName(e); !ok {
 			if !loadBtEq(n, e) {
 				continue
@@ -534,8 +548,6 @@ func route() {
 	}
 	if loaded {
 		go checkOutput()
-	}
-	if loaded {
 		ins = inputs() // the new instance's stream
 		if g, bad := eqPolicyProblem(ins); bad {
 			if setCompat(true, g) {
@@ -544,21 +556,33 @@ func route() {
 			return
 		}
 	}
+	ids := map[string]bool{}
+	now := time.Now()
 	for _, in := range ins {
-		if isEqStream(in) {
-			continue // an equalizer's own stream
-		}
-		if !eqGroups[in.props["policy.group"]] {
+		ids[in.id] = true
+		if isEqStream(in) || !eqGroups[in.props["policy.group"]] {
 			continue
 		}
+		on := sk[in.sink]
 		e, ok := eqFor[in.sink]
 		if !ok {
+			tracker.seen(in.id, on) // already on an equalizer, or elsewhere
+			continue
+		}
+		move, gaveUp := tracker.shouldMove(in.id, on, now)
+		if gaveUp {
+			log.Printf("stream %s (%s): the policy moves it back to %s, leaving it there", in.id, in.props["application.name"], on)
+		}
+		if !move {
 			continue
 		}
 		if _, err := pactl("move-sink-input", in.id, e); err != nil {
 			log.Printf("move %s (%s) to %s: %v", in.id, in.props["application.name"], e, err)
+			continue
 		}
+		tracker.moved(in.id, on, e)
 	}
+	tracker.forget(ids)
 }
 
 // btEqName: sink.sfeq_bt_<device id> for bluez_sink.<device id>.<profile>
@@ -621,26 +645,14 @@ func releaseStreams() {
 	if err != nil {
 		return
 	}
-	var name string
-	to := map[string]string{} // equalizer sink name -> its output
-	for _, l := range strings.Split(out, "\n") {
-		t := strings.TrimSpace(l)
-		if n, ok := strings.CutPrefix(t, "Name: "); ok {
-			name = n
-		}
-		if m := reMaster.FindStringSubmatch(l); m != nil && (name == eqSink || strings.HasPrefix(name, btPrefix)) {
-			to[name] = m[1]
+	sk := parseSinks(out)
+	var eqs []string
+	for _, k := range sk {
+		if isEqSinkName(k.name) {
+			eqs = append(eqs, k.name)
 		}
 	}
-	sinkCacheAt = time.Time{}
-	sk := sinks()
-	for _, in := range inputs() {
-		if dst, ok := to[sk[in.sink]]; ok && !isEqStream(in) {
-			if _, err := pactl("move-sink-input", in.id, dst); err != nil {
-				log.Printf("move %s (%s) back to %s: %v", in.id, in.props["application.name"], dst, err)
-			}
-		}
-	}
+	releaseFrom(sk, inputs(), eqs)
 }
 
 // loadArgs returns the module name and arguments of the equalizer's
@@ -850,6 +862,7 @@ func watch() {
 			time.Sleep(5 * time.Second)
 			continue
 		}
+		resetRouting() // a (re)started sound service numbers its streams anew
 		ensureSink()
 		checkOutput()
 		checkCallMusic()
@@ -935,15 +948,24 @@ func main() {
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	go func() {
 		<-sig
+		// never leave a player on the equalizer without the service
+		routeMu.Lock()
+		releaseStreams()
 		stopHDVoice()
 		os.Exit(0)
 	}()
-	go func() { // safety net in case an event was missed
-		for range time.Tick(15 * time.Second) {
-			if !sinkExists() {
-				ensureSink()
+	go func() {
+		n := 0
+		for range time.Tick(5 * time.Second) {
+			watchdog()
+			// safety net in case an event was missed; the move memory keeps
+			// it from moving a stream the policy put back
+			if n++; n%6 == 0 {
+				if !sinkExists() {
+					ensureSink()
+				}
+				route()
 			}
-			route()
 		}
 	}()
 	watch()
