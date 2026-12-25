@@ -32,10 +32,12 @@ jobs:
         run: |
           mkdir -p src/qml
           build() { zig cc -target aarch64-linux-gnu.2.28 -D_DEFAULT_SOURCE -shared -fPIC -O2 "$@" plugin/sfeq.c -lm -lpthread; }
-          # the revision is a checksum of the compiled plugin, so it changes
-          # only when the plugin really does
-          build -o "$RUNNER_TEMP/sfeq.so"
-          rev=$(sha256sum "$RUNNER_TEMP/sfeq.so" | cut -c1-8)
+          # the revision is a checksum of the source without its comments and
+          # of the build line and compiler, so it changes only when the
+          # plugin does (the compiled file differs from build to build)
+          code=$(gcc -fpreprocessed -dD -E -P plugin/sfeq.c)
+          [ -n "$code" ]
+          rev=$({ echo "$code"; declare -f build; zig version; } | sha256sum | cut -c1-8)
           echo "PLUGIN_REV=$rev" >> "$GITHUB_ENV"
           build -DSFEQ_REV="\"$rev\"" -o src/sfeq.so
           grep -a -o "enhancer, revision $rev" src/sfeq.so
