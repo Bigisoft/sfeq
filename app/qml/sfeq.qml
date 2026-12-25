@@ -28,6 +28,9 @@ ApplicationWindow {
     property bool appCall: false
     property int callMusicLevel: -1
     property string btCodec: ""
+    // the connected Bluetooth music device from the service, or null:
+    // { addr, name, codecNow, kbps, choice, reason }
+    property var btDev: null
     property real stereoWidth: 0
     property real bass: 0
     property real loudness: 0
@@ -103,6 +106,7 @@ ApplicationWindow {
             if (typeof s.callMusicLevel === "number")
                 callMusicLevel = s.callMusicLevel
             btCodec = s.btCodec || ""
+            btDev = s.btDevice || null
             stereoWidth = s.width || 0
             bass = s.bass || 0
             loudness = s.loudness || 0
@@ -125,6 +129,7 @@ ApplicationWindow {
             hdVoicePending = s.hdVoicePending === true
             hdVoiceRefused = s.hdVoiceRefused === true
             appCall = s.appCall === true
+            btDev = s.btDevice || null
             if (!callMusicSlider.down && typeof s.callMusicLevel === "number")
                 callMusicLevel = s.callMusicLevel
             serviceUp = true
@@ -158,6 +163,33 @@ ApplicationWindow {
                 s.custom = app.custom
             svc.typedCall("Set", [{ "type": "s", "value": JSON.stringify(s) }])
         }
+    }
+
+    function codecName(c) {
+        return c === "sbc" ? "SBC" : c.indexOf("sbc_xq") === 0 ? "SBC XQ" : c
+    }
+
+    // the live state of the connected device, and why it plays below the
+    // default level
+    function btDevText() {
+        if (!btDev)
+            return ""
+        var t = btDev.codecNow ? "Now: " + codecName(btDev.codecNow) + (btDev.kbps > 0 ? ", " + btDev.kbps + " kbit/s" : "") + "." : ""
+        var why = btDev.reason === "quirk" ? "Kept at Standard: this speaker is known to play higher levels as noise."
+                : btDev.reason === "refused" ? "Kept lower: this speaker refused a higher level."
+                : btDev.reason === "nodual" ? "Kept at Standard: this speaker cannot play the higher levels."
+                : ""
+        return why ? t + " " + why : t
+    }
+
+    function setBtDevCodec(id) {
+        if (!btDev || id === btDev.choice)
+            return
+        var d = JSON.parse(JSON.stringify(btDev))
+        d.choice = id
+        btDev = d
+        svc.typedCall("SetBtDeviceCodec", [{ "type": "s", "value": d.addr }, { "type": "s", "value": id }],
+                      function () { app.refreshStatus() }, function () { app.refreshStatus() })
     }
 
     function applyPreset(id) {
@@ -457,7 +489,7 @@ ApplicationWindow {
                         readonly property var ids: ["", "sbc_xq_453", "sbc_xq_552"]
                         // follows the setting also after the user picked a level
                         Binding on currentIndex { value: Math.max(0, btCodecBox.ids.indexOf(app.btCodec)) }
-                        description: "Higher quality needs a stronger Bluetooth signal: if the music stutters or drops out, choose a lower level. Headphones that cannot play a level get the next lower one by themselves."
+                        description: "The level for all Bluetooth speakers and headphones. Devices that cannot play a level get the next lower one by themselves. If one speaker sounds distorted, set that speaker to Standard."
                         menu: ContextMenu {
                             MenuItem { text: "Standard (SBC)" }
                             MenuItem { text: "High (SBC XQ 453 kbit/s)" }
@@ -467,6 +499,24 @@ ApplicationWindow {
                             var id = ids[currentIndex]
                             if (app.settingsOk && id !== app.btCodec) { app.btCodec = id; app.send() }
                         }
+                    }
+
+                    // only while a Bluetooth device plays music
+                    ComboBox {
+                        id: btDevBox
+                        visible: app.btDev !== null
+                        width: parent.width
+                        label: "Quality for " + (app.btDev && app.btDev.name ? app.btDev.name : "this device")
+                        readonly property var ids: ["", "sbc", "sbc_xq_453", "sbc_xq_552"]
+                        Binding on currentIndex { value: app.btDev ? Math.max(0, btDevBox.ids.indexOf(app.btDev.choice || "")) : 0 }
+                        description: app.btDevText()
+                        menu: ContextMenu {
+                            MenuItem { text: "Same as above" }
+                            MenuItem { text: "Standard (SBC)" }
+                            MenuItem { text: "High (SBC XQ 453 kbit/s)" }
+                            MenuItem { text: "Highest (SBC XQ 552 kbit/s)" }
+                        }
+                        onCurrentIndexChanged: app.setBtDevCodec(ids[currentIndex])
                     }
 
                     // ---- calls
