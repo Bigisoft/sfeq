@@ -122,13 +122,17 @@ func (s Storage) Forget(adapter, device string, off func() bool) (string, error)
 	if hook != nil {
 		hook()
 	}
-	// BlueZ may have written the file or connected the device meanwhile
+	// BlueZ may have connected the device or written the file meanwhile;
+	// asking takes time, so the file comes last
+	if !off() {
+		return Later, nil
+	}
 	g, now, err := s.openCache(at, device)
 	if err != nil {
 		return Later, nil
 	}
 	g.Close()
-	if now.Ino != was.Ino || now.Dev != was.Dev || now.Size != was.Size || now.Mtim != was.Mtim || now.Ctim != was.Ctim || !off() {
+	if now.Ino != was.Ino || now.Dev != was.Dev || now.Size != was.Size || now.Mtim != was.Mtim || now.Ctim != was.Ctim {
 		return Later, nil
 	}
 	if err := syscall.Renameat(at, tempName, at, device); err != nil {

@@ -178,3 +178,33 @@ func TestForgetTakesAddressesOnly(t *testing.T) {
 		}
 	}
 }
+
+// The helper runs with a tight umask; the session has to read the answer.
+func TestAnswersCanBeRead(t *testing.T) {
+	old := syscall.Umask(0077)
+	defer syscall.Umask(old)
+	req, res := t.TempDir(), t.TempDir()
+	name, _ := Name(adapter, device)
+	if err := os.WriteFile(filepath.Join(req, name), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Serve(req, res, func(string, string) (string, error) { return Done, nil }, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(filepath.Join(res, name))
+	if err != nil || fi.Mode().Perm() != 0644 {
+		t.Errorf("%v %v", fi, err)
+	}
+}
+
+// BlueZ may write the file while it is asked about the device.
+func TestForgetComparesTheFileLast(t *testing.T) {
+	s, file := storage(t)
+	newer := sample + "[New]\nA=1\n"
+	res, err := s.Forget(adapter, device, func() bool {
+		return os.WriteFile(file, []byte(newer), 0640) == nil
+	})
+	if b, _ := os.ReadFile(file); res != Later || err != nil || string(b) != newer {
+		t.Errorf("%s %v: what BlueZ wrote is lost", res, err)
+	}
+}

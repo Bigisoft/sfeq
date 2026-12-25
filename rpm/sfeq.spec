@@ -96,8 +96,10 @@ exit 0
 systemd-tmpfiles --create /usr/lib/tmpfiles.d/sfeq.conf >/dev/null 2>&1 || :
 systemctl daemon-reload >/dev/null 2>&1 || :
 if [ ! -e /var/lib/sfeq/bt-forget-added ]; then
-    systemctl enable --now sfeq-bt-forget.path >/dev/null 2>&1 || :
-    touch /var/lib/sfeq/bt-forget-added
+    if systemctl enable sfeq-bt-forget.path >/dev/null 2>&1; then
+        touch /var/lib/sfeq/bt-forget-added
+    fi
+    systemctl start sfeq-bt-forget.path >/dev/null 2>&1 || :
 else
     systemctl try-restart sfeq-bt-forget.path >/dev/null 2>&1 || :
 fi

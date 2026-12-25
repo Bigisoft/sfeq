@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -88,5 +89,32 @@ func TestDisconnected(t *testing.T) {
 		if got := Disconnected(c.objs, c.adapter, d); got != c.want {
 			t.Errorf("%s: %v", c.name, got)
 		}
+	}
+}
+
+func TestServeAlsoAnswersWhatCameMeanwhile(t *testing.T) {
+	req, res := t.TempDir(), t.TempDir()
+	first, _ := Name("99:99:99:99:99:99", "00:11:22:AA:BB:EE")
+	late, _ := Name("99:99:99:99:99:99", "00:11:22:AA:BB:CC")
+	stuck := filepath.Join(req, "folder")
+	_ = os.WriteFile(filepath.Join(req, first), nil, 0600)
+	_ = os.MkdirAll(filepath.Join(stuck, "x"), 0700) // cannot be removed
+	old := filepath.Join(res, "000000000000-000000000000")
+	_ = os.WriteFile(old, []byte("done\n"), 0600)
+	_ = os.Chtimes(old, time.Unix(1000, 0), time.Unix(1000, 0))
+	n := 0
+	if err := Serve(req, res, func(string, string) (string, error) {
+		if n++; n == 1 {
+			_ = os.WriteFile(filepath.Join(req, late), nil, 0600)
+		}
+		return Done, nil
+	}, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(res, late)); n != 2 || err != nil {
+		t.Errorf("%d answers, %v", n, err)
+	}
+	if _, err := os.Stat(old); err == nil {
+		t.Error("old answers pile up")
 	}
 }

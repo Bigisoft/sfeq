@@ -5,52 +5,87 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
 
-// maxRequests in one run; more are nonsense and are thrown away.
+// maxRequests in one run; there are never more in real use.
 const maxRequests = 32
 
+// oldAnswer: nobody waits for it any more.
+const oldAnswer = 10 * time.Minute
+
 // Serve answers the requests in dir and takes every one away, also those
-// that are none: the path unit starts the helper again while any is left.
+// that are none. It looks again until nothing new is there, because the path
+// unit may miss what comes while the helper runs. Only a folder with
+// something in it stays: the helper has no rights over what is inside.
 func Serve(dir, results string, handle func(adapter, device string) (string, error), logf func(string, ...any)) error {
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		return err
+	tidy(results)
+	junk, stuck := 0, map[string]bool{}
+	defer func() {
+		if junk > 0 {
+			logf("ignored %d things that are not requests", junk)
+		}
+	}()
+	for n := 0; ; {
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		fresh := false
+		for _, e := range ents {
+			if stuck[e.Name()] {
+				continue
+			}
+			if n++; n > maxRequests {
+				return nil // the path unit starts the helper again
+			}
+			fresh = true
+			adapter, device, ok := ParseName(e.Name())
+			fi, err := e.Info()
+			ok = ok && err == nil && fi.Mode().IsRegular() && fi.Size() == 0
+			// first of all, so that a request is never answered twice; Remove
+			// takes the name itself, never what a link points to
+			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+				stuck[e.Name()], ok = true, false
+			}
+			if !ok {
+				junk++
+				continue
+			}
+			res, err := handle(adapter, device)
+			if err != nil {
+				logf("%s: %v", res, err)
+			} else {
+				logf("last format of a device: %s", map[string]string{Done: "forgotten", Later: "not now, the device is connected or changing"}[res])
+			}
+			if err := writeResult(results, e.Name(), res); err != nil {
+				logf("the answer could not be written")
+			}
+		}
+		if !fresh {
+			return nil
+		}
 	}
-	for i, e := range ents {
-		p := filepath.Join(dir, e.Name())
-		adapter, device, ok := ParseName(e.Name())
-		fi, err := e.Info()
-		ok = ok && i < maxRequests && err == nil && fi.Mode().IsRegular() && fi.Size() == 0
-		// first of all, so that a request is never answered twice; Remove
-		// takes the name itself, never what a link points to
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			logf("a request could not be removed")
-			continue
-		}
-		if !ok {
-			logf("ignored something that is not a request")
-			continue
-		}
-		res, err := handle(adapter, device)
-		switch {
-		case err != nil:
-			logf("%s: %v", res, err)
-		default:
-			logf("last format of a device: %s", map[string]string{Done: "forgotten", Later: "not now, the device is connected or changing"}[res])
-		}
-		if err := writeResult(results, e.Name(), res); err != nil {
-			logf("the answer could not be written")
-		}
-	}
-	return nil
 }
 
+func tidy(results string) {
+	ents, _ := os.ReadDir(results)
+	for _, e := range ents {
+		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > oldAnswer {
+			_ = os.Remove(filepath.Join(results, e.Name()))
+		}
+	}
+}
+
+// writeResult: the folder says who may read the answers, whatever the umask.
 func writeResult(dir, name, res string) error {
 	tmp := filepath.Join(dir, name+".tmp")
-	if err := os.WriteFile(tmp, []byte(res+"\n"), 0644); err != nil {
+	if err := os.WriteFile(tmp, []byte(res+"\n"), 0600); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0644); err != nil {
 		return err
 	}
 	return os.Rename(tmp, filepath.Join(dir, name))
