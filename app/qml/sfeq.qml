@@ -40,6 +40,8 @@ ApplicationWindow {
     // the connected Bluetooth music device from the service, or null:
     // { addr, name, codecNow, kbps, choice, reason, warn }
     property var btDev: null
+    // connected devices without a music channel: { name, working }
+    property var btSilent: []
     property real stereoWidth: 0
     property real bass: 0
     property real loudness: 0
@@ -120,6 +122,7 @@ ApplicationWindow {
             btCodec = s.btCodec || ""
             appCallMic = s.appCallMic || ""
             btDev = s.btDevice || null
+            btSilent = s.btSilent || []
             stereoWidth = s.width || 0
             bass = s.bass || 0
             loudness = s.loudness || 0
@@ -146,6 +149,7 @@ ApplicationWindow {
             hdVoiceRefused = s.hdVoiceRefused === true
             appCall = s.appCall === true
             btDev = s.btDevice || null
+            btSilent = s.btSilent || []
             if (!callMusicDragging && typeof s.callMusicLevel === "number")
                 callMusicLevel = s.callMusicLevel
             serviceUp = true
@@ -200,6 +204,16 @@ ApplicationWindow {
         return why ? t + " " + why : t
     }
 
+    // devices that are connected but have no music channel
+    function btSilentText() {
+        return btSilent.map(function (d) {
+            var n = d.name || "A Bluetooth device"
+            return n + " is connected, but its music channel is not: no sound can go to it. "
+                   + (d.working ? "Trying to get it back, this can take a minute."
+                                : "Put the headphones in their case and take them out again (or switch the speaker off and on). If that does not help, remove the device in the Bluetooth settings and pair it again.")
+        }).join("\n")
+    }
+
     function showBtDevChoice(id) {
         var d = JSON.parse(JSON.stringify(btDev))
         d.choice = id
@@ -240,7 +254,7 @@ ApplicationWindow {
                     width: parent.width - 2 * x
                     wrapMode: Text.Wrap
                     color: Theme.highlightColor
-                    text: failed ? "A higher level gave no sound on " + deviceName + " before. It may go silent and not connect again until you put the headphones in their case and take them out (or switch the speaker off and on). If it fails again, it goes back to Standard by itself."
+                    text: failed ? "A higher level gave no sound on " + deviceName + " before. It may go silent and not connect again until you put the headphones in their case and take them out, or even remove the device and pair it again. If it fails again, it goes back to Standard by itself."
                                  : deviceName + " is known to play the higher levels as noise. Turn the volume down before you try."
                 }
             }
@@ -579,6 +593,16 @@ ApplicationWindow {
                             var id = ids[currentIndex]
                             if (app.settingsOk && id !== app.btCodec) { app.btCodec = id; app.send() }
                         }
+                    }
+
+                    Label {
+                        visible: app.btSilent.length > 0
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        color: Theme.errorColor
+                        text: app.btSilentText()
                     }
 
                     // only while a Bluetooth device plays music
