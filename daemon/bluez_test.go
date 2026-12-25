@@ -22,7 +22,9 @@ func testObjects(caps []byte) objs {
 		// the transport, with the negotiated configuration
 		testDev + "/fd3": {"org.bluez.MediaTransport1": {
 			"Device": v(dbus.ObjectPath(testDev)), "Codec": v(byte(0)),
-			"UUID":          v("0000110b-0000-1000-8000-00805f9b34fb"),
+			// BlueZ gives the phone's own endpoint here: it is the source
+			"UUID":          v("0000110a-0000-1000-8000-00805f9b34fb"),
+			"State":         v("active"),
 			"Configuration": v([]byte{0x24, 0x15, 0x02, 0x26})}},
 		// a remote AAC endpoint: ignored
 		testDev + "/sep2": {"org.bluez.MediaEndpoint1": {
@@ -50,6 +52,9 @@ func TestDeviceInfo(t *testing.T) {
 	}
 	if !info.capsKnown || !info.dual {
 		t.Errorf("caps: known %v dual %v", info.capsKnown, info.dual)
+	}
+	if info.transport != "active" {
+		t.Errorf("transport state %q", info.transport)
 	}
 	if !info.confOK || info.conf.kbps() != 452 {
 		t.Errorf("configuration: ok %v, %d kbit/s", info.confOK, info.conf.kbps())
