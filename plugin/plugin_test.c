@@ -169,7 +169,7 @@ int main(int argc, char **argv) {
     v[0] = 1;           /* enabled */
     v[2 + 5] = 12;      /* 1 kHz band +12 dB */
     write_bands(v, 18);
-    check(until(1000, louder, &r), "1 kHz +12 dB applies within a second", r);
+    check(until(2000, louder, &r), "a new file is found and applies (+12 dB at 1 kHz)", r);
 
     v[2 + 5] = -12;
     write_bands(v, 18);

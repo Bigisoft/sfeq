@@ -76,7 +76,7 @@ The response curve is drawn on a `Canvas` from the same RBJ formulas the plugin 
 
 ### Packaging and building from source
 
-Equalizer is an RPM (`rpm/sfeq.spec`) built by GitHub Actions (`.github/workflows/rpm.yml`): a pushed version tag builds the plugin for glibc 2.28 with zig (`zig cc -target aarch64-linux-gnu.2.28 -D_DEFAULT_SOURCE -shared -fPIC -O2 -o sfeq.so plugin/sfeq.c -lm`), cross-compiles the service (`CGO_ENABLED=0 GOOS=linux GOARCH=arm64`) and runs `rpmbuild --target aarch64` on Ubuntu, then attaches the RPM to the release.
+Equalizer is an RPM (`rpm/sfeq.spec`) built by GitHub Actions (`.github/workflows/rpm.yml`): a pushed version tag builds the plugin for glibc 2.28 with zig (`zig cc -target aarch64-linux-gnu.2.28 -D_DEFAULT_SOURCE -shared -fPIC -O2 -o sfeq.so plugin/sfeq.c -lm -lpthread`), cross-compiles the service (`CGO_ENABLED=0 GOOS=linux GOARCH=arm64`) and runs `rpmbuild --target aarch64` on Ubuntu, then attaches the RPM to the release.
 
 The package installs `/usr/bin/sfeq`, `/usr/lib64/ladspa/sfeq.so`, `/usr/lib/systemd/user/sfeq.service` (enabled for all users with `systemctl --global enable` in `%post`, so it can be switched off like any service), `zz-sfeq.pa`, the policy file, the app under `/usr/share/sfeq` and its desktop file, and `/usr/libexec/sfeq/sfeq-session`, which the package scripts use to run the user-side steps in each running session. None of the scripts restarts the sound service, and all of them do nothing when no session runs (as during an OS update):
 
