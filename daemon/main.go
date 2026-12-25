@@ -329,6 +329,7 @@ func (api) Set(js string) *dbus.Error {
 	cur = s
 	mu.Unlock()
 	if hdChanged {
+		resetHDFailure()
 		go applyHDFlag()
 	}
 	if codecChanged {
