@@ -17,6 +17,9 @@ ApplicationWindow {
     property bool serviceUp: false
     property bool unsupported: false
     property bool needsRestart: false
+    // the phone's sound system did not accept the equalizer's stream as
+    // expected: the service leaves the music alone (compatibility mode)
+    property bool compat: false
     property bool onSpeaker: true
     property bool onBluetooth: false
     property bool btProtect: true
@@ -96,6 +99,7 @@ ApplicationWindow {
             eqLoaded = s.active
             unsupported = s.unsupported === true
             needsRestart = s.restart === true
+            compat = s.compat === true
             onSpeaker = s.speaker !== false
             onBluetooth = s.bluetooth === true
             btProtect = !s.noBtProtect
@@ -124,6 +128,7 @@ ApplicationWindow {
             eqLoaded = s.active
             unsupported = s.unsupported === true
             needsRestart = s.restart === true
+            compat = s.compat === true
             onSpeaker = s.speaker !== false
             onBluetooth = s.bluetooth === true
             hdVoicePending = s.hdVoicePending === true
@@ -339,6 +344,16 @@ ApplicationWindow {
                               : app.unsupported ? "This phone is not supported: the equalizer could not find the phone's sound output, so your sound stays unchanged."
                               : app.needsRestart ? "Restart the phone once to start the equalizer. Your settings are kept and apply from then on."
                                                  : "The equalizer is not loaded in the sound service yet. It starts with the next restart of the phone."
+                    }
+
+                    Label {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        color: Theme.highlightColor
+                        visible: app.loaded && app.serviceUp && app.eqLoaded && app.compat
+                        bottomPadding: Theme.paddingMedium
+                        text: "The equalizer is paused on this phone: its sound system does not handle it the way the equalizer needs, so your music plays without it instead of stopping. To help get it working here, run sfeq --diag in the Terminal and share the file it saves."
                     }
 
                     // ---- the curve
