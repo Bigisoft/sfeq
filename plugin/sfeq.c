@@ -464,7 +464,13 @@ static const LADSPA_Descriptor desc = {
     /* left at 0 as before: run() does no I/O now, but the flag changes
        nothing for module-ladspa-sink */
     .Properties = 0,
+    /* the service reads the revision from the sink (device.ladspa.name) to
+       see which plugin the sound service has loaded; set by the build */
+#ifdef SFEQ_REV
+    .Name = "Sailfish equalizer and enhancer, revision " SFEQ_REV,
+#else
     .Name = "Sailfish equalizer and enhancer",
+#endif
     .Maker = "sfeq",
     .Copyright = "MIT",
     .PortCount = 4,

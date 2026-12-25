@@ -1,6 +1,6 @@
 # sfeq: system-wide equalizer (LADSPA), loaded once at sound service start
-# (right after installing, sfeq.service loads it live with these same
-# arguments) and never unloaded (removing it live crashes the droid sinks). Off = the
+# (right after installing or updating, sfeq.service loads it live with these
+# arguments, the plugin under its versioned name) and never unloaded (removing it live crashes the droid sinks). Off = the
 # plugin passes audio through. .nofail: a problem here never stops the sound
 # service from starting.
 # sink_master: the sink current Jolla phones play media on. A .pa file runs

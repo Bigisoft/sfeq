@@ -39,7 +39,8 @@ calls and a higher Bluetooth music quality. Made for Jolla phones.
 %install
 rm -rf %{buildroot}
 install -D -m 755 %{_sourcedir}/sfeq %{buildroot}/usr/bin/sfeq
-install -D -m 755 %{_sourcedir}/sfeq.so %{buildroot}/usr/lib64/ladspa/sfeq.so
+install -D -m 755 %{_sourcedir}/sfeq.so %{buildroot}/usr/lib64/ladspa/sfeq-%{pluginrev}.so
+ln -s sfeq-%{pluginrev}.so %{buildroot}/usr/lib64/ladspa/sfeq.so
 install -D -m 755 %{_sourcedir}/sfeq-session %{buildroot}/usr/libexec/sfeq/sfeq-session
 install -D -m 644 %{_sourcedir}/sfeq.service %{buildroot}/usr/lib/systemd/user/sfeq.service
 install -D -m 644 %{_sourcedir}/zz-sfeq.pa %{buildroot}/etc/pulse/default_sailfish.pa.d/zz-sfeq.pa
@@ -71,6 +72,17 @@ if [ "$1" -eq 1 ]; then
           /usr/local/bin/sfeq /usr/local/lib64/ladspa/sfeq.so
     rmdir /usr/local/lib64/ladspa 2>/dev/null || :
 fi
+# The running sound service keeps the app-call routing file it read when it
+# started and cannot be asked for it: note which version is being replaced
+# ("-": none), so the service can tell what is in use. In /run, so it goes
+# away with a restart of the phone.
+f=/etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf
+mkdir -p /run/sfeq 2>/dev/null || :
+if [ -f "$f" ]; then
+    echo "$(stat -c %%Z "$f") $(sha256sum "$f" | cut -d' ' -f1) $f" >> /run/sfeq/replaced 2>/dev/null || :
+elif [ ! -e /run/sfeq/replaced ]; then
+    echo "0 - $f" >> /run/sfeq/replaced 2>/dev/null || :
+fi
 exit 0
 
 %post
@@ -85,9 +97,9 @@ fi
 # The user service is enabled through /etc (not a wants link in the
 # package), so it can be switched off like any service. In a running
 # session it starts at once and loads the equalizer into the running sound
-# service; no restart. On upgrade it restarts with the new version; a new
-# plugin takes effect at the next start of the sound service (the running
-# one keeps the old copy mapped).
+# service; no restart. On upgrade it restarts with the new version and, if
+# the plugin changed, loads the new one beside the old one (it has another
+# file name) and moves the streams over.
 if [ "$1" -eq 1 ]; then
     systemctl --global enable sfeq.service >/dev/null 2>&1 || :
     /usr/libexec/sfeq/sfeq-session start
@@ -111,6 +123,12 @@ if [ "$1" -eq 0 ]; then
     fi
     systemctl --global disable %{name}-update.timer >/dev/null 2>&1 || :
 fi
+# erase: note the version of the app-call routing file going away (see %%pre)
+if [ "$1" -eq 0 ]; then
+    f=/etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf
+    mkdir -p /run/sfeq 2>/dev/null || :
+    [ ! -f "$f" ] || echo "$(stat -c %%Z "$f") $(sha256sum "$f" | cut -d' ' -f1) $f" >> /run/sfeq/replaced 2>/dev/null || :
+fi
 # erase: stop the service and move the streams that play through the
 # equalizer back to the normal output. The idle equalizer sink is never
 # unloaded live and is gone after the next restart of the phone.
@@ -132,7 +150,8 @@ exit 0
 # routing and this package's bluez5_discover_custom.pa are package files
 # and are already gone.
 if [ "$1" -eq 0 ]; then
-    rm -f /home/*/.config/sfeq/hdvoice
+    rm -f /home/*/.config/sfeq/hdvoice /home/*/.cache/sfeq/service.log
+    echo "$(date +%%s) - /etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf" >> /run/sfeq/replaced 2>/dev/null || :
 fi
 exit 0
 
@@ -149,6 +168,7 @@ exit 0
 /usr/bin/sfeq
 %dir /usr/lib64/ladspa
 /usr/lib64/ladspa/sfeq.so
+/usr/lib64/ladspa/sfeq-%{pluginrev}.so
 /usr/lib/systemd/user/sfeq.service
 /etc/pulse/default_sailfish.pa.d/zz-sfeq.pa
 /etc/pulse/xpolicy.conf.d/sfeq.conf
