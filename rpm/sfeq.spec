@@ -43,6 +43,10 @@ install -D -m 755 %{_sourcedir}/sfeq.so %{buildroot}/usr/lib64/ladspa/sfeq-%{plu
 ln -s sfeq-%{pluginrev}.so %{buildroot}/usr/lib64/ladspa/sfeq.so
 install -D -m 755 %{_sourcedir}/sfeq-session %{buildroot}/usr/libexec/sfeq/sfeq-session
 install -D -m 644 %{_sourcedir}/sfeq.service %{buildroot}/usr/lib/systemd/user/sfeq.service
+install -D -m 755 %{_sourcedir}/sfeq-bt-forget %{buildroot}/usr/libexec/sfeq/sfeq-bt-forget
+install -D -m 644 %{_sourcedir}/sfeq-bt-forget.path %{buildroot}/usr/lib/systemd/system/sfeq-bt-forget.path
+install -D -m 644 %{_sourcedir}/sfeq-bt-forget.service %{buildroot}/usr/lib/systemd/system/sfeq-bt-forget.service
+install -D -m 644 %{_sourcedir}/sfeq-tmpfiles.conf %{buildroot}/usr/lib/tmpfiles.d/sfeq.conf
 install -D -m 644 %{_sourcedir}/zz-sfeq.pa %{buildroot}/etc/pulse/default_sailfish.pa.d/zz-sfeq.pa
 install -D -m 644 %{_sourcedir}/sfeq-policy.conf %{buildroot}/etc/pulse/xpolicy.conf.d/sfeq.conf
 install -D -m 644 %{_sourcedir}/zz-sfeq-voip.conf %{buildroot}/etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf
@@ -86,6 +90,17 @@ fi
 exit 0
 
 %post
+# the helper that makes BlueZ forget a format that froze a device: enabled
+# once, so it stays off if it was switched off later. Before the service,
+# which asks it. BlueZ itself is never restarted.
+systemd-tmpfiles --create /usr/lib/tmpfiles.d/sfeq.conf >/dev/null 2>&1 || :
+systemctl daemon-reload >/dev/null 2>&1 || :
+if [ ! -e /var/lib/sfeq/bt-forget-added ]; then
+    systemctl enable --now sfeq-bt-forget.path >/dev/null 2>&1 || :
+    touch /var/lib/sfeq/bt-forget-added
+else
+    systemctl try-restart sfeq-bt-forget.path >/dev/null 2>&1 || :
+fi
 # daily update check: enabled for every user, started in the running session
 # (it also takes away an update notice right after the update is installed)
 systemctl --global enable %{name}-update.timer >/dev/null 2>&1 || :
@@ -118,6 +133,11 @@ exit 0
 
 %preun
 if [ "$1" -eq 0 ]; then
+    systemctl disable --now sfeq-bt-forget.path >/dev/null 2>&1 || :
+    rm -f /var/lib/sfeq/bt-forget-added
+    rm -rf /run/sfeq/forget /run/sfeq/forgot
+fi
+if [ "$1" -eq 0 ]; then
     if loginctl list-sessions 2>/dev/null | grep -q seat0; then
         systemctl-user stop %{name}-update.timer %{name}-update.service >/dev/null 2>&1 || :
     fi
@@ -145,6 +165,7 @@ fi
 exit 0
 
 %postun
+systemctl daemon-reload >/dev/null 2>&1 || :
 # erase: no Bluetooth HD voice at the next start of the sound service (the
 # running one keeps its setting until the phone restarts). The app-call
 # routing and this package's bluez5_discover_custom.pa are package files
@@ -159,6 +180,10 @@ exit 0
 %dir /usr/libexec/%{name}
 /usr/libexec/%{name}/sfupdate-check
 /usr/libexec/%{name}/sfeq-session
+/usr/libexec/%{name}/sfeq-bt-forget
+/usr/lib/systemd/system/sfeq-bt-forget.path
+/usr/lib/systemd/system/sfeq-bt-forget.service
+/usr/lib/tmpfiles.d/sfeq.conf
 /usr/lib/systemd/user/%{name}-update.service
 /usr/lib/systemd/user/%{name}-update.timer
 %dir /usr/share/sfupdate

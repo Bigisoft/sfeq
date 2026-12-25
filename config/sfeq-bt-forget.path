@@ -1,0 +1,8 @@
+[Unit]
+Description=Requests to forget the last format of a Bluetooth device
+
+[Path]
+DirectoryNotEmpty=/run/sfeq/forget
+
+[Install]
+WantedBy=multi-user.target
