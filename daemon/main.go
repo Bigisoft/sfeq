@@ -884,6 +884,12 @@ func main() {
 		release()
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--diag" {
+		if err := runDiag(); err != nil {
+			log.Fatalf("diagnostic report: %v", err)
+		}
+		return
+	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		log.Fatal(err)
 	}
