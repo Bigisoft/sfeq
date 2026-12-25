@@ -53,6 +53,8 @@ jobs:
           done
           gcc -O2 -Wall -D_DEFAULT_SOURCE -o "$RUNNER_TEMP/two_revisions_test" plugin/two_revisions_test.c -ldl -lm -lpthread
           "$RUNNER_TEMP/two_revisions_test" "$RUNNER_TEMP/sfeq-11111111.so" "$RUNNER_TEMP/sfeq-22222222.so" "$RUNNER_TEMP/sfeq.so"
+      - name: Test the app (ids used where they do not exist)
+        run: python3 app/qml_scope_test.py app/qml/*.qml topmenu/*.qml
       - name: Test the service
         run: |
           cd daemon
