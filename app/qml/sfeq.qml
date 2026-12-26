@@ -93,7 +93,8 @@ ApplicationWindow {
     readonly property string presetName: presetNames[Math.max(0, presetIds.indexOf(preset))]
 
     // What is wrong right now, the most important first: the header shows the
-    // title of the first one, its own page the texts of all.
+    // title of the first one, its own page the texts of all. "name" is a
+    // device's, in front of the title and cut when it is too long.
     readonly property var problems: {
         if (!loaded)
             return []
@@ -111,7 +112,7 @@ ApplicationWindow {
             p.push({ "title": "Paused on this phone", "error": false,
                      "text": "The equalizer is paused on this phone: its sound system does not handle it the way the equalizer needs, so your music plays without it instead of stopping. To help get it working here, run sfeq --diag in the Terminal and share the file it saves." })
         for (var i = 0; i < btSilent.length; i++)
-            p.push({ "title": (btSilent[i].name || "A Bluetooth device") + ": no sound", "error": true, "text": btSilentText(btSilent[i]) })
+            p.push({ "name": btSilent[i].name || "A Bluetooth device", "title": ": no sound", "error": true, "text": btSilentText(btSilent[i]) })
         return p
     }
 

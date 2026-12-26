@@ -72,8 +72,8 @@ Page {
                               verticalCenter: parent.verticalCenter }
                     height: Theme.itemSizeLarge
                     highlightedColor: "transparent"
-                    // a problem whose title says it all has no page
-                    enabled: page.problem !== null && page.problem.text !== ""
+                    // a title that says it all has a page only when it is cut
+                    enabled: page.problem !== null && (page.problem.text !== "" || statusLabel.implicitWidth > statusLine.width - statusName.x)
                     onClicked: eq.openPage("ProblemPage.qml")
 
                     Column {
@@ -87,6 +87,7 @@ Page {
                             font.pixelSize: Theme.fontSizeLarge
                         }
                         Item {
+                            id: statusLine
                             width: parent.width
                             height: statusLabel.height
                             readonly property color textColor: statusItem.highlighted ? Theme.highlightColor
@@ -102,10 +103,20 @@ Page {
                                         + "?" + parent.textColor
                             }
                             Label {
+                                id: statusName
+                                readonly property real room: parent.width - x - (statusArrow.visible ? statusArrow.width : 0)
+                                anchors { left: statusIcon.right; leftMargin: Theme.paddingSmall }
+                                width: Math.min(implicitWidth, Math.max(0, room - statusLabel.implicitWidth))
+                                truncationMode: TruncationMode.Fade
+                                text: page.problem && page.problem.name ? page.problem.name : ""
+                                font.pixelSize: Theme.fontSizeExtraSmall
+                                color: parent.textColor
+                            }
+                            Label {
                                 id: statusLabel
                                 objectName: "statusText"
-                                anchors { left: statusIcon.right; leftMargin: Theme.paddingSmall }
-                                width: Math.min(implicitWidth, parent.width - x - (statusArrow.visible ? statusArrow.width : 0))
+                                anchors.left: statusName.right
+                                width: Math.min(implicitWidth, statusName.room)
                                 truncationMode: TruncationMode.Fade
                                 text: page.problem ? page.problem.title
                                     : eq.onSpeaker ? "Speaker, protection on"

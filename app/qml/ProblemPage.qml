@@ -11,6 +11,7 @@ Page {
 
     allowedOrientations: Orientation.Portrait
 
+    function heading(p) { return p.text ? (p.name || "") + p.title : "Equalizer" }
     function closeWhenSolved() {
         if (status === PageStatus.Active && problems.length === 0)
             pageStack.pop()
@@ -26,17 +27,17 @@ Page {
             id: column
             width: parent.width
 
-            PageHeader { title: page.problems.length > 0 ? page.problems[0].title : "" }
+            PageHeader { title: page.problems.length > 0 ? page.heading(page.problems[0]) : "" }
 
             Repeater {
                 model: page.problems
                 Column {
                     width: column.width
-                    SectionHeader { visible: index > 0; text: modelData.title }
+                    SectionHeader { visible: index > 0; text: page.heading(modelData) }
                     PageText {
                         font.pixelSize: Theme.fontSizeMedium
                         color: modelData.error ? Theme.errorColor : Theme.highlightColor
-                        text: modelData.text
+                        text: modelData.text || modelData.title
                     }
                 }
             }
