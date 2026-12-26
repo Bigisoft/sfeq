@@ -95,6 +95,10 @@ The response curve is drawn on a `Canvas` from the same RBJ formulas the plugin 
 
 `app/qml_test.py` (run in CI) loads the app with stand-ins for Silica and the service (`app/test/imports`), uses every page and checks that the first page does not move and fits the Jolla Phone 2026. `app/qml_scope_test.py` finds names that do not exist where they are used.
 
+### Sound server module (`guard/`, C)
+
+`module-sfeq-guard` runs inside the sound server. When a change of output leaves a music stream without any output (as when a Bluetooth headset answers but its music connection fails), Sailfish's sound server ends as soon as a player asks for its position. The module puts such a stream back on an output; it does nothing in a normal change of output. The service loads it only into the exact build of the sound server it was compared with (`guard/servers`, checked in CI against Jolla's own package), never from a start file, and not again if the sound server ends soon after. `pactl list modules` shows it, and how many streams it put back (`sfeq.guard.rescued`); `pactl unload-module module-sfeq-guard` takes it out until the sound server's next start.
+
 ### Requirements
 
 - Sailfish OS 5.x on aarch64 with PulseAudio 17. The `.pa` file attaches the equalizer to `sink.deep_buffer`, the main media output of current Jolla devices. On a device without it, that load fails harmlessly (`.nofail`) and the service loads the equalizer once on the output it finds at run time instead (see the service section). If there is none, the app says the phone is not supported and the sound is left unchanged. If the phone's audio policy does not put the equalizer's stream in the group `internal`, the service leaves the music alone (compatibility mode) and the app says so. The output the equalizer plays on is read back from the sink's `device.master_device`, so the service never assumes the name.
@@ -104,7 +108,7 @@ The response curve is drawn on a `Canvas` from the same RBJ formulas the plugin 
 
 Equalizer is an RPM (`rpm/sfeq.spec`) built by GitHub Actions (`.github/workflows/rpm.yml`): a pushed version tag builds the plugin for glibc 2.28 with zig (`zig cc -target aarch64-linux-gnu.2.28 -D_DEFAULT_SOURCE -shared -fPIC -O2 -o sfeq.so plugin/sfeq.c -lm -lpthread`), cross-compiles the service (`CGO_ENABLED=0 GOOS=linux GOARCH=arm64`) and runs `rpmbuild --target aarch64` on Ubuntu, then attaches the RPM to the release.
 
-The package installs `/usr/bin/sfeq`, `/usr/lib64/ladspa/sfeq-<revision>.so` with the link `sfeq.so`, `/usr/lib/systemd/user/sfeq-restart-sound.service` (runs only for **Restart sound**), `/usr/lib/systemd/user/sfeq.service` (enabled for all users with `systemctl --global enable` in `%post`, so it can be switched off like any service), `zz-sfeq.pa`, the policy file, the app under `/usr/share/sfeq` and its desktop file, and `/usr/libexec/sfeq/sfeq-session`, which the package scripts use to run the user-side steps in each running session. None of the scripts restarts the sound service, and all of them do nothing when no session runs (as during an OS update):
+The package installs `/usr/bin/sfeq`, `/usr/lib64/ladspa/sfeq-<revision>.so` with the link `sfeq.so`, `/usr/lib/systemd/user/sfeq-restart-sound.service` (runs only for **Restart sound**), `/usr/lib/systemd/user/sfeq.service` (enabled for all users with `systemctl --global enable` in `%post`, so it can be switched off like any service), `zz-sfeq.pa`, `/usr/lib64/pulse-17.0/modules/module-sfeq-guard.so`, the policy file, the app under `/usr/share/sfeq` and its desktop file, and `/usr/libexec/sfeq/sfeq-session`, which the package scripts use to run the user-side steps in each running session. None of the scripts restarts the sound service, and all of them do nothing when no session runs (as during an OS update):
 
 - **Install:** (re)starts the service. The service loads the equalizer into the running sound service (see above). Installing over an older script install removes its copies in `/usr/local` and its wants link and keeps your settings; the old sink keeps playing until the next restart, which loads the plugin from the new path.
 - **Update:** restarts the service with the new version, which loads a changed plugin beside the old one.
@@ -147,4 +151,4 @@ Long-press **Equalizer** in the app grid and tap the **X**, or in the Terminal: 
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Not affiliated with Jolla.
+MIT, see [LICENSE](LICENSE), except the sound server module in `guard/`: it is under the LGPL 2.1 or later, PulseAudio's own licence, see [guard/COPYING](guard/COPYING). Not affiliated with Jolla.

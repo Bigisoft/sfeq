@@ -77,6 +77,15 @@ func changedAt(fi os.FileInfo) time.Time {
 	return fi.ModTime()
 }
 
+// inodeOf is the number of the file on its disk.
+func inodeOf(fi os.FileInfo) (uint64, bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return uint64(st.Ino), true
+}
+
 func installedVersion(path string) (fileVersion, error) {
 	fi, err := os.Stat(path)
 	if err != nil {

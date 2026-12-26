@@ -45,6 +45,9 @@ func setCompat(on bool, group string) bool {
 	case !on && was:
 		log.Printf("compatibility mode off: the equalizer's stream is in policy group \"internal\"")
 	}
+	if on != was {
+		checkGuard()
+	}
 	return on && !was
 }
 

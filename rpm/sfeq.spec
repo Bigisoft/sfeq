@@ -11,7 +11,8 @@ Name:       sfeq
 Version:    %{?ver}%{!?ver:0.0.0}
 Release:    1
 Summary:    Equalizer: 10-band equalizer and sound enhancer for all apps
-License:    MIT
+# the sound server module is under PulseAudio's own licence, the rest is MIT
+License:    MIT and LGPLv2+
 URL:        https://github.com/Bigisoft/sfeq
 # tested with PulseAudio 17 (Sailfish OS 5); older ones handle filter sinks
 # differently when an output goes away
@@ -41,6 +42,8 @@ rm -rf %{buildroot}
 install -D -m 755 %{_sourcedir}/sfeq %{buildroot}/usr/bin/sfeq
 install -D -m 755 %{_sourcedir}/sfeq.so %{buildroot}/usr/lib64/ladspa/sfeq-%{pluginrev}.so
 ln -s sfeq-%{pluginrev}.so %{buildroot}/usr/lib64/ladspa/sfeq.so
+install -D -m 755 %{_sourcedir}/module-sfeq-guard.so %{buildroot}/usr/lib64/pulse-17.0/modules/module-sfeq-guard.so
+install -D -m 644 %{_sourcedir}/COPYING.guard %{buildroot}/usr/share/licenses/sfeq/COPYING.module-sfeq-guard
 install -D -m 755 %{_sourcedir}/sfeq-session %{buildroot}/usr/libexec/sfeq/sfeq-session
 install -D -m 644 %{_sourcedir}/sfeq.service %{buildroot}/usr/lib/systemd/user/sfeq.service
 install -D -m 644 %{_sourcedir}/sfeq-restart-sound.service %{buildroot}/usr/lib/systemd/user/sfeq-restart-sound.service
@@ -197,12 +200,22 @@ exit 0
 
 %postun
 systemctl daemon-reload >/dev/null 2>&1 || :
+# a version without the sound server module took its place (here, not in %%preun: the
+# file is still there then): nobody would unload
+# it then (else the service does, also when the package goes)
+if [ "$1" -ne 0 ] && [ ! -e /usr/lib64/pulse-17.0/modules/module-sfeq-guard.so ]; then
+    for d in /run/user/[0-9]*; do
+        [ -S "$d/pulse/native" ] || continue
+        u=$(getent passwd "${d##*/}" | cut -d: -f1)
+        [ -z "$u" ] || runuser -u "$u" -- env XDG_RUNTIME_DIR="$d" pactl unload-module module-sfeq-guard </dev/null >/dev/null 2>&1 || :
+    done
+fi
 # erase: no Bluetooth HD voice at the next start of the sound service (the
 # running one keeps its setting until the phone restarts). The app-call
 # routing and the link bluez5_discover_custom.pa are package files
 # and are already gone.
 if [ "$1" -eq 0 ]; then
-    rm -f /var/lib/sfeq/route.conf /home/*/.config/sfeq/route-failed
+    rm -f /var/lib/sfeq/route.conf /home/*/.config/sfeq/route-failed /home/*/.config/sfeq/guard.json
     rm -f /var/lib/sfeq/bluez5-hdvoice.pa /home/*/.config/sfeq/hdvoice /home/*/.cache/sfeq/service.log
     echo "$(date +%%s) - /etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf" >> /run/sfeq/replaced 2>/dev/null || :
 fi
@@ -230,6 +243,9 @@ exit 0
 %dir /usr/lib64/ladspa
 /usr/lib64/ladspa/sfeq.so
 /usr/lib64/ladspa/sfeq-%{pluginrev}.so
+/usr/lib64/pulse-17.0/modules/module-sfeq-guard.so
+%dir /usr/share/licenses/sfeq
+%license /usr/share/licenses/sfeq/COPYING.module-sfeq-guard
 /usr/lib/systemd/user/sfeq.service
 /usr/lib/systemd/user/sfeq-restart-sound.service
 /etc/pulse/default_sailfish.pa.d/zz-sfeq.pa

@@ -733,6 +733,7 @@ func release() {
 	findStalled()
 	releaseStreams()
 	passThrough()
+	guardNow(false)
 }
 
 // releaseStreams moves every stream that plays through an equalizer to
@@ -801,18 +802,22 @@ const policyFile = "/etc/pulse/xpolicy.conf.d/sfeq.conf"
 // soundServiceStart is when the running sound service started (its pid
 // file is written then), zero if unknown.
 func soundServiceStart() time.Time {
-	rt := os.Getenv("PULSE_RUNTIME_PATH")
-	if rt == "" {
-		rt = os.Getenv("XDG_RUNTIME_DIR")
-		if rt == "" {
-			rt = filepath.Join("/run/user", strconv.Itoa(os.Getuid()))
-		}
-		rt = filepath.Join(rt, "pulse")
-	}
-	if pid, err := os.Stat(filepath.Join(rt, "pid")); err == nil {
+	if pid, err := os.Stat(filepath.Join(pulseRuntime(), "pid")); err == nil {
 		return pid.ModTime()
 	}
 	return time.Time{}
+}
+
+// pulseRuntime is the folder with the sound service's socket and pid file.
+func pulseRuntime() string {
+	if rt := os.Getenv("PULSE_RUNTIME_PATH"); rt != "" {
+		return rt
+	}
+	rt := os.Getenv("XDG_RUNTIME_DIR")
+	if rt == "" {
+		rt = filepath.Join("/run/user", strconv.Itoa(os.Getuid()))
+	}
+	return filepath.Join(rt, "pulse")
 }
 
 // policyRuleLoaded: the running sound service started after the policy
@@ -861,6 +866,7 @@ func watch() {
 		checkOutput()
 		checkCallMusic()
 		route()
+		checkGuard()     // after route: that tells whether the policy leaves us alone
 		resetHDVoice()   // a (re)started sound service: the audio chip was reset too
 		go applyHDFlag() // probe again if it failed while the sound service was down
 		go checkHDVoice()
