@@ -24,6 +24,9 @@
 //   - The package owns only a link in the policy's folder, to File. Another
 //     version of the package, or none, has no link and so no rule. A link
 //     that leads nowhere is skipped by the policy.
+//   - The equalizer's own stream must be left alone by the policy, or it would
+//     be moved into the equalizer itself. The rule says so again, and there is
+//     none when a rule of the phone could come first.
 //   - File only ever appears complete, and is what Content says now or is
 //     taken away: at every start of the phone and when something it depends
 //     on changes (config/sfeq-route-check.*).
@@ -55,7 +58,11 @@ const (
 	On  = "route-on"
 	Off = "route-off"
 
-	remapStream = "Remapped Stream" // media.name of module-remap-sink's own stream
+	ownStream   = "sfeq-equalizer"  // media.name of the equalizer's own stream
+	remapStream = "Remapped Stream" // and of module-remap-sink's
+	ownRole     = "filter"          // media.role of both
+
+	internalGroup = "internal" // the policy's group that is left alone
 )
 
 // Paths are the files it goes by.
@@ -221,6 +228,58 @@ func isCall(route string) bool {
 	return strings.HasSuffix(route, "forcall") || strings.HasSuffix(route, "foralien")
 }
 
+var streamKeys = []string{"name", "property", "client", "sink", "user", "exe", "group", "flags", "port_if_active", "set-properties"}
+
+// ownStreams: no rule of the phone comes before ours for the own streams of our
+// outputs. The first [stream] rule that fits a stream counts, and one that has
+// its name already is changed instead of a new one added. These streams belong
+// to no program, so rules for one do not fit.
+func (vs variables) ownStreams(secs []section) error {
+	other := errors.New("a rule of the phone may take our own streams")
+	for _, s := range secs {
+		if s.kind != "[stream]" {
+			continue
+		}
+		for _, l := range s.lines {
+			if !slices.Contains(streamKeys, l.key) {
+				return errors.New("a rule for streams with an unknown setting")
+			}
+		}
+		if s.has("exe") || s.has("client") || s.has("user") {
+			continue
+		}
+		var m Match
+		var err error
+		switch {
+		case s.has("name") && s.has("property"):
+			return other // the later one counts: not worth telling
+		case s.has("name"):
+			m.Prop, m.Method = "media.name", "equals"
+			m.Arg, err = vs.value(s.get("name"))
+		case s.has("property"):
+			m, err = vs.match(s.get("property"))
+		default:
+			return other
+		}
+		if err != nil {
+			return err
+		}
+		if m.Prop != "media.name" && m.Prop != "media.role" {
+			continue
+		}
+		if m.Method != "equals" && m.Method != "startswith" {
+			return other
+		}
+		for _, name := range []string{ownStream, remapStream} {
+			byName := m == Match{"media.name", "equals", name}
+			if m.Fits("", map[string]string{"media.name": name, "media.role": ownRole}) && (!byName || s.has("sink")) {
+				return other
+			}
+		}
+	}
+	return nil
+}
+
 // Content is the rule for a phone with these policy files (in the order they
 // are read) and how the phone finds the output of its speaker.
 func Content(texts []string) (string, Match, error) {
@@ -242,7 +301,7 @@ func Content(texts []string) (string, Match, error) {
 	var internal section
 	for _, s := range secs {
 		switch {
-		case s.kind == "[group]" && s.get("name") == "internal":
+		case s.kind == "[group]" && s.get("name") == internalGroup:
 			internal = s
 		case s.kind == "[device]" && s.has("sink") && !s.has("source"):
 			route, err := vars.value(s.get("type"))
@@ -257,6 +316,9 @@ func Content(texts []string) (string, Match, error) {
 	}
 	if internal.get("flags") != "nopolicy" {
 		return "", Match{}, errors.New("no group that is left alone")
+	}
+	if err := vars.ownStreams(secs); err != nil {
+		return "", Match{}, err
 	}
 	speaker, ok := rules["ihf"]
 	if !ok {
@@ -298,6 +360,7 @@ func Content(texts []string) (string, Match, error) {
 			b.WriteString(l.raw + "\n")
 		}
 	}
+	fmt.Fprintf(&b, "\n[stream]\nproperty = media.name@equals:%q\ngroup = %s\n", ownStream, internalGroup)
 	fmt.Fprintf(&b, "\n[stream]\nproperty = media.name@equals:%q\ngroup = %s\n", remapStream, Group)
 	return b.String(), out, nil
 }
@@ -433,8 +496,10 @@ func (p Paths) remove() error {
 	return nil
 }
 
+var createTemp = os.CreateTemp // replaced in a test
+
 // Set writes or removes the rule. It is taken away too when there is none for
-// this phone.
+// this phone or the new one cannot be written.
 func (p Paths) Set(on bool) error {
 	if !on {
 		return p.remove()
@@ -446,7 +511,14 @@ func (p Paths) Set(on bool) error {
 	if have, err := os.ReadFile(p.File); err == nil && string(have) == want {
 		return nil // its time says since when it is there
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(p.File), ".route-*")
+	if err := p.write(want); err != nil {
+		return errors.Join(err, p.remove())
+	}
+	return nil
+}
+
+func (p Paths) write(want string) error {
+	tmp, err := createTemp(filepath.Dir(p.File), ".route-*")
 	if err != nil {
 		return err
 	}

@@ -730,6 +730,7 @@ func soundState() ([]sinkInfo, []input, bool) {
 func release() {
 	releaseHDVoice()
 	clearStandin(liveParkOps(), true)
+	findStalled()
 	releaseStreams()
 	passThrough()
 }
@@ -745,9 +746,7 @@ func releaseStreams() {
 	}
 	sk, ins := parseSinks(out), inputs()
 	stay := placedOn(sk, ins)
-	if leavePlaced(sk, ins) {
-		stay = ""
-	}
+	leavePlaced(sk, ins)
 	var eqs []string
 	for _, k := range sk {
 		if isEqSinkName(k.name) && k.name != stay {

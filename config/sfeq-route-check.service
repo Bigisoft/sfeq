@@ -13,6 +13,8 @@ Type=oneshot
 # none of the outputs that the rule needs
 ExecStart=/bin/sh -c 'grep -qs "^load-module module-remap-sink sink_name=sink.sfeq_last .*sfeq.route=true" /etc/pulse/default_sailfish.pa.d/zz-sfeq.pa || rm -f /var/lib/sfeq/route.conf'
 ExecStart=/usr/libexec/sfeq/sfeq-bt-forget check-route
+# the helper could not run or took too long: no rule is always right
+ExecStopPost=/bin/sh -c '[ "$SERVICE_RESULT" = success ] || rm -f /var/lib/sfeq/route.conf'
 TimeoutStartSec=10
 CapabilityBoundingSet=
 NoNewPrivileges=yes

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -19,6 +20,12 @@ type phoneSound struct {
 	sinks, inputs string
 	moves, loads  []string
 	asked         int // for the rule
+	modules       string
+	noInputs      bool // the sound service does not say
+}
+
+func moduleText(idx int, name string) string {
+	return fmt.Sprintf("Module #%d\n\tName: %s\n\tArgument: \n", idx, name)
 }
 
 func sinkText(idx int, name, module, props string) string {
@@ -56,6 +63,7 @@ func atStart(rule bool) *phoneSound {
 		return s + "\t\tmedia.role = \"filter\"\n"
 	}
 	return &phoneSound{
+		modules: moduleText(2, "module-x") + moduleText(5, "module-ladspa-sink") + moduleText(9, "module-policy-enforcement"),
 		sinks: sinkText(1, "sink.out", "2", sinkOut) + sinkText(3, "sink.sfeq", "5", sinkEq) +
 			sinkText(4, "sink.sfeq_plain", "6", sinkPlain) + sinkText(5, "sink.sfeq_last", "7", sinkPlain),
 		inputs: streamText(1, 1, "5", eqStreamName, "internal") + remap(2, 1, "6") + remap(3, 3, "7"),
@@ -69,7 +77,12 @@ func (p *phoneSound) use(t *testing.T) {
 		case args[0] == "list" && args[1] == "sinks":
 			return p.sinks, nil
 		case args[0] == "list" && args[1] == "sink-inputs":
+			if p.noInputs {
+				return "", errors.New("busy")
+			}
 			return p.inputs, nil
+		case args[0] == "list" && args[1] == "modules":
+			return p.modules, nil
 		case args[0] == "move-sink-input":
 			p.moves = append(p.moves, args[1]+">"+args[2])
 		case args[0] == "load-module":
@@ -258,7 +271,7 @@ func TestRouteWanted(t *testing.T) {
 	good := func() routeState {
 		p := atStart(false)
 		return routeState{want: "rule", out: eqroute.Match{Prop: "droid.output.media", Method: "equals", Arg: "true"},
-			sinks: p.sinks, ins: parseInputs(p.inputs), startsOn: "sink.out"}
+			sinks: p.sinks, ins: parseInputs(p.inputs), startsOn: "sink.out", modules: p.modules}
 	}
 	if !routeWanted(good()) {
 		t.Fatal("a phone it is for")
@@ -272,6 +285,8 @@ func TestRouteWanted(t *testing.T) {
 		"the equalizer plays elsewhere":     func(s *routeState) { s.sinks = strings.ReplaceAll(s.sinks, "sink.out\"", "sink.two\"") },
 		"its stream is not left alone":      func(s *routeState) { s.ins[0].props["policy.group"] = "othermedia" },
 		"another output comes first for it": func(s *routeState) { s.sinks = sinkText(0, "sink.first", "1", sinkOut) + s.sinks },
+		"the start file does not work here": func(s *routeState) { s.modules = moduleText(4, "module-policy-enforcement") },
+		"no policy":                         func(s *routeState) { s.modules = "" },
 		"the phone's output is not there":   func(s *routeState) { s.out.Arg = "false" },
 	} {
 		s := good()
@@ -330,6 +345,129 @@ func TestMendRoute(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(routeBad); strings.TrimSpace(string(b)) != ruleSum("rule") {
 		t.Errorf("not noted: %q", b)
+	}
+}
+
+// helper answers one request as the root helper does.
+func helper(name string, do func()) chan bool {
+	done := make(chan bool, 1)
+	go func() {
+		for i := 0; i < 100; i++ {
+			if os.Remove(filepath.Join(hdAskDir, name)) == nil {
+				do()
+				done <- true
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		done <- false
+	}()
+	return done
+}
+
+func TestAskRouteWritesOnce(t *testing.T) {
+	d := t.TempDir()
+	oldPaths, oldBad, oldAsk, oldWant, oldArgs := routePaths, routeBad, hdAskDir, routeWant, startArgs
+	defer func() {
+		routePaths, routeBad, hdAskDir, routeWant, startArgs = oldPaths, oldBad, oldAsk, oldWant, oldArgs
+	}()
+	routePaths = eqroute.Paths{File: filepath.Join(d, "route.conf")}
+	routeBad, hdAskDir = filepath.Join(d, "failed"), filepath.Join(d, "ask")
+	routeWant = func() (string, eqroute.Match, error) {
+		return "rule", eqroute.Match{Prop: "droid.output.media", Method: "equals", Arg: "true"}, nil
+	}
+	startArgs = func() []string { return []string{"module-ladspa-sink", "sink_master=sink.out"} }
+	if err := os.Mkdir(hdAskDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	p := atStart(false)
+	p.use(t)
+	write := func() { _ = os.WriteFile(routePaths.File, []byte("rule"), 0644) }
+	done := helper(eqroute.On, write)
+	askRoute()
+	if !<-done {
+		t.Fatal("not asked for")
+	}
+	askRoute()
+	if l, _ := os.ReadDir(hdAskDir); len(l) != 0 {
+		t.Errorf("asked again for the same rule: %v", l)
+	}
+	// it failed at a start: taken away, also when there is no equalizer
+	if err := os.WriteFile(routeBad, []byte(ruleSum("rule")+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	p.sinks = sinkText(1, "sink.out", "2", sinkOut)
+	looks.reset(time.Now)
+	done = helper(eqroute.Off, func() { _ = os.Remove(routePaths.File) })
+	askRoute()
+	if !<-done {
+		t.Error("a rule that failed stays")
+	}
+}
+
+func TestWatchdogWithTheEqualizerOff(t *testing.T) {
+	for _, rule := range []bool{true, false} {
+		p := atStart(rule)
+		p.inputs = strings.Replace(p.inputs, "Corked: no", "Corked: yes", 1) + streamText(10, 3, "", "song", "player")
+		p.use(t)
+		now := time.Now()
+		looks.reset(func() time.Time { return now })
+		setEnabled(false)
+		watchdog()
+		p.want(t, "seen once")
+		now = now.Add(stallConfirm + time.Second)
+		watchdog()
+		if rule {
+			p.want(t, "seen again", "10>sink.out")
+		} else {
+			p.want(t, "nothing plays there by the policy")
+		}
+	}
+}
+
+// --release is a program of its own and knows nothing the service saw.
+func TestReleaseTakesMusicOffAStalledEqualizer(t *testing.T) {
+	was := stallWait
+	stallWait = func() {}
+	defer func() { stallWait = was }()
+	for _, stalled := range []bool{true, false} {
+		p := atStart(true)
+		if stalled {
+			p.inputs = strings.Replace(p.inputs, "Corked: no", "Corked: yes", 1)
+		}
+		p.inputs += streamText(10, 3, "", "song", "player")
+		p.use(t)
+		findStalled()
+		releaseStreams()
+		if stalled {
+			p.want(t, "stalled", "10>sink.out")
+		} else {
+			p.want(t, "it plays")
+		}
+	}
+}
+
+func TestNoSecondEqualizerBesideTheOneMusicStartsOn(t *testing.T) {
+	d := t.TempDir()
+	t.Setenv("PULSE_RUNTIME_PATH", d)
+	oldArgs := startArgs
+	oldRev, oldTry := pluginRev, lastLoadTry
+	defer func() { startArgs, pluginRev, lastLoadTry = oldArgs, oldRev, oldTry; oldPlugin.Store(false) }()
+	pluginRev, lastLoadTry = "00000001", time.Time{}
+	startArgs = func() []string { return []string{"module-ladspa-sink", "sink_master=sink.out"} }
+	p := atStart(true) // its plugin has no revision: an older one
+	p.use(t)
+	ensureSink()
+	if len(p.loads) != 0 || !oldPlugin.Load() {
+		t.Errorf("loads %v, told %v", p.loads, oldPlugin.Load())
+	}
+	oldPlugin.Store(false)
+	lastLoadTry = time.Time{}
+	p.noInputs = true
+	looks.reset(time.Now)
+	ensureSink()
+	if len(p.loads) != 0 || !lastLoadTry.IsZero() {
+		t.Errorf("the sound service did not say: loads %v", p.loads)
 	}
 }
 

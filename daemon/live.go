@@ -474,14 +474,19 @@ func ensureSink() {
 			return
 		}
 	}
-	if placedOn(sk, inputs()) != "" {
+	insOut, err := looks.list("sink-inputs")
+	if err != nil {
+		return // whether the policy starts music there or a call runs is not known
+	}
+	ins := parseInputs(insOut)
+	if placedOn(sk, ins) != "" {
 		// the policy starts music on this one until the sound service starts
 		// again; it keeps working with the version from before the update
 		oldPlugin.Store(true)
 		return
 	}
 	st := soundServiceStart()
-	if st.Equal(lastLoadTry) || loadArgs() == nil || callRunning(inputs()) {
+	if st.Equal(lastLoadTry) || startArgs() == nil || callRunning(ins) {
 		return
 	}
 	id, ok, sure := liveIdentity()
@@ -522,5 +527,6 @@ func ensureSink() {
 	unsupported.Store(false)
 	oldPlugin.Store(false)
 	setMaster(m)
+	askRouteSoon()
 	resetRouting() // streams already on the older one move over too
 }

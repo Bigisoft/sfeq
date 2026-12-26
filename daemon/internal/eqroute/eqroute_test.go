@@ -1,8 +1,10 @@
 package eqroute
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -92,6 +94,10 @@ sink   = sink.null
 source = source.null.monitor
 
 [stream]
+property = media.name@equals:"sfeq-equalizer"
+group = internal
+
+[stream]
 property = media.name@equals:"Remapped Stream"
 group = sfeqroute
 `
@@ -138,6 +144,92 @@ func TestContentRefusesWhatItDoesNotKnow(t *testing.T) {
 		if text, _, err := Content(files(conf)); err == nil {
 			t.Errorf("%s: got a rule\n%s", name, text)
 		}
+	}
+}
+
+// The policy takes the first [stream] rule that fits, and a later rule for the
+// same name only changes the group of that one. Were the equalizer's own stream
+// in a group with an output, the policy would move it into the equalizer.
+func TestOwnStreamsMustBeLeftAlone(t *testing.T) {
+	stream := func(s string) string { return mainConf + "[stream]\n" + s + "\ngroup = player\n" }
+	for name, s := range map[string]string{
+		"of a program":           "exe = x",
+		"of a program, any name": "exe = x\nproperty = media.name@matches:.*",
+		"of a client":            "client = x",
+		"of a user":              "user = 0",
+		"another name":           `name = "output of sink."`,
+		"another start":          `property = media.name@startswith:"Simultaneous output on"`,
+		"another property":       `property = event.id@matches:"x"`,
+		"another role":           `property = media.role@equals:"x"`,
+		"ours, redefined":        `property = media.name@equals:"sfeq-equalizer"`,
+	} {
+		if _, _, err := Content(files(stream(s))); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, s := range map[string]string{
+		"everything":        "flags = x",
+		"the start of it":   `property = media.name@startswith:"sfeq"`,
+		"the plain outputs": `property = media.name@startswith:"Remapped"`,
+		"a pattern":         `property = media.name@matches:"x"`,
+		"its role":          `property = media.role@equals:"filter"`,
+		"by a variable":     "property = $media_role@equals:$f\n[variable]\nmedia_role = media.role\nf = filter\n[stream]\nexe=x",
+		"on one output":     "sink = x\nproperty = media.name@equals:\"sfeq-equalizer\"",
+		"unknown setting":   "exe = x\nthing = y",
+	} {
+		if _, _, err := Content(files(stream(s))); err == nil {
+			t.Errorf("%s: not noticed", name)
+		}
+	}
+}
+
+// The files of the package fit together: what the rule needs is in the start
+// file, in the words that the check without the helper looks for.
+func TestTheFilesOfThePackage(t *testing.T) {
+	read := func(f string) string {
+		b, err := os.ReadFile(filepath.Join("..", "..", "..", filepath.FromSlash(f)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.ReplaceAll(string(b), "\r\n", "\n")
+	}
+	pa := read("config/zz-sfeq.pa")
+	if err := startFiles(system, pa); err != nil {
+		t.Errorf("start file: %v", err)
+	}
+	for _, s := range []string{MainSink, PlainSink, LastSink} {
+		if !regexp.MustCompile(`(?m)^load-module .* sink_name=` + regexp.QuoteMeta(s) + ` .*` + regexp.QuoteMeta(Property) + `=true`).MatchString(pa) {
+			t.Errorf("%s is not loaded with the property", s)
+		}
+	}
+	for _, f := range []string{"config/sfeq-route-check.service", "rpm/sfeq.spec"} {
+		m := regexp.MustCompile(`grep -qs ["']([^"']+)["']`).FindAllStringSubmatch(read(f), -1)
+		if len(m) == 0 {
+			t.Errorf("%s: no check", f)
+		}
+		for _, x := range m {
+			if !regexp.MustCompile("(?m)" + x[1]).MatchString(pa) {
+				t.Errorf("%s: %s is not in the start file", f, x[1])
+			}
+		}
+	}
+	if text, _, err := Content(files(mainConf, read("config/sfeq-policy.conf"))); err != nil {
+		t.Errorf("with our policy file: %v", err)
+	} else if alone, _, _ := Content(files(mainConf)); text != alone {
+		t.Error("our policy file changes the rule")
+	}
+}
+
+func TestARuleThatCannotBeWrittenLeavesNoOldOne(t *testing.T) {
+	p := phone(t)
+	if err := os.WriteFile(p.File, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	was := createTemp
+	createTemp = func(string, string) (*os.File, error) { return nil, errors.New("no space") }
+	defer func() { createTemp = was }()
+	if err := p.Set(true); err == nil || there(p) {
+		t.Errorf("%v, there %v", err, there(p))
 	}
 }
 

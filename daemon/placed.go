@@ -14,7 +14,9 @@ package main
 // sound service for it. What tells that the rule is in use is the policy group
 // of the plain outputs' own streams, which only the rule gives. Then:
 //   - nothing on these outputs is moved, except away from an equalizer that
-//     cannot be used, and the voice of an app call;
+//     cannot be used, and the voice of an app call. The rule is for every
+//     group the policy routes there, so besides music and games also tones of
+//     the phone app and sounds without a group of their own go through it;
 //   - "off" is the plugin passing the sound on unchanged. That also goes for
 //     the end of the service and the removal of the package;
 //   - a new plugin is used from the next start of the sound service.
@@ -26,9 +28,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"sfeq/internal/eqroute"
 )
@@ -58,23 +63,45 @@ func routeInUse(sk []sinkInfo, ins []input) bool {
 	return false
 }
 
-// leavePlaced takes off that equalizer what must not play there, and says
-// whether that is everything: its own stream is not left alone by the policy,
-// or it stalled. Calls are never changed by the equalizer: the voice of an app
-// call can start there, before the policy knows of the call. routeMu is held.
-func leavePlaced(sk []sinkInfo, ins []input) bool {
+// leavePlaced takes off that equalizer what must not play there: everything if
+// its own stream is not left alone by the policy or it stalled, else the voice
+// of an app call. Calls are never changed by the equalizer, and that voice can
+// start there before the policy knows of the call. routeMu is held.
+func leavePlaced(sk []sinkInfo, ins []input) {
 	n := placedOn(sk, ins)
 	if n == "" {
-		return false
+		return
 	}
 	eq, _ := findSink(sk, n)
-	if name, _ := chooseEq([]sinkInfo{eq}, ins, pausedEq); name == "" || compat.Load() {
-		releaseFrom(sk, ins, []string{n})
-		return true
+	if name, _ := chooseEq([]sinkInfo{eq}, ins, pausedEq); name != "" && !compat.Load() {
+		ins = slices.DeleteFunc(slices.Clone(ins), func(in input) bool { return in.props["policy.group"] != "aliencall" })
 	}
-	voice := slices.DeleteFunc(slices.Clone(ins), func(in input) bool { return in.props["policy.group"] != "aliencall" })
-	releaseFrom(sk, voice, []string{n})
-	return false
+	releaseFrom(sk, ins, []string{n})
+}
+
+// findStalled is for --release, which does not know what the service saw: like
+// the watchdog it looks twice. An equalizer that stalled is not left with music
+// on it.
+func findStalled() {
+	stalled := func() []string {
+		sk, ins, ok := soundState()
+		if !ok || placedOn(sk, ins) == "" {
+			return nil
+		}
+		return stalledEqs(sk, ins)
+	}
+	first := stalled()
+	if len(first) == 0 {
+		return
+	}
+	stallWait()
+	looks.stale("sinks")
+	looks.stale("sink-inputs")
+	for _, n := range stalled() {
+		if slices.Contains(first, n) {
+			pausedEq[n] = true
+		}
+	}
 }
 
 // passThrough makes the plugin pass the sound on unchanged, for the time
@@ -106,6 +133,9 @@ var (
 	routeBad   = filepath.Join(dir, "route-failed")
 	// not at once: the caller may hold routeMu, and the helper takes its time
 	askRouteSoon = func() { go askRoute() }
+	routeWant    = func() (string, eqroute.Match, error) { return routePaths.Want() }
+	startArgs    = loadArgs
+	stallWait    = func() { time.Sleep(stallConfirm) }
 )
 
 // routeState is what the decision goes by.
@@ -117,16 +147,41 @@ type routeState struct {
 	startsOn string // the output the equalizer gets at the start of the sound service
 	failed   bool   // this rule did not work here before
 	compat   bool   // compatibility mode (policy.go)
+	modules  string // pactl list modules
+}
+
+var reModuleHead = regexp.MustCompile(`(?m)^Module #(\d+)\n\s+Name: (\S+)`)
+
+// startFileWorks: the running sound service loaded one of our outputs from the
+// start file, before the policy. So at that point of the start there is an
+// output of the phone, which the plain ones need, and they will be there at the
+// next start too. The numbers of the modules go up.
+func startFileWorks(modules string, sk []sinkInfo) bool {
+	policy := -1
+	for _, m := range reModuleHead.FindAllStringSubmatch(modules, -1) {
+		if m[2] == "module-policy-enforcement" {
+			policy, _ = strconv.Atoi(m[1])
+			break
+		}
+	}
+	return slices.ContainsFunc(sk, func(s sinkInfo) bool {
+		n, err := strconv.Atoi(s.module)
+		return err == nil && n < policy && (s.route || isMainEq(s.name))
+	})
 }
 
 // routeWanted: the rule is right for this phone. The equalizer must play on
 // the output that the phone's rules use for the speaker, now and after the
-// next start, and its own stream must be left alone.
+// next start, its own stream must be left alone, and our start file must have
+// worked on this phone.
 func routeWanted(st routeState) bool {
 	if st.want == "" || st.failed || st.compat {
 		return false
 	}
 	sk := parseSinks(st.sinks)
+	if !startFileWorks(st.modules, sk) {
+		return false
+	}
 	out := ""
 	for _, s := range sinkProps(st.sinks) {
 		if st.out.Fits(s.name, s.props) {
@@ -198,18 +253,23 @@ func askRoute() {
 	if err != nil {
 		return
 	}
-	if len(mainEqs(parseSinks(out))) == 0 {
+	mods, err := looks.list("modules")
+	if err != nil {
+		return
+	}
+	was, _ := os.ReadFile(routeBad)
+	failed := func(rule string) bool { return strings.TrimSpace(string(was)) == ruleSum(rule) }
+	have, err := os.ReadFile(routePaths.File)
+	there := err == nil
+	if len(mainEqs(parseSinks(out))) == 0 && !(there && failed(string(have))) {
 		return // nothing is known yet
 	}
-	want, m, err := routePaths.Want()
+	want, m, err := routeWant()
 	if err != nil {
 		log.Printf("no rule for where music starts: %v", err)
 	}
-	was, _ := os.ReadFile(routeBad)
-	st := routeState{want: want, out: m, sinks: out, ins: parseInputs(insOut), startsOn: argOf(loadArgs(), "sink_master"),
-		failed: want != "" && strings.TrimSpace(string(was)) == ruleSum(want), compat: compat.Load()}
-	have, err := os.ReadFile(routePaths.File)
-	there := err == nil
+	st := routeState{want: want, out: m, sinks: out, ins: parseInputs(insOut), startsOn: argOf(startArgs(), "sink_master"),
+		failed: want != "" && failed(want), compat: compat.Load(), modules: mods}
 	switch {
 	case routeWanted(st):
 		if there && string(have) == want {
