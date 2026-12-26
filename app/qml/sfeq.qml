@@ -5,7 +5,12 @@ import Nemo.DBus 2.0
 
 ApplicationWindow {
     id: app
-    ConfigurationValue { id: updateChecks; key: "/apps/sfupdate/enabled"; defaultValue: true }
+    ConfigurationValue { id: checksValue; key: "/apps/sfupdate/enabled"; defaultValue: true }
+    ConfigurationValue { id: availableValue; key: "/apps/sfupdate/available/sfeq"; defaultValue: "" }
+    readonly property bool updateChecks: checksValue.value !== false
+    // the newer version to tell about, "": none
+    readonly property string newVersion: updateChecks && availableValue.value ? availableValue.value : ""
+    function setUpdateChecks(on) { checksValue.value = on }
 
     property bool eqOn: false
     property real preamp: 0
@@ -40,22 +45,32 @@ ApplicationWindow {
     // { addr, name, codecNow, kbps, level, choice, reason, slowRadio,
     //   levels: [{ id, kbps, state }] }, the levels it can be asked for
     property var btDev: null
-    // connected devices without a music channel: { name, working }
+    // connected devices no sound can go to: { addr, name, working }
     property var btSilent: []
     property real stereoWidth: 0
     property real bass: 0
     property real loudness: 0
     property string enhancer: "off"
-    property bool showBands: false
+
+    // Every output keeps its own sound. The settings above are those of the
+    // one in use: its key ("speaker", "wired" or a Bluetooth address).
+    property string output: ""
+    // all of them from the service: { key, kind, name, connected, and the
+    // battery (a list of { part, level }, only when it is known), and the
+    // sound: preamp, gains, preset, custom, width, bass, loudness, enhancer,
+    // noBtProtect }
+    property var outputs: []
+    readonly property var otherKeys: outputs.map(function (o) { return o.key }).filter(function (k) { return k !== output })
 
     readonly property var enhancerIds: ["off", "music", "movie", "voice", "custom"]
     readonly property var enhancerNames: ["Off", "Music", "Movie", "Voice", "Custom"]
+    // on the first page; the enhancer's own page has the settings below
     readonly property var enhancerHints: ({
         "off": "Sound as recorded.",
         "music": "Wider stereo, fuller bass and a little extra loudness.",
         "movie": "Big and wide, with deep bass and clearer dialogue at low volume.",
         "voice": "Keeps speech clear and even, for podcasts and audiobooks.",
-        "custom": "Your own mix of the three settings below."
+        "custom": "Your own mix of the three settings under Adjust."
     })
     readonly property var enhancerPresets: ({
         "off":   [0, 0, 0],
@@ -87,6 +102,38 @@ ApplicationWindow {
     readonly property bool needsHeadroom: eqOn && maxBoost + preamp > 3
     readonly property string presetName: presetNames[Math.max(0, presetIds.indexOf(preset))]
 
+    // What is wrong right now, the most important first: the header shows the
+    // title of the first one, its own page the texts of all. "name" is a
+    // device's, in front of the title and cut when it is too long.
+    readonly property var problems: {
+        if (!loaded)
+            return []
+        if (!serviceUp)
+            return [{ "title": "The equalizer service is not running.", "text": "", "error": true }]
+        var p = []
+        if (!eqLoaded)
+            p.push(unsupported ? { "title": "Not supported", "error": true,
+                                   "text": "This phone is not supported: the equalizer could not find the phone's sound output, so your sound stays unchanged." }
+                 : needsRestart ? { "title": "Restart the phone once", "error": true,
+                                    "text": "This phone's sound system has to read the equalizer's settings first, and does that only when it starts. Restart the phone once; your settings are kept and apply from then on." }
+                                : { "title": "Not loaded yet", "error": true,
+                                    "text": "The equalizer is not loaded yet. If this stays, it starts with the next restart of the phone." })
+        else if (compat)
+            p.push({ "title": "Paused on this phone", "error": false,
+                     "text": "The equalizer is paused on this phone: its sound system does not handle it the way the equalizer needs, so your music plays without it instead of stopping. To help get it working here, run sfeq --diag in the Terminal and share the file it saves." })
+        for (var i = 0; i < btSilent.length; i++)
+            p.push({ "name": btSilent[i].name || "A Bluetooth device", "title": ": no sound", "error": true, "text": btSilentText(btSilent[i]) })
+        return p
+    }
+
+    // parts of an update the running sound system could not take
+    readonly property string oldPluginText: serviceUp && eqLoaded && oldPlugin
+        ? "The equalizer keeps working with the version from before the update; the new one starts with the next restart of the phone." : ""
+    readonly property string callRulesText: !serviceUp ? ""
+        : callRules === "missing" ? "The better sound for calls in Android apps (Discord, Teams, ...) starts with the next restart of the phone. Everything else works now."
+        : callRules === "old" ? "Calls in Android apps (Discord, Teams, ...) keep the sound setup from before the update until the next restart of the phone."
+        : callRules === "unknown" ? "Calls in Android apps (Discord, Teams, ...) may use an older sound setup until the next restart of the phone." : ""
+
     DBusInterface {
         id: svc
         service: "org.sfeq"
@@ -94,16 +141,44 @@ ApplicationWindow {
         iface: "org.sfeq"
         signalsEnabled: true
         function callChanged(on) { app.appCall = on; app.refreshStatus() }
+        // also while the app is in the background, for its cover
+        function outputChanged() { app.refreshStatus() }
+    }
+
+    function readSound(s) {
+        preamp = s.preamp
+        gains = s.gains
+        preset = s.preset || "flat"
+        custom = s.custom || null
+        btProtect = !s.noBtProtect
+        stereoWidth = s.width || 0
+        bass = s.bass || 0
+        loudness = s.loudness || 0
+        enhancer = s.enhancer || "off"
+    }
+
+    // the output in use, with its sound when it is another one than before
+    function readOutput(s) {
+        var now = s.output || ""
+        if (now !== output) {
+            // what was changed just before still belongs to the old one
+            if (sendTimer.running) {
+                sendTimer.stop()
+                sendNow()
+            }
+            readSound(s)
+            output = now
+        }
+        outputs = s.outputs || []
     }
 
     function load() {
         svc.typedCall("State", [], function (json) {
             var s = JSON.parse(json)
             eqOn = s.enabled
-            preamp = s.preamp
-            gains = s.gains
-            preset = s.preset || "flat"
-            custom = s.custom || null
+            readSound(s)
+            output = s.output || ""
+            outputs = s.outputs || []
             eqLoaded = s.active
             unsupported = s.unsupported === true
             needsRestart = s.restart === true
@@ -112,7 +187,6 @@ ApplicationWindow {
             compat = s.compat === true
             onSpeaker = s.speaker !== false
             onBluetooth = s.bluetooth === true
-            btProtect = !s.noBtProtect
             hdVoice = s.hdVoice === true
             hdVoicePending = s.hdVoicePending === true
             hdVoiceRefused = s.hdVoiceRefused === true
@@ -122,10 +196,6 @@ ApplicationWindow {
             appCallMic = s.appCallMic || ""
             btDev = s.btDevice || null
             btSilent = s.btSilent || []
-            stereoWidth = s.width || 0
-            bass = s.bass || 0
-            loudness = s.loudness || 0
-            enhancer = s.enhancer || "off"
             serviceUp = true
             settingsOk = true
             loaded = true
@@ -149,11 +219,13 @@ ApplicationWindow {
             appCall = s.appCall === true
             btDev = s.btDevice || null
             btSilent = s.btSilent || []
-            if (!callMusicDragging && typeof s.callMusicLevel === "number")
+            if (!callMusicDragging && !callMusicTimer.running && typeof s.callMusicLevel === "number")
                 callMusicLevel = s.callMusicLevel
             serviceUp = true
             // the service came up after the app: read its settings now
-            if (!settingsOk)
+            if (settingsOk)
+                readOutput(s)
+            else
                 load()
         }, function () { serviceUp = false })
     }
@@ -174,15 +246,110 @@ ApplicationWindow {
     Timer {
         id: sendTimer
         interval: 80
-        onTriggered: {
-            var s = { "enabled": app.eqOn, "preamp": app.preamp, "gains": app.gains, "preset": app.preset,
-                      "width": app.stereoWidth, "bass": app.bass, "loudness": app.loudness, "enhancer": app.enhancer,
-                      "noBtProtect": !app.btProtect, "hdVoice": app.hdVoice,
-                      "appCallMic": app.appCallMic }
-            if (app.custom)
-                s.custom = app.custom
-            svc.typedCall("Set", [{ "type": "s", "value": JSON.stringify(s) }])
+        onTriggered: app.sendNow()
+    }
+    function sendNow() {
+        var s = { "enabled": app.eqOn, "preamp": app.preamp, "gains": app.gains, "preset": app.preset,
+                  "width": app.stereoWidth, "bass": app.bass, "loudness": app.loudness, "enhancer": app.enhancer,
+                  "noBtProtect": !app.btProtect, "hdVoice": app.hdVoice,
+                  "appCallMic": app.appCallMic }
+        if (app.output)
+            s.output = app.output
+        if (app.custom)
+            s.custom = app.custom
+        svc.typedCall("Set", [{ "type": "s", "value": JSON.stringify(s) }])
+    }
+
+    // ---- the outputs
+
+    // one of them; the one in use with what is set right now
+    function outputOf(key) {
+        var o = outputs.filter(function (x) { return x.key === key })[0]
+                || { "key": key, "kind": onSpeaker ? "speaker" : onBluetooth ? "bluetooth" : "wired", "connected": key === output }
+        if (key !== output)
+            return o
+        return { "key": key, "kind": o.kind, "name": o.name, "connected": true, "battery": o.battery,
+                 "preamp": preamp, "gains": gains, "preset": preset, "custom": custom, "noBtProtect": !btProtect,
+                 "width": stereoWidth, "bass": bass, "loudness": loudness, "enhancer": enhancer }
+    }
+
+    function outputName(key) {
+        var o = outputOf(key)
+        return o.kind === "speaker" ? "Phone speaker" : o.kind === "wired" ? "Wired headphones"
+             : o.name || (btDev && (btDev.addr === key || key === "") ? btDev.name : "") || "Bluetooth device"
+    }
+
+    // "80%", or all of them: "left 80%, right 90%, case 50%"; "": not known
+    function batteryList(list) {
+        return list.map(function (b) { return (b.part ? b.part + " " : "") + b.level + "%" }).join(", ")
+    }
+    function batteries(key) { return serviceUp && outputOf(key).battery || [] }
+    function batteryText(key) { return batteryList(batteries(key)) }
+
+    // the entry of a device no sound can go to, null: there is none
+    function silentOf(key) {
+        var l = btSilent.filter(function (d) { return d.addr === key })
+        return l.length > 0 ? l[0] : null
+    }
+
+    // "Rock, enhancer Music, Standard quality"
+    function soundText(key) {
+        if (silentOf(key))
+            return "Connected, but no sound can go to it"
+        var o = outputOf(key)
+        var t = presetNames[Math.max(0, presetIds.indexOf(o.preset))] + ", enhancer " + enhancerNames[Math.max(0, enhancerIds.indexOf(o.enhancer))]
+        var b = batteryText(key)
+        if (b)
+            t += ", battery " + b
+        if (btDev && btDev.addr === key)
+            t += ", " + btLevelName(btDev.codecNow) + " quality"
+        return t + (o.kind === "bluetooth" && o.noBtProtect ? ", protection off" : "")
+    }
+
+    function pickPreset(key, id) {
+        if (key === output) {
+            applyPreset(id)
+            return
         }
+        var o = outputOf(key)
+        setSound(key, { "preset": id, "gains": (id === "custom" ? o.custom || o.gains : presets[id]).slice() })
+    }
+
+    function pickEnhancer(key, id) {
+        if (key === output) {
+            applyEnhancer(id)
+            return
+        }
+        var p = enhancerPresets[id]
+        setSound(key, p ? { "enhancer": id, "width": p[0], "bass": p[1], "loudness": p[2] } : { "enhancer": id })
+    }
+
+    function setProtect(key, on) {
+        if (key === output) {
+            btProtect = on
+            send()
+        } else {
+            setSound(key, { "noBtProtect": !on })
+        }
+    }
+
+    // changes a part of the sound of an output that is not in use
+    function setSound(key, change) {
+        outputs = outputs.map(function (o) {
+            if (o.key !== key)
+                return o
+            var n = {}
+            for (var i in o) n[i] = o[i]
+            for (var j in change) n[j] = change[j]
+            return n
+        })
+        svc.typedCall("SetSound", [{ "type": "s", "value": key }, { "type": "s", "value": JSON.stringify(change) }],
+                      function () { app.refreshStatus() }, function () { app.refreshStatus() })
+    }
+
+    function forgetSound(key) {
+        svc.typedCall("ForgetSound", [{ "type": "s", "value": key }],
+                      function () { app.refreshStatus() }, function () { app.refreshStatus() })
     }
 
     readonly property var btLevelIds: ["sbc", "sbc_xq_453", "sbc_xq_552"]
@@ -234,14 +401,22 @@ ApplicationWindow {
         return t
     }
 
-    // devices that are connected but have no music channel
-    function btSilentText() {
-        return btSilent.map(function (d) {
-            var n = d.name || "A Bluetooth device"
-            return n + " is connected, but its music channel is not: no sound can go to it. "
-                   + (d.working ? "Trying to get it back, this can take a minute."
-                                : "Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). Only if that does not help, remove the device in the Bluetooth settings and pair it again.")
-        }).join("\n")
+    // a device that is connected, but no sound can go to it
+    function btSilentText(d) {
+        var here = onBluetooth ? outputName(output) : onSpeaker ? "the phone's speaker" : "the wired headphones"
+        return (d.name || "A Bluetooth device") + " is connected, but its music channel does not work: no sound can go to it. "
+               + (d.addr && d.addr === output ? "" : "Music plays on " + here + " instead. ")
+               + (d.working ? "Trying to get it back, this can take a minute."
+                            : "Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). If that does not help, restart the phone. As the last resort, remove the device in the Bluetooth settings and pair it again.")
+    }
+
+    // why the quality of a device cannot be shown
+    function noQualityText(key) {
+        return silentOf(key) ? "Its Bluetooth quality can be chosen when its music channel works again."
+             : outputOf(key).linked ? "Its Bluetooth quality can be chosen when music goes to it."
+             : !outputOf(key).connected ? "Connect it to choose its Bluetooth quality."
+             : btDev ? "Its Bluetooth quality can be chosen when music goes to it. Now it goes to " + (btDev.name || "another Bluetooth device") + "."
+                     : "Its Bluetooth quality is not known yet. That takes a few seconds after connecting, and does not work during a call."
     }
 
     function showBtDevLevel(id) {
@@ -276,6 +451,14 @@ ApplicationWindow {
     function sendBtDevCodec(addr, id) {
         svc.typedCall("SetBtDeviceCodec", [{ "type": "s", "value": addr }, { "type": "s", "value": id }],
                       function () { app.refreshStatus() }, function () { app.refreshStatus() })
+    }
+
+    // a level the user tapped
+    function pickBtLevel(id) {
+        if (btDev && id === btDev.level)
+            keepBtLevel(id)
+        else
+            setBtDevCodec(id)
     }
 
     // before a level that did not work on the device, or may not
@@ -340,458 +523,36 @@ ApplicationWindow {
     }
 
     function toggle() { eqOn = !eqOn; send() }
+    function setPreamp(v) { preamp = v; send() }
+    function lowerPreamp() { setPreamp(Math.max(-12, -Math.ceil(maxBoost))) }
+    function resetAll() { preamp = 0; applyEnhancer("off"); applyPreset("flat") }
+    function setHdVoice(on) { hdVoice = on; send(); pendingCheck.restart() }
+    Timer { id: pendingCheck; interval: 600; onTriggered: app.refreshStatus() }
+    function setAppCallMic(id) {
+        if (settingsOk && id !== appCallMic) { appCallMic = id; send() }
+    }
+
+    // sent at most every 120 ms while the slider is dragged
+    function setCallMusic(v) {
+        callMusicLevel = v
+        if (!callMusicTimer.running)
+            callMusicTimer.start()
+    }
+    Timer {
+        id: callMusicTimer
+        interval: 120
+        onTriggered: svc.typedCall("SetCallMusic", [{ "type": "i", "value": app.callMusicLevel }])
+    }
+
+    function openPage(page, more) {
+        var p = more || {}
+        p.eq = app
+        pageStack.push(Qt.resolvedUrl(page), p)
+    }
 
     Component.onCompleted: load()
 
-    initialPage: Component {
-        Page {
-            allowedOrientations: Orientation.Portrait
-
-            SilicaFlickable {
-                id: flick
-                anchors.fill: parent
-                contentHeight: column.height + Theme.paddingLarge
-
-                PullDownMenu {
-                    MenuItem {
-                        text: "Reset everything"
-                        onClicked: { app.preamp = 0; app.applyEnhancer("off"); app.applyPreset("flat") }
-                    }
-                    MenuItem {
-                        text: app.showBands ? "Hide band sliders" : "Show band sliders"
-                        onClicked: app.showBands = !app.showBands
-                    }
-                }
-
-                Column {
-                    id: column
-                    width: parent.width
-                    BackgroundItem {
-                        id: updateNotice
-                        width: parent.width
-                        height: updateLabel.height + 2 * Theme.paddingMedium
-                        visible: updateAvail.value !== "" && updateChecks.value !== false
-                        onClicked: Qt.openUrlExternally("https://github.com/Bigisoft/sfeq/releases/latest")
-                        ConfigurationValue { id: updateAvail; key: "/apps/sfupdate/available/sfeq"; defaultValue: "" }
-                        Rectangle { anchors.fill: parent; color: Theme.rgba(Theme.highlightBackgroundColor, 0.25) }
-                        Label {
-                            id: updateLabel
-                            x: Theme.horizontalPageMargin
-                            width: parent.width - 2 * x
-                            anchors.verticalCenter: parent.verticalCenter
-                            wrapMode: Text.Wrap
-                            font.pixelSize: Theme.fontSizeSmall
-                            color: updateNotice.highlighted ? Theme.highlightColor : Theme.primaryColor
-                            text: "Version " + updateAvail.value + " is available. Tap to open the download page."
-                        }
-                    }
-
-                    // ---- header: state, output, switch
-                    Item {
-                        width: parent.width
-                        height: Math.max(stateLabel.height, Theme.itemSizeLarge) + Theme.paddingLarge * 2
-
-                        Label {
-                            id: stateLabel
-                            x: Theme.horizontalPageMargin
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: app.eqOn ? "On" : "Off"
-                            font.pixelSize: Theme.fontSizeHuge * 1.4
-                            font.family: Theme.fontFamilyHeading
-                            color: app.eqOn ? Theme.highlightColor : Theme.secondaryColor
-                            Behavior on color { ColorAnimation { duration: 200 } }
-                        }
-                        Column {
-                            anchors { left: stateLabel.right; leftMargin: Theme.paddingLarge
-                                      right: powerSwitch.left; rightMargin: Theme.paddingSmall
-                                      verticalCenter: parent.verticalCenter }
-                            Label {
-                                width: parent.width
-                                truncationMode: TruncationMode.Fade
-                                text: "Equalizer"
-                                color: Theme.highlightColor
-                                font.pixelSize: Theme.fontSizeLarge
-                            }
-                            Row {
-                                spacing: Theme.paddingSmall
-                                visible: app.serviceUp && app.eqLoaded
-                                Image {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: Theme.iconSizeSmall; height: width
-                                    sourceSize.width: width; sourceSize.height: height
-                                    source: (app.onSpeaker ? "image://theme/icon-m-speaker" : app.onBluetooth ? "image://theme/icon-m-bluetooth" : "image://theme/icon-m-headphone")
-                                            + "?" + Theme.secondaryHighlightColor
-                                }
-                                Label {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: app.onSpeaker ? "Speaker, protection on" : app.onBluetooth ? (app.btProtect ? "Bluetooth, protection on" : "Bluetooth, protection off") : "Headphones"
-                                    font.pixelSize: Theme.fontSizeExtraSmall
-                                    color: Theme.secondaryHighlightColor
-                                }
-                            }
-                        }
-                        Switch {
-                            id: powerSwitch
-                            anchors { right: parent.right; rightMargin: Theme.horizontalPageMargin - Theme.paddingLarge
-                                      verticalCenter: parent.verticalCenter }
-                            checked: app.eqOn
-                            automaticCheck: false
-                            onClicked: app.toggle()
-                        }
-                    }
-
-                    Label {
-                        x: Theme.horizontalPageMargin
-                        width: parent.width - 2 * x
-                        wrapMode: Text.Wrap
-                        color: Theme.errorColor
-                        visible: app.loaded && (!app.serviceUp || !app.eqLoaded)
-                        bottomPadding: Theme.paddingMedium
-                        text: !app.serviceUp ? "The equalizer service is not running."
-                              : app.unsupported ? "This phone is not supported: the equalizer could not find the phone's sound output, so your sound stays unchanged."
-                              : app.needsRestart ? "This phone's sound system has to read the equalizer's settings first, and does that only when it starts. Restart the phone once; your settings are kept and apply from then on."
-                                                 : "The equalizer is not loaded yet. If this stays, it starts with the next restart of the phone."
-                    }
-
-                    Label {
-                        x: Theme.horizontalPageMargin
-                        width: parent.width - 2 * x
-                        wrapMode: Text.Wrap
-                        color: Theme.highlightColor
-                        visible: app.loaded && app.serviceUp && app.eqLoaded && app.compat
-                        bottomPadding: Theme.paddingMedium
-                        text: "The equalizer is paused on this phone: its sound system does not handle it the way the equalizer needs, so your music plays without it instead of stopping. To help get it working here, run sfeq --diag in the Terminal and share the file it saves."
-                    }
-
-                    // parts of an update the running sound system could not take
-                    Label {
-                        x: Theme.horizontalPageMargin
-                        width: parent.width - 2 * x
-                        wrapMode: Text.Wrap
-                        font.pixelSize: Theme.fontSizeSmall
-                        color: Theme.secondaryHighlightColor
-                        visible: app.loaded && app.serviceUp && text.length > 0
-                        bottomPadding: Theme.paddingMedium
-                        text: (app.eqLoaded && app.oldPlugin ? "The equalizer keeps working with the version from before the update; the new one starts with the next restart of the phone. " : "")
-                              + (app.callRules === "missing" ? "The better sound for calls in Android apps (Discord, Teams, ...) starts with the next restart of the phone. Everything else works now."
-                                 : app.callRules === "old" ? "Calls in Android apps (Discord, Teams, ...) keep the sound setup from before the update until the next restart of the phone."
-                                 : app.callRules === "unknown" ? "Calls in Android apps (Discord, Teams, ...) may use an older sound setup until the next restart of the phone." : "")
-                    }
-
-                    // ---- the curve
-                    ResponseCurve {
-                        x: Theme.horizontalPageMargin
-                        width: parent.width - 2 * x
-                        height: Math.round(width * 0.62)
-                        gains: app.gains
-                        preamp: app.preamp
-                        active: app.eqOn
-                        interactive: app.eqOn
-                        opacity: app.eqOn ? 1 : 0.5
-                        Behavior on opacity { FadeAnimator {} }
-                        onBandChanged: app.setGain(band, gain)
-                    }
-                    Label {
-                        x: Theme.horizontalPageMargin
-                        width: parent.width - 2 * x
-                        horizontalAlignment: Text.AlignHCenter
-                        topPadding: Theme.paddingSmall
-                        font.pixelSize: Theme.fontSizeExtraSmall
-                        color: Theme.secondaryColor
-                        text: app.eqOn ? "Drag the curve to shape the sound" : "Turn the equalizer on to change the sound"
-                    }
-
-                    Item { width: 1; height: Theme.paddingMedium }
-
-                    ChipRow {
-                        ids: app.presetIds
-                        names: app.presetNames
-                        current: app.preset
-                        active: app.eqOn
-                        onPicked: app.applyPreset(id)
-                    }
-
-                    // ---- headroom hint
-                    BackgroundItem {
-                        width: parent.width
-                        height: app.needsHeadroom ? hintRow.height + 2 * Theme.paddingMedium : 0
-                        visible: height > 0
-                        clip: true
-                        onClicked: { app.preamp = Math.max(-12, -Math.ceil(app.maxBoost)); app.send() }
-                        Behavior on height { NumberAnimation { duration: 200 } }
-                        Row {
-                            id: hintRow
-                            x: Theme.horizontalPageMargin
-                            width: parent.width - 2 * x
-                            anchors.verticalCenter: parent.verticalCenter
-                            spacing: Theme.paddingMedium
-                            Image {
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: Theme.iconSizeSmall; height: width
-                                sourceSize.width: width; sourceSize.height: height
-                                source: "image://theme/icon-m-warning?" + Theme.highlightColor
-                            }
-                            Label {
-                                width: parent.width - Theme.iconSizeSmall - parent.spacing
-                                wrapMode: Text.Wrap
-                                font.pixelSize: Theme.fontSizeExtraSmall
-                                color: Theme.highlightColor
-                                text: "Strong boosts can distort loud songs. Tap to lower the preamp to "
-                                      + (-Math.ceil(app.maxBoost)) + " dB."
-                            }
-                        }
-                    }
-
-                    // ---- enhancer
-                    SectionHeader { text: "Sound enhancer" }
-
-                    ChipRow {
-                        ids: app.enhancerIds
-                        names: app.enhancerNames
-                        current: app.enhancer
-                        active: app.eqOn
-                        onPicked: app.applyEnhancer(id)
-                    }
-                    Label {
-                        x: Theme.horizontalPageMargin
-                        width: parent.width - 2 * x
-                        wrapMode: Text.Wrap
-                        topPadding: Theme.paddingSmall
-                        font.pixelSize: Theme.fontSizeExtraSmall
-                        color: Theme.secondaryHighlightColor
-                        text: app.enhancerHints[app.enhancer] || ""
-                    }
-
-                    Repeater {
-                        model: [["Stereo width", "stereoWidth"], ["Bass enhancement", "bass"], ["Loudness", "loudness"]]
-                        Slider {
-                            id: enhSlider
-                            width: column.width
-                            enabled: app.eqOn
-                            opacity: enabled ? 1 : 0.5
-                            label: modelData[0]
-                            minimumValue: 0
-                            maximumValue: 100
-                            stepSize: 5
-                            // a plain value binding is lost after a drag; this one
-                            // also follows presets and enhancer modes afterwards
-                            Binding on value { value: app[modelData[1]]; when: !enhSlider.down }
-                            valueText: Math.round(value) + "%"
-                            onValueChanged: if (down) app.setEnhance(index, value)
-                            onDownChanged: if (!down) app.setEnhance(index, value)
-                        }
-                    }
-
-                    Label {
-                        // the phone's speaker is always protected: no switch
-                        x: Theme.horizontalPageMargin
-                        width: parent.width - 2 * x
-                        wrapMode: Text.Wrap
-                        topPadding: Theme.paddingMedium
-                        bottomPadding: Theme.paddingMedium
-                        color: Theme.highlightColor
-                        text: "Speaker protection: always on"
-                    }
-                    Label {
-                        x: Theme.horizontalPageMargin
-                        width: parent.width - 2 * x
-                        wrapMode: Text.Wrap
-                        font.pixelSize: Theme.fontSizeExtraSmall
-                        color: Theme.secondaryHighlightColor
-                        text: "Keeps the phone's speaker from being damaged: deep bass it cannot play is filtered out and peaks are kept lower."
-                    }
-                    TextSwitch {
-                        text: "Bluetooth protection"
-                        description: "Keeps Bluetooth speakers and headphones from being overdriven: filters out the deepest rumble below about 35 Hz and keeps peaks lower. Wired headphones always get the full sound."
-                        enabled: app.eqOn
-                        opacity: enabled ? 1 : 0.5
-                        automaticCheck: false
-                        checked: app.btProtect
-                        onClicked: { app.btProtect = !app.btProtect; app.send() }
-                    }
-                    Label {
-                        // always shown; stands out while the protection is off
-                        x: Theme.horizontalPageMargin
-                        width: parent.width - 2 * x
-                        wrapMode: Text.Wrap
-                        font.pixelSize: Theme.fontSizeExtraSmall
-                        color: app.btProtect ? Theme.secondaryHighlightColor : Theme.errorColor
-                        text: "Warning: with Bluetooth protection off, the full deep bass and peaks go to your Bluetooth device. Small Bluetooth speakers cannot play the deepest bass: at high volume with bass boosts it pushes them beyond their limits, and they can distort, rattle and be damaged for good."
-                    }
-
-                    Label {
-                        visible: app.btDev === null
-                        x: Theme.horizontalPageMargin
-                        width: parent.width - 2 * x
-                        wrapMode: Text.Wrap
-                        font.pixelSize: Theme.fontSizeExtraSmall
-                        color: Theme.secondaryHighlightColor
-                        text: "Bluetooth music quality: every device has its own. Connect one to see what it can play and to choose a level for it."
-                    }
-
-                    Label {
-                        visible: app.btSilent.length > 0
-                        x: Theme.horizontalPageMargin
-                        width: parent.width - 2 * x
-                        wrapMode: Text.Wrap
-                        font.pixelSize: Theme.fontSizeExtraSmall
-                        color: Theme.errorColor
-                        text: app.btSilentText()
-                    }
-
-                    // only while a Bluetooth device plays music
-                    ComboBox {
-                        id: btDevBox
-                        visible: app.btDev !== null
-                        width: parent.width
-                        label: "Quality for " + (app.btDev && app.btDev.name ? app.btDev.name : "this device")
-                        // what plays, or is being switched to; hidden items count too
-                        Binding on currentIndex { value: app.btDev ? Math.max(0, app.btLevelIds.indexOf(app.btDev.level)) : 0 }
-                        description: app.btDevText()
-                        menu: ContextMenu {
-                            MenuItem { text: app.btLevelText("sbc"); onClicked: app.keepBtLevel("sbc") }
-                            MenuItem { text: app.btLevelText("sbc_xq_453"); onClicked: app.keepBtLevel("sbc_xq_453"); visible: app.btLevel("sbc_xq_453") !== null }
-                            MenuItem { text: app.btLevelText("sbc_xq_552"); onClicked: app.keepBtLevel("sbc_xq_552"); visible: app.btLevel("sbc_xq_552") !== null }
-                        }
-                        onCurrentIndexChanged: app.setBtDevCodec(app.btLevelIds[currentIndex])
-                    }
-
-                    // ---- calls
-                    SectionHeader { text: "Calls" }
-
-                    TextSwitch {
-                        text: "Bluetooth HD voice"
-                        description: "Calls on Bluetooth headphones in wideband (16 kHz) instead of 8 kHz, when the headphones support it: clearer voices both ways."
-                                     + (app.hdVoiceRefused ? " This phone's audio chip did not accept it: calls stay at 8 kHz."
-                                        : app.hdVoicePending ? " Restart the phone to apply the change." : "")
-                        automaticCheck: false
-                        checked: app.hdVoice
-                        onClicked: { app.hdVoice = !app.hdVoice; app.send(); pendingCheck.restart() }
-                        Timer { id: pendingCheck; interval: 600; onTriggered: app.refreshStatus() }
-                    }
-
-                    ComboBox {
-                        id: appMicBox
-                        width: parent.width
-                        label: "Microphone in app calls"
-                        readonly property var ids: ["", "headset"]
-                        Binding on currentIndex { value: Math.max(0, appMicBox.ids.indexOf(app.appCallMic)) }
-                        description: "For calls in Android apps (Discord, Teams, ...) with Bluetooth headphones. Phone: the phone's microphone, the headphones keep the best sound. Headphones: the headphones' microphone, in call quality while the call lasts; music returns to full quality after the call."
-                        menu: ContextMenu {
-                            MenuItem { text: "Phone (best sound)" }
-                            MenuItem { text: "Headphones (call quality)" }
-                        }
-                        onCurrentIndexChanged: {
-                            var id = ids[currentIndex]
-                            if (app.settingsOk && id !== app.appCallMic) { app.appCallMic = id; app.send() }
-                        }
-                    }
-
-                    // only while an app call runs, like the top menu slider
-                    Slider {
-                        id: callMusicSlider
-                        visible: app.appCall
-                        width: parent.width
-                        label: "Music during call, % of its normal volume (the volume keys set the voices)"
-                        minimumValue: 0
-                        maximumValue: 100
-                        stepSize: 1
-                        value: app.callMusicLevel >= 0 ? app.callMusicLevel : 100
-                        valueText: Math.round(value) + "%"
-                        onValueChanged: if (down && !callMusicTimer.running) callMusicTimer.start()
-                        onDownChanged: { app.callMusicDragging = down; if (!down) callMusicTimer.restart() }
-                        Timer {
-                            id: callMusicTimer
-                            interval: 120
-                            onTriggered: {
-                                app.callMusicLevel = Math.round(callMusicSlider.value)
-                                svc.typedCall("SetCallMusic", [{ "type": "i", "value": app.callMusicLevel }])
-                            }
-                        }
-                    }
-
-                    // ---- fine tuning
-                    SectionHeader { text: "Fine tuning" }
-
-                    Slider {
-                        id: preampSlider
-                        width: parent.width
-                        enabled: app.eqOn
-                        opacity: enabled ? 1 : 0.5
-                        label: "Preamp"
-                        minimumValue: -12
-                        maximumValue: 12
-                        stepSize: 0.5
-                        // a plain "value: app.preamp" stops following once the
-                        // slider is dragged (the drag replaces the binding), so
-                        // the headroom tip and Reset would not move it
-                        Binding on value { value: app.preamp; when: !preampSlider.down }
-                        valueText: (value > 0 ? "+" : "") + value.toFixed(1) + " dB"
-                        onValueChanged: if (down) { app.preamp = value; app.send() }
-                        onDownChanged: if (!down) { app.preamp = value; app.send() }
-                    }
-
-                    BackgroundItem {
-                        width: parent.width
-                        onClicked: app.showBands = !app.showBands
-                        Label {
-                            x: Theme.horizontalPageMargin
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: "Band sliders"
-                            color: parent.highlighted ? Theme.highlightColor : Theme.primaryColor
-                        }
-                        Image {
-                            anchors { right: parent.right; rightMargin: Theme.horizontalPageMargin; verticalCenter: parent.verticalCenter }
-                            source: "image://theme/icon-m-down"
-                            rotation: app.showBands ? 180 : 0
-                            Behavior on rotation { NumberAnimation { duration: 200 } }
-                        }
-                    }
-
-                    Column {
-                        width: parent.width
-                        visible: app.showBands
-                        Repeater {
-                            model: 10
-                            Slider {
-                                id: bandSlider
-                                width: column.width
-                                enabled: app.eqOn
-                                opacity: enabled ? 1 : 0.5
-                                label: app.bandNames[index]
-                                minimumValue: -12
-                                maximumValue: 12
-                                stepSize: 0.5
-                                // follows presets and the curve, also after a drag
-                                Binding on value { value: app.gains[index]; when: !bandSlider.down }
-                                valueText: (value > 0 ? "+" : "") + value.toFixed(1) + " dB"
-                                onValueChanged: if (down) app.setGain(index, value)
-                                onDownChanged: if (!down) app.setGain(index, value)
-                            }
-                        }
-                    }
-
-                    Label {
-                        x: Theme.horizontalPageMargin
-                        width: parent.width - 2 * x
-                        wrapMode: Text.Wrap
-                        topPadding: Theme.paddingMedium
-                        color: Theme.secondaryColor
-                        font.pixelSize: Theme.fontSizeExtraSmall
-                        text: "Works for Sailfish and Android apps on the speaker, on wired or USB headphones and on Bluetooth headphones. The equalizer never changes calls. On the speaker, deep bass it cannot play is always filtered out and peaks are kept lower to protect it; on Bluetooth the same is done for the deepest rumble unless you turn Bluetooth protection off."
-                    }
-
-                    TextSwitch {
-                        text: "Check for updates"
-                        description: "Once a day, asks GitHub whether a newer version of this app or of the other add-ons from the same author is out, and shows a notification. Applies to all of them."
-                        checked: updateChecks.value !== false
-                        onClicked: updateChecks.value = checked
-                    }
-                }
-                VerticalScrollDecorator {}
-            }
-        }
-    }
+    initialPage: Component { FirstPage { eq: app } }
 
     cover: Component {
         CoverBackground {

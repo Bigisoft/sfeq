@@ -77,8 +77,8 @@ var btc struct {
 	bluezErr string
 }
 
-// btLive is what State reports about the connected A2DP device (the first
-// one if there are several).
+// btLive is what State reports about the connected A2DP device (the one in
+// use if there are several).
 var btLive struct {
 	sync.Mutex
 	st *btDeviceState
@@ -170,6 +170,7 @@ type btDevice struct {
 	Forget    bool     `json:"forget,omitempty"`    // BlueZ may still open a level it must not (see btforget.go)
 	Rule      int      `json:"rule,omitempty"`      // the btRule its results were judged by
 	OldProven []string `json:"oldProven,omitempty"` // levels that passed an older, shorter trial
+	Excused   string   `json:"excused,omitempty"`   // a level that failed when Standard did not start either, until it plays again
 	Fast      string   `json:"fast,omitempty"`      // its radio has the 3 Mbit/s mode: yes or no, "" unknown
 }
 
@@ -605,6 +606,13 @@ func checkBtCodec() {
 	var live *btDeviceState
 	present := map[string]bool{}
 	cards, all := btCards()
+	mu.Lock()
+	inUse := outs.active
+	mu.Unlock()
+	// the one in use first: that is the one State shows
+	if i := slices.IndexFunc(cards, func(c btCard) bool { return cardAddr(c.name) == inUse }); i > 0 {
+		cards[0], cards[i] = cards[i], cards[0]
+	}
 	for _, card := range cards {
 		present[card.name] = true
 		since, ok := btc.seen[card.name]
@@ -635,6 +643,7 @@ func checkBtCodec() {
 		deviceNames.add(card.desc, c.match, c.name)
 		if c.name != "" && c.rec.Name != c.name {
 			saveBtDevice(c.key, func(d *btDevice) { d.Name = c.name })
+			outputChanged()
 		}
 		if f := radioFast(c.key); f != "" && c.rec.Fast != f {
 			saveBtDevice(c.key, func(d *btDevice) { d.Fast = f })

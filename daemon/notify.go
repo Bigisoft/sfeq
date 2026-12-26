@@ -78,7 +78,7 @@ func notifyNoMusic(name string) error {
 		name = "Your Bluetooth device"
 	}
 	return notify("No music on "+name,
-		"Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). Only if that does not help, remove the device in the Bluetooth settings and pair it again.", "")
+		"Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). If that does not help, restart the phone. As the last resort, remove the device in the Bluetooth settings and pair it again.", "")
 }
 
 // notify shows a notification; action runs when it is tapped, "" for none.
