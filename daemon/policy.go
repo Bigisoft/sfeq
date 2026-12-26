@@ -55,8 +55,10 @@ func compatState() (bool, string) {
 
 // sinkInfo is one sink of `pactl list sinks`: index, name, the master it
 // plays on and the plugin revision (filter sinks only; "" for plugins from
-// before revisions) and the module that owns it.
-type sinkInfo struct{ idx, name, master, module, rev string }
+// before revisions), the module that owns it and the plugin's label.
+type sinkInfo struct{ idx, name, master, module, rev, label string }
+
+var rePluginLabel = regexp.MustCompile(`^\s+device\.ladspa\.label = "([^"]*)"`)
 
 var rePluginRev = regexp.MustCompile(`^\s+device\.ladspa\.name = ".*, revision ([0-9a-f]+)"`)
 
@@ -83,6 +85,8 @@ func parseSinks(out string) []sinkInfo {
 			c.master = m[1]
 		} else if m := rePluginRev.FindStringSubmatch(l); m != nil {
 			c.rev = m[1]
+		} else if m := rePluginLabel.FindStringSubmatch(l); m != nil {
+			c.label = m[1]
 		}
 	}
 	return res

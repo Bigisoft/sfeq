@@ -1,9 +1,12 @@
 // sfeq: user service for the Sailfish OS system-wide equalizer and enhancer.
 //
 //   - Keeps the equalizer settings (~/.config/sfeq/settings.json) and writes
-//     them for the LADSPA plugin to ~/.config/sfeq/bands: 18 little-endian
+//     them for the LADSPA plugin to ~/.config/sfeq/bands: 19 little-endian
 //     floats [enabled, preamp dB, 10 band gains dB, width, bass, loudness
-//     (0..1), speaker protection, Bluetooth protection (0/1), call duck].
+//     (0..1), speaker protection, Bluetooth protection (0/1), call duck,
+//     output number]. Every output has its own sound; an equalizer on a
+//     Bluetooth device gets it in a file of its own, bands-bt1 ... (see
+//     sounds.go).
 //     The plugin reads that file 20 times a second in a helper thread. It
 //     is only ever updated in place, never truncated: plugins before this one, which
 //     stay loaded until the sound service restarts, have it mmapped.
@@ -29,13 +32,13 @@
 //   - Calls, alarms, ringtones and system sounds are left alone.
 //   - D-Bus API on the session bus for the settings app: org.sfeq
 //     /org/sfeq State() -> JSON, Set(JSON), SetCallMusic(int),
-//     SetBtDeviceCodec(address, codec).
+//     SetBtDeviceCodec(address, codec), SetSound(output, JSON),
+//     ForgetSound(output); signals CallChanged(bool), OutputChanged().
 package main
 
 import (
 	"bufio"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"log"
 	"math"
@@ -110,7 +113,8 @@ type settings struct {
 	// no longer be turned off.
 	NoSpeakerProtect bool `json:"noSpeakerProtect,omitempty"`
 	// The user turned the Bluetooth protection off (it is on by default and
-	// only ever applies while a Bluetooth device is the output).
+	// only ever applies while a Bluetooth device is the output). Each device
+	// has its own in Sounds; in the file this one is for older versions.
 	NoBtProtect bool `json:"noBtProtect,omitempty"`
 	// Bluetooth HD voice (off by default).
 	HDVoice bool `json:"hdVoice,omitempty"`
@@ -118,6 +122,9 @@ type settings struct {
 	// learned about it. Kept by the service: Set leaves it
 	// alone, SetBtDeviceCodec changes it.
 	BtDevices map[string]btDevice `json:"btDevices,omitempty"`
+	// The sound of every output: "speaker", "wired" and Bluetooth devices by
+	// address. The one at the top is that of the output in use (sounds.go).
+	Sounds map[string]sound `json:"sounds,omitempty"`
 	// Music level during app calls, 0..100 % of the normal music volume;
 	// nil: 100. Set only through SetCallMusic.
 	CallMusic *int `json:"callMusic,omitempty"`
@@ -148,112 +155,7 @@ func clamp(v, lo, hi float64) float64 {
 	return math.Max(lo, math.Min(hi, v))
 }
 
-// onSpeaker is true while the phone's own loudspeaker is the active output;
-// the plugin then adds speaker protection (deep-bass cut, lower ceiling).
-// Unknown counts as speaker, the safe side.
-var onSpeaker atomic.Bool
-
-// onBluetooth is true while the equalizer plays on a Bluetooth device; the
-// plugin then adds the Bluetooth protection unless the user turned it off.
-var onBluetooth atomic.Bool
-
-// portSink is the sink whose active port tells speaker from headphones:
-// the droid primary output where there is one, else the phone output.
-func portSink() string {
-	if _, ok := sinkByName("sink.primary_output"); ok {
-		return "sink.primary_output"
-	}
-	return master()
-}
-
 const btPrefix = "sink.sfeq_bt_"
-
-// btEqActive: an equalizer instance for Bluetooth headphones exists, so the
-// policy routes media to the headphones and the speaker is not the output.
-func btEqActive() bool {
-	sinkCacheAt = time.Time{}
-	for _, n := range sinks() {
-		if strings.HasPrefix(n, btPrefix) {
-			return true
-		}
-	}
-	return false
-}
-
-var reActivePort = regexp.MustCompile(`(?m)^\s+Active Port: (\S+)`)
-
-// checkOutput reads the active port of the droid sink and rewrites the
-// plugin file when the speaker/headphone state changed. While the equalizer
-// plays on Bluetooth headphones the speaker is not the output, whatever the
-// droid sink's port says (it stays on the speaker then), so the speaker
-// protection (a 120 Hz high-pass) stays off.
-func checkOutput() {
-	out, err := pactl("list", "sinks")
-	spk := true
-	bt := btEqActive()
-	if bt {
-		err = nil
-		out = ""
-		spk = false
-	}
-	if err == nil {
-		for _, blk := range strings.Split(out, "Sink #") {
-			if !strings.Contains(blk, "Name: "+portSink()+"\n") {
-				continue
-			}
-			if m := reActivePort.FindStringSubmatch(blk); m != nil {
-				p := strings.ToLower(m[1])
-				spk = !(strings.Contains(p, "head") || strings.Contains(p, "wired") || strings.Contains(p, "usb") || strings.Contains(p, "line"))
-			}
-		}
-	}
-	if onSpeaker.Swap(spk) != spk || onBluetooth.Swap(bt) != bt {
-		mu.Lock()
-		s := cur
-		mu.Unlock()
-		if err := writeBands(s); err != nil {
-			log.Printf("bands: %v", err)
-		}
-	}
-}
-
-// writeBands updates the plugin file in place.
-var bandsMu sync.Mutex
-
-func writeBands(s settings) error {
-	bandsMu.Lock()
-	defer bandsMu.Unlock()
-	buf := make([]byte, 4*(2+nBands+6))
-	en := float32(0)
-	if s.Enabled {
-		en = 1
-	}
-	vals := []float32{en, float32(clamp(s.Preamp, -12, 12))}
-	for _, g := range s.Gains {
-		vals = append(vals, float32(clamp(g, -12, 12)))
-	}
-	for _, a := range []float64{s.Width, s.Bass, s.Loudness} {
-		vals = append(vals, float32(clamp(a, 0, 100)/100))
-	}
-	// the speaker protection always applies on the speaker
-	spk, btp := float32(0), float32(0)
-	if onSpeaker.Load() {
-		spk = 1
-	} else if onBluetooth.Load() && !s.NoBtProtect {
-		btp = 1
-	}
-	vals = append(vals, spk, btp, callDuck(s))
-	for i, v := range vals {
-		binary.LittleEndian.PutUint32(buf[4*i:], math.Float32bits(v))
-	}
-	f, err := os.OpenFile(bandsPath, os.O_RDWR|os.O_CREATE, 0644)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = f.WriteAt(buf, 0) // never truncate: an older plugin still loaded has it mmapped
-	return err
-}
 
 var saveMu sync.Mutex
 
@@ -265,7 +167,7 @@ func save() error {
 	mu.Lock()
 	s := cur
 	mu.Unlock()
-	b, err := json.MarshalIndent(s, "", "  ")
+	b, err := json.MarshalIndent(forOlder(s), "", "  ")
 	if err != nil {
 		return err
 	}
@@ -295,11 +197,17 @@ func (api) State() (string, *dbus.Error) {
 		w, _ := levelWanted(bt.Addr, time.Now())
 		bt.show(cur.BtDevices[bt.Addr].Codec, w.level)
 	}
+	top := cur
+	top.Sounds = nil // in Outputs
+	kind := outs.active
 	st := struct {
 		settings
-		Active    bool `json:"active"`
-		Speaker   bool `json:"speaker"`   // the phone's loudspeaker is the output (speaker protection always applies)
-		Bluetooth bool `json:"bluetooth"` // a Bluetooth device is the output (Bluetooth protection applies unless turned off)
+		// the output in use (its sound is the one above) and all that have a sound
+		Output    string        `json:"output"`
+		Outputs   []outputState `json:"outputs"`
+		Active    bool          `json:"active"`
+		Speaker   bool          `json:"speaker"`   // the phone's loudspeaker is the output (speaker protection always applies)
+		Bluetooth bool          `json:"bluetooth"` // a Bluetooth device is the output (Bluetooth protection applies unless turned off)
 		// HD voice was switched on or off since the sound service started:
 		// takes effect after a restart of the phone
 		HDVoicePending bool `json:"hdVoicePending"`
@@ -328,22 +236,32 @@ func (api) State() (string, *dbus.Error) {
 		// the app call routing the sound service uses: "" the installed one,
 		// "old", "missing" (until its next start) or "unknown"
 		CallRules string `json:"callRules,omitempty"`
-	}{cur, active, onSpeaker.Load(), onBluetooth.Load(), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules}
+	}{top, outs.active, outputStates(cur, outs), active, kind == outSpeaker, isBtKey(kind), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules}
 	b, _ := json.Marshal(st)
 	return string(b), nil
 }
 
 func (api) Set(js string) *dbus.Error {
-	var s settings
-	if err := json.Unmarshal([]byte(js), &s); err != nil {
+	var in struct {
+		settings
+		// the output the sound is for: the one in use may have changed since
+		Output string `json:"output"`
+	}
+	if err := json.Unmarshal([]byte(js), &in); err != nil {
 		return dbus.MakeFailedError(err)
 	}
-	s.Preamp = clamp(s.Preamp, -12, 12)
-	for i := range s.Gains {
-		s.Gains[i] = clamp(s.Gains[i], -12, 12)
-	}
-	s.Width, s.Bass, s.Loudness = clamp(s.Width, 0, 100), clamp(s.Bass, 0, 100), clamp(s.Loudness, 0, 100)
+	s := in.settings
 	mu.Lock()
+	key := in.Output
+	if key == "" {
+		key = outs.active // an app from before this version
+	}
+	if _, ok := cur.Sounds[key]; ok {
+		s.Sounds = withSound(cur.Sounds, key, s.sound())
+	} else {
+		s.Sounds = cur.Sounds // forgotten in the meantime
+	}
+	s.setSound(s.Sounds[outs.active])
 	s.CallMusic = cur.CallMusic // only SetCallMusic changes it
 	s.BtDevices = cur.BtDevices // only the service and SetBtDeviceCodec change it
 	hdChanged := cur.HDVoice != s.HDVoice
@@ -360,11 +278,8 @@ func (api) Set(js string) *dbus.Error {
 	if micChanged {
 		go checkAppMic()
 	}
-	if err := writeBands(s); err != nil {
-		return dbus.MakeFailedError(err)
-	}
-	if err := save(); err != nil {
-		return dbus.MakeFailedError(err)
+	if err := storeSounds(); err != nil {
+		return err
 	}
 	go route() // on: routes the streams; off: moves them back to the output
 	return nil
@@ -563,7 +478,7 @@ func route() {
 		if holdBtEq(s.name) {
 			continue
 		}
-		if n := liveName(base, sk); n != "" && !pausedEq[n] && loadBtEq(s.name, n) {
+		if n := liveName(base, sk); n != "" && !pausedEq[n] && loadBtEq(s.name, n, sk) {
 			loaded = true
 			if len(older) > 0 || waited {
 				tracker.reset() // the streams already there move over too
@@ -571,7 +486,9 @@ func route() {
 		}
 	}
 	if loaded {
-		go checkOutput()
+		// after the streams moved: until then an older equalizer that shares
+		// the phone's file may still play
+		defer func() { go checkOutput() }()
 		if sk, ins, ok = soundState(); !ok {
 			return
 		}
@@ -677,7 +594,7 @@ var failedBt = map[string]bool{}
 
 // loadBtEq loads an equalizer instance on a Bluetooth sink, with a stream
 // name the running sound service is known to keep in the group "internal".
-func loadBtEq(bt, name string) bool {
+func loadBtEq(bt, name string, sk []sinkInfo) bool {
 	if failedBt[bt] {
 		return false
 	}
@@ -685,7 +602,16 @@ func loadBtEq(bt, name string) bool {
 	if !ok {
 		return false
 	}
-	if err := loadEq(name, bt, "Equalizer_(Bluetooth)", id); err != nil {
+	key := btKeyOf(bt)
+	slot := freeSlot(sk, key)
+	if slot > 0 {
+		// its sound has to be there before its first sample
+		if err := prepareSlot(slot, key); err != nil {
+			log.Printf("bands: %v", err)
+			slot = 0
+		}
+	}
+	if err := loadEq(name, bt, "Equalizer_(Bluetooth)", slot, id); err != nil {
 		log.Printf("load equalizer on %s: %v", bt, err)
 		failedBt[bt] = true
 		return false
@@ -828,6 +754,7 @@ func watch() {
 		sc := bufio.NewScanner(out)
 		pending := false
 		tick := time.NewTimer(time.Hour)
+		again := time.NewTimer(time.Hour) // look which Bluetooth device plays
 		lines := make(chan string)
 		go func() {
 			for sc.Scan() {
@@ -858,6 +785,9 @@ func watch() {
 					go checkBtCodec()
 					go checkAppMic()
 				}
+				if strings.Contains(l, "on sink-input") && severalBt() {
+					again.Reset(300 * time.Millisecond)
+				}
 				if strings.Contains(l, "sink-input") && (strings.Contains(l, "'new'") || strings.Contains(l, "'change'")) ||
 					strings.Contains(l, "on sink #") && (strings.Contains(l, "'new'") || strings.Contains(l, "'remove'")) {
 					if !pending {
@@ -865,6 +795,8 @@ func watch() {
 						tick.Reset(150 * time.Millisecond)
 					}
 				}
+			case <-again.C:
+				go checkOutput()
 			case <-tick.C:
 				pending = false
 				checkCallMusic() // first: route() follows a call with the equalizer off
@@ -893,23 +825,29 @@ func main() {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		log.Fatal(err)
 	}
-	if b, err := os.ReadFile(settingsPath); err == nil {
-		if err := json.Unmarshal(b, &cur); err != nil {
+	b, err := os.ReadFile(settingsPath)
+	if err == nil {
+		err = json.Unmarshal(b, &cur)
+		if err != nil {
 			log.Printf("settings: %v", err)
-		} else if m, changed := migrateBtDevices(cur.BtDevices); changed {
-			cur.BtDevices = m
-			if err := save(); err != nil {
-				log.Printf("settings: %v", err)
-			}
 		}
 	}
+	m, changed := migrateBtDevices(cur.BtDevices)
+	if changed {
+		cur.BtDevices = m
+	}
+	if (migrateSounds(&cur) || changed) && err == nil {
+		if err := save(); err != nil {
+			log.Printf("settings: %v", err)
+		}
+	}
+	cur.setSound(cur.Sounds[outs.active])
 	for _, d := range cur.BtDevices {
 		deviceNames.add(d.Name)
 	}
 	startOwnLog()
 	failOpenTrials()
-	onSpeaker.Store(true)
-	if err := writeBands(cur); err != nil {
+	if err := writeSounds(); err != nil {
 		log.Printf("bands: %v", err)
 	}
 	conn, err := dbus.ConnectSessionBus()
@@ -933,6 +871,7 @@ func main() {
 		stopTrials()
 		routeMu.Lock()
 		releaseStreams()
+		dropSlots()
 		stopHDVoice()
 		os.Exit(0)
 	}()
@@ -945,6 +884,7 @@ func main() {
 			// it from moving a stream the policy put back
 			if n++; n%6 == 0 {
 				ensureSink()
+				checkOutput()
 				routeMu.Lock()
 				clearStandin(liveParkOps()) // could not be done while the sound service hung
 				routeMu.Unlock()
