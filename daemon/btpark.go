@@ -274,7 +274,7 @@ func mprisCall(name, method string) error {
 // liveParkOps: the real sound service and session bus.
 func liveParkOps() parkOps {
 	return parkOps{
-		pactl:   pactl,
+		pactl:   pactlNow, // the music is parked, so no gap is heard, and it must be quick
 		playing: mprisPlaying,
 		pause:   func(n string) error { return mprisCall(n, "Pause") },
 		sleep:   time.Sleep,

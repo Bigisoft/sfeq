@@ -68,6 +68,11 @@ func musicHasOutput() error {
 	if _, ok := guardLoaded(mods); ok {
 		return nil
 	}
+	return routeWithOutput(mods)
+}
+
+// routeWithOutput is musicHasOutput without the module.
+func routeWithOutput(mods string) error {
 	route := routeTarget(mods)
 	rules := eqroute.Phone.Outputs(route)
 	if len(rules) == 0 {

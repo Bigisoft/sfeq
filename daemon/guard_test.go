@@ -287,3 +287,24 @@ func TestGuardServersAreChecked(t *testing.T) {
 		}
 	}
 }
+
+// The module only knows the streams it sees taken off, so it does not come in
+// while some are off already: they would be believed safe.
+func TestGuardWaitsUntilTheMusicHasAnOutput(t *testing.T) {
+	g := newFakeGuard()
+	again, off := 0, true
+	g.guardOps.again = func() { again++ }
+	g.guardOps.ready = func(string) error {
+		if off {
+			return errNoRouteOutput
+		}
+		return nil
+	}
+	if s := keepGuard(g.guardOps, true); len(g.calls) != 0 || again != 1 || g.state != nil {
+		t.Fatalf("%q %q, again %d, noted %v", s, g.calls, again, g.state)
+	}
+	off = false
+	if keepGuard(g.guardOps, true); len(g.calls) != 1 || again != 1 {
+		t.Errorf("%q, again %d", g.calls, again)
+	}
+}

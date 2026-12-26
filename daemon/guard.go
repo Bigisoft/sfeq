@@ -70,6 +70,8 @@ type guardState struct {
 	Bad      bool      `json:"bad,omitempty"`
 }
 
+var errReplaced = errors.New("its file was replaced")
+
 type guardOps struct {
 	pactl    func(args ...string) (string, error)
 	server   func() (string, error)    // checksum of the running sound service
@@ -79,8 +81,9 @@ type guardOps struct {
 	read     func() (guardState, bool) // false: nothing remembered
 	write    func(guardState) error
 	now      func() time.Time
-	rev      string // of the installed module, "": there is none
-	again    func() // it may work out in a while
+	rev      string                     // of the installed module, "": there is none
+	again    func()                     // it may work out in a while
+	ready    func(modules string) error // nil: no stream is without an output; the module only knows those it sees taken off
 }
 
 // later: say, and try again.
@@ -158,7 +161,9 @@ func keepGuard(o guardOps, want bool) string {
 		return ""
 	}
 	sum, err := o.server()
-	if err != nil {
+	if errors.Is(err, errReplaced) { // until its next start
+		return "not loaded, the sound service was updated and waits for its next start"
+	} else if err != nil {
 		return o.later(fmt.Sprintf("not loaded, the running sound service cannot be told: %v", err))
 	}
 	pkg := guardServers[sum]
@@ -203,6 +208,11 @@ func keepGuard(o guardOps, want bool) string {
 				}
 				return "not loaded, the sound service ended too often or too soon with it"
 			}
+		}
+	}
+	if o.ready != nil {
+		if err := o.ready(mods); err != nil {
+			return o.later(fmt.Sprintf("not loaded yet: %v", err))
 		}
 	}
 	// noted before: it may end the sound service at once
@@ -276,6 +286,7 @@ func liveGuardOps() guardOps {
 		now:   time.Now,
 		rev:   rev,
 		again: func() { guardAgain.Store(true) },
+		ready: routeWithOutput,
 	}
 }
 
@@ -317,7 +328,7 @@ func runningSoundService() (string, error) {
 		return "", err
 	}
 	if n, ok := inodeOf(fi); !ok || n != inode {
-		return "", errors.New("its file was replaced")
+		return "", errReplaced
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
@@ -334,7 +345,7 @@ func mappedCore(maps string) (path string, inode uint64, err error) {
 			continue
 		}
 		if len(f) > 6 {
-			return "", 0, errors.New("its file was replaced")
+			return "", 0, errReplaced
 		}
 		n, err := strconv.ParseUint(f[4], 10, 64)
 		if err != nil || path != "" && (path != f[5] || inode != n) {

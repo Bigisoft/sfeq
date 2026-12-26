@@ -347,6 +347,11 @@ func pactl(args ...string) (string, error) {
 	if len(args) == 2 && args[0] == "list" {
 		return askApart(args[1])
 	}
+	return pactlNow(args...)
+}
+
+// pactlNow does not wait for its turn with the lists.
+func pactlNow(args ...string) (string, error) {
 	out, err := runPactl(args...)
 	if changesSound(args) {
 		looks.changed(true)

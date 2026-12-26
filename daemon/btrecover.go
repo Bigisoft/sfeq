@@ -511,6 +511,8 @@ func checkRecover() {
 			looks.stale("sinks")
 			if out, err := looks.list("sinks"); err == nil {
 				play = viewBtCard(t.card, cards, out, ins)
+			} else {
+				play.running = true // not known: nothing is done for it now
 			}
 		}
 		v.cardOff, v.elsewhere, v.waits = where == cardNone, where == cardElsewhere, play.player && !play.running

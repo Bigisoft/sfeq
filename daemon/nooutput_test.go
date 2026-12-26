@@ -147,6 +147,10 @@ func TestNoRouteOutputIsNoCall(t *testing.T) {
 	if maybeCall() {
 		t.Error("counts as a call")
 	}
+	noOutputPhone(t, "Module #4\n\tName: module-policy-enforcement\n\tProperties:\n\t\tpolicy.sink_route.target = \"bthfpforalien\"\n")
+	if !maybeCall() {
+		t.Error("a call route counts as no call")
+	}
 	was := appCall.Swap(true)
 	defer appCall.Store(was)
 	checkCallMusic()
@@ -156,7 +160,7 @@ func TestNoRouteOutputIsNoCall(t *testing.T) {
 }
 
 func TestStrandedMusicIsPausedWithoutItsStreams(t *testing.T) {
-	noOutputPhone(t, "")
+	noOutputPhone(t, "Module #4\n\tName: module-policy-enforcement\n\tProperties:\n\t\tpolicy.sink_route.target = \"bta2dp\"\n")
 	lostNow = lostOutput{}
 	defer func() { lostNow = lostOutput{} }()
 	watchLost()

@@ -139,7 +139,8 @@ func checkLost() {
 	ids := stranded(sinksOut, ins, "bta2dp")
 	if errors.Is(err, errNoRouteOutput) {
 		looks.stale("sinks") // for the state
-		if out, err := looks.list("sinks"); err == nil && playsToNull(out) {
+		to := routeTarget(looks.last("modules"))
+		if out, err := looks.list("sinks"); err == nil && strings.HasPrefix(to, "bta2dp") && !strings.HasSuffix(to, "foralien") && playsToNull(out) {
 			ids = []string{unknownStream}
 		}
 	} else if len(ids) > 0 {
@@ -150,7 +151,7 @@ func checkLost() {
 		ids = stranded(sinksOut, ins, routeTarget(mods))
 	}
 	pause, move := lostNow.step(ids, time.Now())
-	if len(ids) > 0 {
+	if len(ids) > 0 && (ids[0] != unknownStream || lostNow.paused.IsZero()) {
 		watchLost() // until it is settled
 	}
 	if pause {

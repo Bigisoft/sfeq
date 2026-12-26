@@ -421,8 +421,9 @@ func loadEq(name, master, desc string, slot int, id identity) error {
 // maybeCall: a call is running, or the sound service did not say.
 func maybeCall() bool {
 	out, err := looks.list("sink-inputs")
-	if errors.Is(err, errNoRouteOutput) { // music would go to Bluetooth, so no call of the phone runs
-		return btCallCard() != ""
+	if errors.Is(err, errNoRouteOutput) { // then the route tells
+		to := routeTarget(looks.last("modules"))
+		return strings.HasSuffix(to, "forcall") || strings.HasSuffix(to, "foralien") || appCall.Load() || btCallCard() != ""
 	}
 	return err != nil || callRunning(parseInputs(out))
 }
