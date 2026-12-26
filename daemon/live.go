@@ -233,7 +233,8 @@ func identityCandidates() []identity {
 	ids := []identity{ownIdentity}
 	for _, t := range policyTexts() {
 		for _, id := range internalRules(t) {
-			if id.get("media.name") != eqStreamName || len(id) > 2 { // not our own rule again
+			// not our own rules again
+			if n := id.get("media.name"); (n != eqStreamName || len(id) > 2) && n != "Remapped Stream" {
 				ids = append(ids, id)
 			}
 		}
@@ -359,7 +360,7 @@ func liveIdentity() (id identity, ok, sure bool) {
 // ---------- loading ----------
 
 // loadArgsFor fills in the load-module line of the .pa file. desc is the
-// sink's description, "" keeps the one there; slot is the one of a Bluetooth
+// sink's description, "" for the main one; slot is the one of a Bluetooth
 // equalizer (sounds.go), 0 for none.
 func loadArgsFor(base []string, name, master, plugin, desc string, slot int, id identity) []string {
 	args := append([]string{}, base...)
@@ -373,7 +374,12 @@ func loadArgsFor(base []string, name, master, plugin, desc string, slot int, id 
 			args[i] = "plugin=" + plugin
 		case strings.HasPrefix(a, "label=") && slot > 0:
 			args[i] = "label=" + slotLabel + strconv.Itoa(slot)
-		case strings.HasPrefix(a, "sink_properties=") && desc != "":
+		case strings.HasPrefix(a, "sink_properties="):
+			if desc == "" {
+				desc = "Equalizer"
+			}
+			// never with eqroute.Property: that is for the ones that are
+			// there from the start to the end of the sound service
 			args[i] = "sink_properties=device.description=" + desc
 		case strings.HasPrefix(a, "sink_input_properties="):
 			args[i] = id.moduleArg()
@@ -439,7 +445,8 @@ var (
 // installed plugin, never unloading one.
 //   - It does: learn which output it plays on.
 //   - Only an older plugin is loaded (an update): the new one is loaded
-//     beside it, on the same output; route() moves the streams.
+//     beside it, on the same output; route() moves the streams. Not where
+//     the policy itself starts music on the older one (placed.go).
 //   - None is loaded (a fresh install, or zz-sfeq.pa failed, for example
 //     because this device has no sink.deep_buffer): it is loaded on the
 //     output found at run time (findMaster).
@@ -466,6 +473,12 @@ func ensureSink() {
 			oldPlugin.Store(false)
 			return
 		}
+	}
+	if placedOn(sk, inputs()) != "" {
+		// the policy starts music on this one until the sound service starts
+		// again; it keeps working with the version from before the update
+		oldPlugin.Store(true)
+		return
 	}
 	st := soundServiceStart()
 	if st.Equal(lastLoadTry) || loadArgs() == nil || callRunning(inputs()) {

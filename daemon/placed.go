@@ -1,0 +1,270 @@
+package main
+
+// Music that starts on the equalizer.
+//
+// A stream the service moves to the equalizer after it started keeps a
+// smaller buffer for as long as it plays: the sound service works it out
+// while the stream has no output. On phones that ask for much sound at once
+// that is too little, and there is a hole when it moves. So where the phone's
+// own policy files can be read, a rule makes the policy start music for the
+// speaker and wired headphones on the main equalizer (internal/eqroute).
+//
+// The sound service reads the rule when it starts, never before; until then
+// the service moves the music as it does without one. It never restarts the
+// sound service for it. What tells that the rule is in use is the policy group
+// of the plain outputs' own streams, which only the rule gives. Then:
+//   - nothing on these outputs is moved, except away from an equalizer that
+//     cannot be used, and the voice of an app call;
+//   - "off" is the plugin passing the sound on unchanged. That also goes for
+//     the end of the service and the removal of the package;
+//   - a new plugin is used from the next start of the sound service.
+// Bluetooth, calls and everything the rule leaves alone work as before.
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	"sfeq/internal/eqroute"
+)
+
+// placedOn is the equalizer on which the running sound service itself starts
+// music, "" for none.
+func placedOn(sk []sinkInfo, ins []input) string {
+	main, ok := findSink(sk, eqSink)
+	if !ok || !main.route {
+		return ""
+	}
+	if !routeInUse(sk, ins) {
+		return ""
+	}
+	return main.name
+}
+
+// routeInUse: the running sound service has read the rule.
+func routeInUse(sk []sinkInfo, ins []input) bool {
+	for _, s := range sk {
+		if s.route && s.module != "" && slices.ContainsFunc(ins, func(in input) bool {
+			return in.module == s.module && in.props["policy.group"] == eqroute.Group
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+// leavePlaced takes off that equalizer what must not play there, and says
+// whether that is everything: its own stream is not left alone by the policy,
+// or it stalled. Calls are never changed by the equalizer: the voice of an app
+// call can start there, before the policy knows of the call. routeMu is held.
+func leavePlaced(sk []sinkInfo, ins []input) bool {
+	n := placedOn(sk, ins)
+	if n == "" {
+		return false
+	}
+	eq, _ := findSink(sk, n)
+	if name, _ := chooseEq([]sinkInfo{eq}, ins, pausedEq); name == "" || compat.Load() {
+		releaseFrom(sk, ins, []string{n})
+		return true
+	}
+	voice := slices.DeleteFunc(slices.Clone(ins), func(in input) bool { return in.props["policy.group"] != "aliencall" })
+	releaseFrom(sk, voice, []string{n})
+	return false
+}
+
+// passThrough makes the plugin pass the sound on unchanged, for the time
+// without the service: nobody would follow a change from headphones to the
+// speaker then. The settings are not changed; the service writes the file
+// again when it starts. No other value is written after it.
+func passThrough() {
+	sk, ins, ok := soundState()
+	if !ok || placedOn(sk, ins) == "" {
+		return
+	}
+	bandsMu.Lock() // for good: the program ends
+	mu.Lock()
+	s, o := cur, outs
+	mu.Unlock()
+	s.Enabled = false
+	vals := bandValues(s, o.phone)
+	vals[17] = 0 // and not turned down for a call
+	if err := writeValues(bandsPath, vals); err != nil {
+		log.Printf("bands: %v", err)
+	}
+}
+
+// ---------- asking for the rule ----------
+
+// replaced in tests
+var (
+	routePaths = eqroute.Phone
+	routeBad   = filepath.Join(dir, "route-failed")
+	// not at once: the caller may hold routeMu, and the helper takes its time
+	askRouteSoon = func() { go askRoute() }
+)
+
+// routeState is what the decision goes by.
+type routeState struct {
+	want     string // the rule for this phone, "": none
+	out      eqroute.Match
+	sinks    string // pactl list sinks
+	ins      []input
+	startsOn string // the output the equalizer gets at the start of the sound service
+	failed   bool   // this rule did not work here before
+	compat   bool   // compatibility mode (policy.go)
+}
+
+// routeWanted: the rule is right for this phone. The equalizer must play on
+// the output that the phone's rules use for the speaker, now and after the
+// next start, and its own stream must be left alone.
+func routeWanted(st routeState) bool {
+	if st.want == "" || st.failed || st.compat {
+		return false
+	}
+	sk := parseSinks(st.sinks)
+	out := ""
+	for _, s := range sinkProps(st.sinks) {
+		if st.out.Fits(s.name, s.props) {
+			out = s.name // the policy takes the first too
+			break
+		}
+	}
+	if out == "" || out != st.startsOn {
+		return false
+	}
+	mains := mainEqs(sk)
+	mains = slices.DeleteFunc(mains, func(s sinkInfo) bool { return s.master != out })
+	name, bad := chooseEq(mains, st.ins, nil)
+	return name != "" && bad == ""
+}
+
+type namedProps struct {
+	name  string
+	props map[string]string
+}
+
+// sinkProps reads the names and properties from `pactl list sinks`.
+func sinkProps(out string) []namedProps {
+	var res []namedProps
+	for _, l := range strings.Split(out, "\n") {
+		if reSinkHead.MatchString(l) {
+			res = append(res, namedProps{props: map[string]string{}})
+			continue
+		}
+		if len(res) == 0 {
+			continue
+		}
+		c := &res[len(res)-1]
+		if n, ok := strings.CutPrefix(strings.TrimSpace(l), "Name: "); ok && c.name == "" {
+			c.name = n
+		} else if m := reProp.FindStringSubmatch(l); m != nil {
+			c.props[m[1]] = m[2]
+		}
+	}
+	return res
+}
+
+func argOf(args []string, key string) string {
+	for _, a := range args {
+		if v, ok := strings.CutPrefix(a, key+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func ruleSum(rule string) string {
+	h := sha256.Sum256([]byte(rule))
+	return hex.EncodeToString(h[:])
+}
+
+var routeAsk sync.Mutex
+
+// askRoute has the root helper write the rule, or take it away, for the next
+// start of the sound service.
+func askRoute() {
+	routeAsk.Lock()
+	defer routeAsk.Unlock()
+	out, err := looks.list("sinks")
+	if err != nil {
+		return
+	}
+	insOut, err := looks.list("sink-inputs")
+	if err != nil {
+		return
+	}
+	if len(mainEqs(parseSinks(out))) == 0 {
+		return // nothing is known yet
+	}
+	want, m, err := routePaths.Want()
+	if err != nil {
+		log.Printf("no rule for where music starts: %v", err)
+	}
+	was, _ := os.ReadFile(routeBad)
+	st := routeState{want: want, out: m, sinks: out, ins: parseInputs(insOut), startsOn: argOf(loadArgs(), "sink_master"),
+		failed: want != "" && strings.TrimSpace(string(was)) == ruleSum(want), compat: compat.Load()}
+	have, err := os.ReadFile(routePaths.File)
+	there := err == nil
+	switch {
+	case routeWanted(st):
+		if there && string(have) == want {
+			return
+		}
+		right := func() bool { b, err := os.ReadFile(routePaths.File); return err == nil && string(b) == want }
+		if !askHelper(eqroute.On, right) {
+			log.Printf("where music starts: the helper does not answer")
+			return
+		}
+		log.Printf("music starts on the equalizer from the next start of the sound service")
+	case there:
+		gone := func() bool { _, err := os.Stat(routePaths.File); return os.IsNotExist(err) }
+		if !askHelper(eqroute.Off, gone) {
+			log.Printf("where music starts: the helper does not answer")
+			return
+		}
+		log.Printf("the rule for where music starts is taken away")
+	}
+}
+
+// mendRoute: the rule was there when the sound service started, but none of
+// the outputs it is for. That must not happen (internal/eqroute), and music
+// would have no output. One is loaded at once, and the rule is not used again.
+func mendRoute() {
+	fi, err := os.Stat(routePaths.File)
+	if err != nil {
+		return
+	}
+	start := soundServiceStart()
+	if start.IsZero() || changedAt(fi).After(start) {
+		return
+	}
+	out, err := looks.list("sinks")
+	if err != nil {
+		return
+	}
+	sk := parseSinks(out)
+	if slices.ContainsFunc(sk, func(s sinkInfo) bool { return s.route }) {
+		return
+	}
+	log.Printf("the outputs music starts on are missing: loading one")
+	args := []string{"load-module", "module-remap-sink", "sink_name=" + eqroute.LastSink,
+		"sink_properties='device.description=Plain " + eqroute.Property + "=true'"}
+	if m := phoneOutput(); m != "" {
+		args = append(args, "master="+m)
+	}
+	if _, err := pactl(args...); err != nil {
+		log.Printf("load %s: %v", eqroute.LastSink, err)
+	}
+	b, err := os.ReadFile(routePaths.File)
+	if err == nil {
+		err = os.WriteFile(routeBad, []byte(ruleSum(string(b))+"\n"), 0644)
+	}
+	if err != nil {
+		log.Printf("where music starts: %v", err)
+	}
+}

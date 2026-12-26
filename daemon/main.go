@@ -22,6 +22,9 @@
 //     the equalizer is turned off or the service stops they are moved back
 //     to the output, and so are the streams of an equalizer whose own
 //     stream stalls (see policy.go).
+//   - On phones where that is possible the policy itself starts music for the
+//     speaker and wired headphones on the main equalizer, so nothing has to
+//     be moved there (see placed.go).
 //   - Takes a new version of the plugin, or a fresh install, into use in the
 //     running sound service (see live.go), without a restart. It never
 //     loads a sink unless the running sound service is known to keep its
@@ -451,7 +454,7 @@ func route() {
 	// the equalizer off (the plugin then only applies the call level)
 	release, reset := gate.step(enabled || appCall.Load())
 	if release {
-		log.Printf("equalizer off: moving the music back to the output")
+		log.Printf("equalizer off: the music goes on without it")
 		releaseStreams()
 	}
 	if reset {
@@ -460,6 +463,9 @@ func route() {
 	}
 	returnDisplaced()
 	if !gate.on {
+		if sk, ins, ok := soundState(); ok {
+			leavePlaced(sk, ins)
+		}
 		return
 	}
 	sk, ins, ok := soundState()
@@ -546,6 +552,11 @@ func route() {
 		use(m.idx, mainEq, mainEqs(sk))
 	}
 	for _, s := range sk {
+		if s.route && !isMainEq(s.name) {
+			use(s.idx, mainEq, nil) // the equalizer was not there at the start
+		}
+	}
+	for _, s := range sk {
 		if bad != "" || !isBtMusic(s.name) {
 			continue
 		}
@@ -562,10 +573,16 @@ func route() {
 	if bad != "" {
 		if setCompat(true, bad) {
 			releaseStreams()
+			askRouteSoon() // the policy must not start music there either
 		}
+		leavePlaced(sk, ins)
 		return
 	}
-	setCompat(false, "")
+	if compat.Load() {
+		setCompat(false, "")
+		askRouteSoon()
+	}
+	leavePlaced(sk, ins)
 	names := map[string]string{}
 	for _, s := range sk {
 		names[s.idx] = s.name
@@ -714,23 +731,30 @@ func release() {
 	releaseHDVoice()
 	clearStandin(liveParkOps(), true)
 	releaseStreams()
+	passThrough()
 }
 
 // releaseStreams moves every stream that plays through an equalizer to
-// the output that equalizer plays on. Equalizer streams stay where they are.
+// the output that equalizer plays on. Equalizer streams stay where they are,
+// and so does the music on the one where the policy starts it (placed.go):
+// that one passes it on unchanged.
 func releaseStreams() {
 	out, err := pactl("list", "sinks")
 	if err != nil {
 		return
 	}
-	sk := parseSinks(out)
+	sk, ins := parseSinks(out), inputs()
+	stay := placedOn(sk, ins)
+	if leavePlaced(sk, ins) {
+		stay = ""
+	}
 	var eqs []string
 	for _, k := range sk {
-		if isEqSinkName(k.name) {
+		if isEqSinkName(k.name) && k.name != stay {
 			eqs = append(eqs, k.name)
 		}
 	}
-	releaseFrom(sk, inputs(), eqs)
+	releaseFrom(sk, ins, eqs)
 }
 
 // loadArgs returns the module name and arguments of the equalizer's
@@ -742,7 +766,7 @@ func loadArgs() []string {
 		return nil
 	}
 	for _, l := range strings.Split(string(b), "\n") {
-		f := strings.Fields(l)
+		f := fields(l)
 		if len(f) < 2 || f[0] != "load-module" || f[1] != "module-ladspa-sink" {
 			continue
 		}
@@ -756,6 +780,17 @@ func loadArgs() []string {
 		return f[1:]
 	}
 	return nil
+}
+
+// fields splits at blanks that are not between single quotes.
+func fields(l string) []string {
+	quote := false
+	return strings.FieldsFunc(l, func(r rune) bool {
+		if r == '\'' {
+			quote = !quote
+		}
+		return !quote && (r == ' ' || r == '\t' || r == '\r')
+	})
 }
 
 var reMaster = regexp.MustCompile(`(?m)^\s+device\.master_device = "([^"]+)"`)
@@ -817,6 +852,8 @@ func watch() {
 		}
 		resetRouting() // a (re)started sound service numbers its streams anew
 		ensureSink()
+		mendRoute()
+		askRouteSoon()
 		soundCalls.forget()
 		followSound()
 		routeMu.Lock()
@@ -995,6 +1032,7 @@ func main() {
 		routeMu.Lock()
 		releaseStreams()
 		dropSlots()
+		passThrough()
 		stopHDVoice()
 		os.Exit(0)
 	}()

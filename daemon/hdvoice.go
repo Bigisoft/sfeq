@@ -218,8 +218,8 @@ func hdContent() (string, bool) {
 
 const hdAnswer = 10 * time.Second
 
-// askHD asks the root helper and says whether it did it.
-func askHD(name string, done func() bool) bool {
+// askHelper asks the root helper and says whether it did it.
+func askHelper(name string, done func() bool) bool {
 	req := filepath.Join(hdAskDir, name)
 	w, err := os.OpenFile(req, os.O_WRONLY|os.O_CREATE, 0600)
 	if err != nil {
@@ -252,7 +252,7 @@ func applyHDFlag() {
 	want, ok := hdContent()
 	hdMissing.Store(!ok)
 	if !hdWanted() || !ok {
-		if !gone() && !askHD(hdvoice.Off, gone) {
+		if !gone() && !askHelper(hdvoice.Off, gone) {
 			log.Printf("hd voice: the helper that switches it off does not answer")
 		}
 		return
@@ -280,7 +280,7 @@ func applyHDFlag() {
 		log.Printf("hd voice: the audio chip does not take bt_wbs (%v): staying narrowband", err)
 		return
 	}
-	if !askHD(hdvoice.On, right) {
+	if !askHelper(hdvoice.On, right) {
 		hdMissing.Store(true)
 		log.Printf("hd voice: the helper that switches it on does not answer")
 	}

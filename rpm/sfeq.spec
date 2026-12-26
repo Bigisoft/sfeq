@@ -47,10 +47,19 @@ install -D -m 644 %{_sourcedir}/sfeq-restart-sound.service %{buildroot}/usr/lib/
 install -D -m 755 %{_sourcedir}/sfeq-bt-forget %{buildroot}/usr/libexec/sfeq/sfeq-bt-forget
 install -D -m 644 %{_sourcedir}/sfeq-bt-forget.path %{buildroot}/usr/lib/systemd/system/sfeq-bt-forget.path
 install -D -m 644 %{_sourcedir}/sfeq-bt-forget.service %{buildroot}/usr/lib/systemd/system/sfeq-bt-forget.service
+install -D -m 644 %{_sourcedir}/sfeq-route-check.path %{buildroot}/usr/lib/systemd/system/sfeq-route-check.path
+install -D -m 644 %{_sourcedir}/sfeq-route-check.service %{buildroot}/usr/lib/systemd/system/sfeq-route-check.service
+# always on, as links of the package: without the check there must be no rule
+install -d %{buildroot}/usr/lib/systemd/system/multi-user.target.wants
+ln -s ../sfeq-route-check.path ../sfeq-route-check.service %{buildroot}/usr/lib/systemd/system/multi-user.target.wants/
 install -D -m 644 %{_sourcedir}/sfeq-tmpfiles.conf %{buildroot}/usr/lib/tmpfiles.d/sfeq.conf
 install -D -m 644 %{_sourcedir}/zz-sfeq.pa %{buildroot}/etc/pulse/default_sailfish.pa.d/zz-sfeq.pa
 install -D -m 644 %{_sourcedir}/sfeq-policy.conf %{buildroot}/etc/pulse/xpolicy.conf.d/sfeq.conf
 install -D -m 644 %{_sourcedir}/zz-sfeq-voip.conf %{buildroot}/etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf
+# leads nowhere until the root helper writes the rule that starts music on the
+# equalizer. Only a link, and only in this package: an older version or none
+# has no such rule, whatever is left in /var/lib/sfeq
+ln -s /var/lib/sfeq/route.conf %{buildroot}/etc/pulse/xpolicy.conf.d/zz-sfeq-route.conf
 # leads nowhere until HD voice is switched on: then the phone's own line is used
 ln -s /var/lib/sfeq/bluez5-hdvoice.pa %{buildroot}/etc/pulse/bluez5_discover_custom.pa
 install -D -m 644 %{_sourcedir}/bt-quirks.conf %{buildroot}/usr/share/sfeq/bt-quirks.conf
@@ -111,6 +120,9 @@ else
         systemctl try-restart sfeq-bt-forget.path >/dev/null 2>&1 || :
     fi
 fi
+# the rule for where music starts: is it still right, now and later
+systemctl start sfeq-route-check.path >/dev/null 2>&1 || :
+/usr/libexec/sfeq/sfeq-bt-forget check-route >/dev/null 2>&1 || :
 # daily update check: enabled for every user, started in the running session
 # (it also takes away an update notice right after the update is installed)
 systemctl --global enable %{name}-update.timer >/dev/null 2>&1 || :
@@ -142,7 +154,15 @@ fi
 exit 0
 
 %preun
+# the rule for where music starts goes before the outputs it is for: always
+# when the package goes, and when a version without them takes its place
+if [ "$1" -eq 0 ] || ! grep -qs '^load-module module-remap-sink sink_name=sink.sfeq_last .*sfeq.route=true' /etc/pulse/default_sailfish.pa.d/zz-sfeq.pa; then
+    systemctl stop sfeq-bt-forget.path sfeq-bt-forget.service >/dev/null 2>&1 || :
+    rm -f /var/lib/sfeq/route.conf
+    [ "$1" -eq 0 ] || ! systemctl -q is-enabled sfeq-bt-forget.path 2>/dev/null || systemctl start sfeq-bt-forget.path >/dev/null 2>&1 || :
+fi
 if [ "$1" -eq 0 ]; then
+    systemctl stop sfeq-route-check.path >/dev/null 2>&1 || :
     systemctl disable --now sfeq-bt-forget.path >/dev/null 2>&1 || :
     rm -f /var/lib/sfeq/bt-forget-added
     rm -rf /run/sfeq/forget /run/sfeq/forgot
@@ -160,8 +180,9 @@ if [ "$1" -eq 0 ]; then
     [ ! -f "$f" ] || echo "$(stat -c %%Z "$f") $(sha256sum "$f" | cut -d' ' -f1) $f" >> /run/sfeq/replaced 2>/dev/null || :
 fi
 # erase: stop the service and move the streams that play through the
-# equalizer back to the normal output. The idle equalizer sink is never
-# unloaded live and is gone after the next restart of the phone.
+# equalizer back to the normal output; where the policy starts music on it,
+# it passes the sound on unchanged. The equalizer sink is never unloaded live
+# and is gone after the next restart of the phone.
 if [ "$1" -eq 0 ]; then
     /usr/libexec/sfeq/sfeq-session stop
     systemctl --global disable sfeq.service >/dev/null 2>&1 || :
@@ -181,6 +202,7 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 # routing and the link bluez5_discover_custom.pa are package files
 # and are already gone.
 if [ "$1" -eq 0 ]; then
+    rm -f /var/lib/sfeq/route.conf /home/*/.config/sfeq/route-failed
     rm -f /var/lib/sfeq/bluez5-hdvoice.pa /home/*/.config/sfeq/hdvoice /home/*/.cache/sfeq/service.log
     echo "$(date +%%s) - /etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf" >> /run/sfeq/replaced 2>/dev/null || :
 fi
@@ -193,6 +215,10 @@ exit 0
 /usr/libexec/%{name}/sfeq-bt-forget
 /usr/lib/systemd/system/sfeq-bt-forget.path
 /usr/lib/systemd/system/sfeq-bt-forget.service
+/usr/lib/systemd/system/sfeq-route-check.path
+/usr/lib/systemd/system/sfeq-route-check.service
+/usr/lib/systemd/system/multi-user.target.wants/sfeq-route-check.path
+/usr/lib/systemd/system/multi-user.target.wants/sfeq-route-check.service
 /usr/lib/tmpfiles.d/sfeq.conf
 /usr/lib/systemd/user/%{name}-update.service
 /usr/lib/systemd/user/%{name}-update.timer
@@ -209,6 +235,7 @@ exit 0
 /etc/pulse/default_sailfish.pa.d/zz-sfeq.pa
 /etc/pulse/xpolicy.conf.d/sfeq.conf
 /etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf
+/etc/pulse/xpolicy.conf.d/zz-sfeq-route.conf
 /etc/pulse/bluez5_discover_custom.pa
 /usr/share/sfeq
 /usr/share/applications/sfeq.desktop

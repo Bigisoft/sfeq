@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"sfeq/internal/eqroute"
 )
 
 const eqStreamName = "sfeq-equalizer"
@@ -56,8 +58,14 @@ func compatState() (bool, string) {
 
 // sinkInfo is one sink of `pactl list sinks`: index, name, the master it
 // plays on and the plugin revision (filter sinks only; "" for plugins from
-// before revisions), the module that owns it and the plugin's label.
-type sinkInfo struct{ idx, name, master, module, rev, label string }
+// before revisions), the module that owns it, the plugin's label, and whether
+// the policy may start music on it (eqroute.Property).
+type sinkInfo struct {
+	idx, name, master, module, rev, label string
+	route                                 bool
+}
+
+const routeLine = eqroute.Property + ` = "true"`
 
 var rePluginLabel = regexp.MustCompile(`^\s+device\.ladspa\.label = "([^"]*)"`)
 
@@ -80,6 +88,8 @@ func parseSinks(out string) []sinkInfo {
 		t := strings.TrimSpace(l)
 		if n, ok := strings.CutPrefix(t, "Name: "); ok {
 			c.name = n
+		} else if t == routeLine {
+			c.route = true
 		} else if m := reModule.FindStringSubmatch(l); m != nil {
 			c.module = m[1]
 		} else if m := reMaster.FindStringSubmatch(l); m != nil {
@@ -209,11 +219,9 @@ func releaseFrom(sk []sinkInfo, ins []input, names []string) {
 func watchdog() {
 	routeMu.Lock()
 	defer routeMu.Unlock()
-	if !gate.on {
-		return
-	}
 	sk, ins, ok := soundState()
-	if !ok {
+	// music that starts there is there with the equalizer off too
+	if !ok || !gate.on && placedOn(sk, ins) == "" {
 		return
 	}
 	bad := stalls.see(stalledEqs(sk, ins), looks.clock())
