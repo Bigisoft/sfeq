@@ -275,8 +275,16 @@ func (p *placedSound) run(a ...string) (string, error) {
 	return "", nil
 }
 
+// A test must not leave a question of its own running into the next one.
+func init() { askRouteSoon = func() {} }
+
 func usePlacedSound(t *testing.T) *placedSound {
 	newFakeSound(t)
+	// what an earlier test left to do would come along
+	round = soundRound{}
+	sweepAgain.Store(false)
+	guardAgain.Store(false)
+	routeAgain.Store(false)
 	p := &placedSound{streams: map[string]string{}, at: time.Unix(5000, 0)}
 	usePactl(t, p.run)
 	looks.reset(func() time.Time { p.Lock(); defer p.Unlock(); return p.at })

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -410,12 +411,13 @@ func TestWatchdogWithTheEqualizerOff(t *testing.T) {
 		p := atStart(rule)
 		p.inputs = strings.Replace(p.inputs, "Corked: no", "Corked: yes", 1) + streamText(10, 3, "", "song", "player")
 		p.use(t)
-		now := time.Now()
-		looks.reset(func() time.Time { return now })
+		start := time.Now()
+		var later atomic.Int64 // a timer of an earlier test may still ask for the time
+		looks.reset(func() time.Time { return start.Add(time.Duration(later.Load())) })
 		setEnabled(false)
 		watchdog()
 		p.want(t, "seen once")
-		now = now.Add(stallConfirm + time.Second)
+		later.Store(int64(stallConfirm + time.Second))
 		watchdog()
 		if rule {
 			p.want(t, "seen again", "10>sink.out")
