@@ -147,7 +147,9 @@ func (l *soundLooks) clock() time.Time {
 	return l.now()
 }
 
-var looks = newSoundLooks(askApart, time.Now)
+var looks *soundLooks
+
+func init() { looks = newSoundLooks(askApart, time.Now) } // askApart looks at it itself
 
 var (
 	apartMu   sync.Mutex
@@ -155,18 +157,39 @@ var (
 	apart     = 250 * time.Millisecond // between two lists the audio thread is asked for
 )
 
+// askApart is `pactl list what`, and for those two one at a time. The check for
+// an output of the music asks for the outputs itself, so it never runs while
+// this holds the turn. It runs again after each wait; without events, where it
+// would ask anew and have to wait again each time, only once.
 func askApart(what string) (string, error) {
-	if what != "sinks" && what != "sink-inputs" {
+	if what != "sinks" && what != "sink-inputs" || fakePactl.Load() != nil {
 		return runPactl("list", what)
 	}
-	if fakePactl.Load() == nil && touchesStreams([]string{"list", what}) && !routeGuard() {
-		return "", errNoRouteOutput // before waiting for the turn: this may ask for the outputs itself
+	check := touchesStreams([]string{"list", what})
+	for tries := 0; ; tries++ {
+		if check && !routeGuard() {
+			return "", errNoRouteOutput
+		}
+		began := time.Now()
+		apartMu.Lock()
+		wait := time.Until(apartLast.Add(apart))
+		if wait <= 0 && time.Since(began) < 20*time.Millisecond || tries > 10 {
+			out, err := execPactl("list", what)
+			apartLast = time.Now()
+			apartMu.Unlock()
+			return out, err
+		}
+		apartMu.Unlock()
+		time.Sleep(wait)
+		check = check && tries < 5 && looks.hears()
 	}
-	apartMu.Lock()
-	defer apartMu.Unlock()
-	time.Sleep(time.Until(apartLast.Add(apart)))
-	defer func() { apartLast = time.Now() }()
-	return runPactl("list", what)
+}
+
+// hears: the events come in, so what is kept is known to be right.
+func (l *soundLooks) hears() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.live
 }
 
 // list is `pactl list what`, from memory when nothing changed since.

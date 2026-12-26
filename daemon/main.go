@@ -361,6 +361,11 @@ func runPactl(args ...string) (string, error) {
 	if touchesStreams(args) && !routeGuard() {
 		return "", errNoRouteOutput
 	}
+	return execPactl(args...)
+}
+
+// execPactl asks without the check of runPactl; replaced in tests.
+var execPactl = func(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := pactlCommand(ctx, args...)

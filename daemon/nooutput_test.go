@@ -3,7 +3,9 @@ package main
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"sfeq/internal/eqroute"
 )
@@ -60,5 +62,56 @@ func TestRestartWhileMusicHasNoOutput(t *testing.T) {
 	o.pactl = func(...string) (string, error) { return "", errors.New("hangs") }
 	if no := restartRefusal(o); no != restartNoAnswer {
 		t.Error(no)
+	}
+}
+
+// The check asks for the outputs while the streams are asked for. That may
+// neither wait for itself nor let two lists run together.
+func TestTheCheckAsksForTheOutputsItself(t *testing.T) {
+	var mu sync.Mutex
+	var asked []string
+	var last time.Time
+	running, together, close := 0, false, false
+	oldExec, oldGuard, oldApart := execPactl, routeGuard, apart
+	t.Cleanup(func() { execPactl, routeGuard, apart = oldExec, oldGuard, oldApart; looks.reset(time.Now) })
+	apart = 40 * time.Millisecond
+	routeGuard = func() bool { _, err := looks.list("sinks"); return err == nil }
+	execPactl = func(a ...string) (string, error) {
+		mu.Lock()
+		running++
+		together, close = together || running > 1, close || time.Since(last) < apart
+		asked = append(asked, a[len(a)-1])
+		mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+		mu.Lock()
+		running--
+		last = time.Now()
+		mu.Unlock()
+		return "", nil
+	}
+	for _, live := range []bool{false, true} {
+		looks.reset(time.Now)
+		looks.mu.Lock()
+		looks.live = live
+		looks.mu.Unlock()
+		asked = nil
+		done := make(chan struct{})
+		go func() {
+			var wg sync.WaitGroup
+			for _, what := range []string{"sink-inputs", "sinks", "sink-inputs"} {
+				wg.Add(1)
+				go func() { defer wg.Done(); askApart(what) }()
+			}
+			wg.Wait()
+			done <- struct{}{}
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("they wait for each other")
+		}
+		if together || close {
+			t.Errorf("events %v: together %v, too close %v: %q", live, together, close, asked)
+		}
 	}
 }
