@@ -363,13 +363,11 @@ func runPactl(args ...string) (string, error) {
 	return string(out), err
 }
 
-// sinks: index -> name, empty when the sound service does not answer.
+// sinks: index -> name, as before when the sound service does not answer.
 func sinks() map[string]string {
 	m := map[string]string{}
-	if out, err := looks.list("sinks"); err == nil {
-		for _, s := range parseSinks(out) {
-			m[s.idx] = s.name
-		}
+	for _, s := range parseSinks(looks.last("sinks")) {
+		m[s.idx] = s.name
 	}
 	return m
 }
@@ -502,7 +500,6 @@ func route() {
 		if anyCurrent(older) {
 			continue
 		}
-		_, waited := btHeld[s.name]
 		if !failedBt[s.name].due(looks.clock()) {
 			continue
 		}
@@ -520,9 +517,7 @@ func route() {
 			}
 			loaded = true
 			sk = withLoaded(sk, n, slot) // the next device must not get its slot
-			if len(older) > 0 || waited {
-				tracker.reset() // the streams already there move over too
-			}
+			tracker.reset()              // the streams already there move over too
 		}
 	}
 	if loaded {
@@ -839,6 +834,10 @@ func watch() {
 			for sc := bufio.NewScanner(out); sc.Scan(); {
 				l := sc.Text()
 				looks.event(l) // at once, also while the routing waits
+				if strings.Contains(l, "'new' on sink-input #") {
+					// the policy may still sort it into another group, without an event
+					time.AfterFunc(looksSettle, func() { looks.stale("sink-inputs") })
+				}
 				if soundCalls.event(l); strings.Contains(l, " on sink") || strings.Contains(l, " on card") || strings.Contains(l, " on source #") {
 					lines <- l
 				}

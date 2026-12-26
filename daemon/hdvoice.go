@@ -296,13 +296,10 @@ func hdState(msbc bool, fileSince, soundSince time.Time) (pending, missing bool)
 	return msbc != on, hdMissing.Load()
 }
 
-// msbcLoaded: the running sound service offers mSBC.
+// msbcLoaded: the running sound service offers mSBC; as before when it does
+// not answer.
 func msbcLoaded() bool {
-	out, err := looks.list("modules")
-	if err != nil {
-		return false
-	}
-	return offersMSBC(out)
+	return offersMSBC(looks.last("modules"))
 }
 
 var reDiscover = regexp.MustCompile(`(?m)^\s+Name: module-bluez5-discover\n\s+Argument: (.*)$`)

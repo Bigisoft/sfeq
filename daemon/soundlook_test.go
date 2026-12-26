@@ -257,3 +257,37 @@ func TestJobsNeverOverlap(t *testing.T) {
 		t.Errorf("the one that hangs ran %d times, the other %d times", slow, quick)
 	}
 }
+
+// While the sound service hangs, those who wait for the same answer do not
+// each ask again, and what was there is still there.
+func TestNoAnswerIsShared(t *testing.T) {
+	var mu sync.Mutex
+	asked, down := 0, false
+	l := newSoundLooks(func(string) (string, error) {
+		mu.Lock()
+		asked++
+		no := down
+		mu.Unlock()
+		if no {
+			time.Sleep(100 * time.Millisecond)
+			return "", errors.New("timeout")
+		}
+		return "Sink #1", nil
+	}, time.Now)
+	l.last("sinks")
+	mu.Lock()
+	asked, down = 0, true
+	mu.Unlock()
+	var all sync.WaitGroup
+	for range 10 {
+		all.Go(func() {
+			if got := l.last("sinks"); got != "Sink #1" {
+				t.Errorf("%q", got)
+			}
+		})
+	}
+	all.Wait()
+	if asked > 2 {
+		t.Errorf("asked %d times", asked)
+	}
+}
