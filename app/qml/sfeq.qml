@@ -255,8 +255,10 @@ ApplicationWindow {
         }, function () { serviceUp = false })
     }
     Timer {
+        id: poll
         interval: 4000
         repeat: true
+        triggeredOnStart: true // what is shown is old when the app is opened again
         running: Qt.application.active && app.loaded
         onTriggered: app.refreshStatus()
     }
@@ -282,7 +284,8 @@ ApplicationWindow {
             s.output = app.output
         if (app.custom)
             s.custom = app.custom
-        svc.typedCall("Set", [{ "type": "s", "value": JSON.stringify(s) }])
+        // not taken: show what really is, not what was asked for
+        svc.typedCall("Set", [{ "type": "s", "value": JSON.stringify(s) }], function () { }, function () { app.settingsOk = false; app.load() })
     }
 
     // ---- the outputs
@@ -292,6 +295,7 @@ ApplicationWindow {
         var bt = silentOf(key) || (btDev && btDev.addr === key ? btDev : null)
         var o = outputs.filter(function (x) { return x.key === key })[0]
                 || (bt ? { "key": key, "kind": "bluetooth", "name": bt.name, "connected": key === output } : null)
+                || (/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(key) ? { "key": key, "kind": "bluetooth", "connected": key === output } : null)
                 || { "key": key, "kind": onSpeaker ? "speaker" : onBluetooth ? "bluetooth" : "wired", "connected": key === output }
         if (key !== output)
             return o
@@ -325,12 +329,15 @@ ApplicationWindow {
             return "Connected, but no sound can go to it"
         var o = outputOf(key)
         var t = presetNames[Math.max(0, presetIds.indexOf(o.preset))] + ", enhancer " + enhancerNames[Math.max(0, enhancerIds.indexOf(o.enhancer))]
+        // first what matters most: a long line is cut at the end
+        if (o.kind === "bluetooth" && o.noBtProtect)
+            t = "Protection off, " + t
         var b = batteryText(key)
         if (b)
             t += ", battery " + b
-        if (btDev && btDev.addr === key)
+        if (stateKnown && btDev && btDev.addr === key)
             t += ", " + btLevelName(btDev.codecNow) + " quality"
-        return t + (o.kind === "bluetooth" && o.noBtProtect ? ", protection off" : "")
+        return t
     }
 
     function pickPreset(key, id) {

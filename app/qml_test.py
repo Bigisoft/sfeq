@@ -618,6 +618,47 @@ def test_battery():
     a.clean()
 
 
+def test_old_or_unsaved_things_are_not_shown():
+    # a new device that goes while its page is open, before it has a sound
+    new = "02:00:00:00:00:09"
+    a = App(btSilent=[{"addr": new, "name": "New Buds", "working": False}])
+    a.js("openPage('DevicePage.qml', { 'key': '%s' })" % new)
+    wait(40)
+    header = lambda: next(i for i in a.items() if i.metaObject().className().startswith("PageHeader")).property("title")
+    assert header() == "New Buds"
+    a.service(btSilent=[])
+    assert header() == "New Buds" and a.page.property("bluetooth"), header()
+    a.clean()
+    # a change the service does not take does not stay on the screen
+    a = App()
+    a.bus.setProperty("up", False)
+    a.js("applyPreset('rock')")
+    wait(120)
+    assert a.item("statusText").property("text") == "The equalizer service is not running."
+    a.bus.setProperty("up", True)
+    a.js("refreshStatus()")
+    wait(30)
+    assert a.js("preset") == "flat", a.js("preset")
+    a.clean()
+    # opened again: look at once, not after four seconds
+    a = App()
+    poll = a.js("poll")
+    assert poll.property("triggeredOnStart") is True
+    n = len(a.calls("State"))
+    poll.stop()
+    poll.start()
+    wait(30)
+    assert len(a.calls("State")) == n + 1
+    a.clean()
+    # no quality from before while the service is gone, and what matters is not cut
+    a = App(**dict(BT, noBtProtect=True, preset="rock", enhancer="music"))
+    assert a.js("soundText('%s')" % SPK) == "Protection off, Rock, enhancer Music, Standard quality"
+    a.bus.setProperty("up", False)
+    a.js("refreshStatus()")
+    assert a.js("soundText('%s')" % SPK) == "Protection off, Rock, enhancer Music"
+    a.clean()
+
+
 def test_connected_without_sound():
     # the earbuds are connected, but the music is on the phone's speaker
     connected = [dict(o, connected=True) if o["key"] == BUDS else o for o in OUTPUTS]

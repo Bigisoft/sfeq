@@ -12,6 +12,9 @@ Page {
     property bool showQuality: false
 
     readonly property var out: eq.outputOf(key)
+    // stays when the device goes while the page is open
+    property string name: ""
+    onOutChanged: if (out.name) name = out.name
     readonly property bool playing: key === eq.output
     readonly property bool bluetooth: out.kind === "bluetooth"
     // one that never had an output has no sound of its own yet
@@ -64,7 +67,7 @@ Page {
             id: column
             width: parent.width
 
-            PageHeader { title: eq.outputName(page.key) }
+            PageHeader { title: page.out.name ? eq.outputName(page.key) : page.name || eq.outputName(page.key) }
 
             PageText {
                 objectName: "deviceState"
