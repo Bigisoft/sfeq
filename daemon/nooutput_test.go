@@ -157,6 +157,14 @@ func TestNoRouteOutputIsNoCall(t *testing.T) {
 	if !appCall.Load() {
 		t.Error("an app call counts as ended")
 	}
+	// but it is no reason to wait with the headphones: the streams that would
+	// tell of its end cannot be read before they are back
+	for _, to := range []string{"bta2dp", "bta2dpforalien"} {
+		noOutputPhone(t, "Module #4\n\tName: module-policy-enforcement\n\tProperties:\n\t\tpolicy.sink_route.target = \""+to+"\"\n")
+		if maybeCall() {
+			t.Errorf("%s counts as a call", to)
+		}
+	}
 }
 
 func TestStrandedMusicIsPausedWithoutItsStreams(t *testing.T) {

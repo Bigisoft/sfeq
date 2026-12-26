@@ -421,11 +421,20 @@ func loadEq(name, master, desc string, slot int, id identity) error {
 // maybeCall: a call is running, or the sound service did not say.
 func maybeCall() bool {
 	out, err := looks.list("sink-inputs")
-	if errors.Is(err, errNoRouteOutput) { // then the route tells
+	if errors.Is(err, errNoRouteOutput) {
+		// then the route tells, not appCall: that one stays as it was as long
+		// as the streams cannot be read, and what waits for the end of the
+		// call is what brings the output back
 		to := routeTarget(looks.last("modules"))
-		return strings.HasSuffix(to, "forcall") || strings.HasSuffix(to, "foralien") || appCall.Load() || btCallCard() != ""
+		return callRoute(to) || btCallCard() != ""
 	}
 	return err != nil || callRunning(parseInputs(out))
+}
+
+// callRoute: the policy plays a call there. "bta2dpforalien" is the music of
+// an Android app.
+func callRoute(target string) bool {
+	return strings.HasSuffix(target, "forcall") || strings.HasSuffix(target, "foralien") && !strings.HasPrefix(target, "bta2dp")
 }
 
 // callRunning: a call plays or records through the sound service; nothing

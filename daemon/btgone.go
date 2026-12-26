@@ -195,7 +195,7 @@ func cardOutput(card string, cards []cardInfo, sk []sinkInfo, target string) car
 	i := slices.IndexFunc(cards, func(c cardInfo) bool { return c.name == card })
 	switch {
 	case i >= 0 && (cards[i].active == "handsfree_head_unit" || cards[i].active == "headset_head_unit"),
-		strings.HasSuffix(target, "forcall"), strings.HasSuffix(target, "foralien") && !strings.HasPrefix(target, "bta2dp"):
+		callRoute(target):
 		return cardCall
 	}
 	if _, ok := btSinkOf(sk, card); ok {
