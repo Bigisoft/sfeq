@@ -906,11 +906,8 @@ const (
 func (n *eventNeeds) add(e soundEvent) (after time.Duration) {
 	l := e.line
 	switch e.when {
-	case evQuiet:
+	case evQuiet, evWait:
 		return 0
-	case evSettle: // music that started where it should: nothing is asked meanwhile
-		n.route = true
-		return looksSettle + soonOutput
 	case evNow: // that music counts now
 		n.route, after = true, soonRoute
 	}

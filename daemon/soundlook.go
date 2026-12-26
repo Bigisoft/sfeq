@@ -14,18 +14,23 @@ package main
 // itself, and all who look in between share it. In case an event is ever
 // lost, an answer is not kept for longer than looksKeep.
 //
-// PulseAudio's audio thread fills the output in between its answers, and a new
-// song has no reserve yet. So nothing is asked because a song starts where it
-// should (placed.go): not for the change of the output it wakes up, and for the
-// stream itself only looksSettle later. Whatever else happens then, as a call,
-// another route or an output that comes or goes, counts at once as before, and
-// so does the song. A stream that ends is taken out of the answer that is kept.
+// While PulseAudio waits, no player gets its sound through. On the phone, a list
+// of the outputs and one of the streams at the same time made gaps in songs that
+// had just started. So:
+//   - nothing is asked because a song starts where it should (placed.go): not
+//     for the output it wakes up, and for the stream only once no stream has
+//     changed for looksQuiet. Whatever else happens, as a call, a recording,
+//     another route or an output that comes or goes, counts at once, and so do
+//     the streams then;
+//   - a stream that ends is taken out of the answer that is kept;
+//   - never two of these lists together, and some time between them.
 //
 // Before a restart of the sound and during a switch of the headphones pactl is
 // asked directly.
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,9 +39,11 @@ import (
 
 const (
 	looksKeep   = 5 * time.Minute
-	looksMost   = looksKeep + time.Minute // for who looks in between, so that not all are asked for together
-	looksSettle = 3 * time.Second         // a new stream is what it stays
-	looksBusy   = 5 * time.Second         // more may follow a change that is not only of a stream
+	looksLong   = 30 * time.Minute // while music starts where it should
+	looksMore   = time.Minute      // for who looks in between, so that not all are asked for together
+	looksSettle = 3 * time.Second  // a new stream is what it stays
+	looksQuiet  = 8 * time.Second  // no song starts just now
+	looksBusy   = 5 * time.Second  // more may follow a change that is not only of a stream
 )
 
 // lookKinds: `pactl list` of these is kept; the events name them so.
@@ -55,7 +62,8 @@ type soundLooks struct {
 	open   map[string]bool        // it is being asked for right now
 	right  bool                   // music starts where it should
 	mics   map[string]bool        // what records: with a call, where a voice starts matters at once
-	later  bool                   // a stream changed, that counts looksSettle later
+	later  bool                   // a stream changed, that counts when it is quiet
+	quiet  time.Time              // when that is
 	busy   time.Time              // until then a stream that changes counts at once
 	after  func(time.Duration, func())
 	ask    func(what string) (string, error)
@@ -82,7 +90,7 @@ func (l *soundLooks) reset(now func() time.Time) {
 	defer l.mu.Unlock()
 	l.live, l.failed, l.seen, l.have, l.now = false, false, map[string]uint64{}, map[string]look{}, now
 	l.good, l.fails, l.open = map[string]string{}, map[string]int{}, map[string]bool{}
-	l.right, l.later, l.busy, l.mics = false, false, time.Time{}, map[string]bool{}
+	l.right, l.later, l.quiet, l.busy, l.mics = false, false, time.Time{}, time.Time{}, map[string]bool{}
 }
 
 // calm: whether music starts where it should, so that a new stream can wait.
@@ -102,6 +110,27 @@ func (l *soundLooks) settled() {
 	}
 }
 
+// waitQuiet lets the streams that changed count once it is quiet.
+func (l *soundLooks) waitQuiet(d time.Duration) {
+	l.after(d, func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if left := l.quiet.Sub(l.now()); l.later && left > 0 {
+			l.waitQuiet(left)
+			return
+		}
+		l.settled()
+	})
+}
+
+// old: how long an answer is kept without an event. l.mu is held.
+func (l *soundLooks) old() time.Duration {
+	if l.right {
+		return looksLong
+	}
+	return looksKeep
+}
+
 // kept is what is known of the outputs and streams without asking.
 func (l *soundLooks) kept() (sinks, inputs string, ok bool) {
 	l.mu.Lock()
@@ -118,7 +147,27 @@ func (l *soundLooks) clock() time.Time {
 	return l.now()
 }
 
-var looks = newSoundLooks(func(what string) (string, error) { return runPactl("list", what) }, time.Now)
+var looks = newSoundLooks(askApart, time.Now)
+
+var (
+	apartMu   sync.Mutex
+	apartLast time.Time
+	apart     = 250 * time.Millisecond // between two lists the audio thread is asked for
+)
+
+func askApart(what string) (string, error) {
+	if what != "sinks" && what != "sink-inputs" {
+		return runPactl("list", what)
+	}
+	if fakePactl.Load() == nil && touchesStreams([]string{"list", what}) && !routeGuard() {
+		return "", errNoRouteOutput // before waiting for the turn: this may ask for the outputs itself
+	}
+	apartMu.Lock()
+	defer apartMu.Unlock()
+	time.Sleep(time.Until(apartLast.Add(apart)))
+	defer func() { apartLast = time.Now() }()
+	return runPactl("list", what)
+}
 
 // list is `pactl list what`, from memory when nothing changed since.
 func (l *soundLooks) list(what string) (string, error) {
@@ -135,7 +184,7 @@ func (l *soundLooks) list(what string) (string, error) {
 	}
 	h, ok := l.have[what]
 	seen := l.seen[what] // before asking: what changes meanwhile counts as new
-	fresh := ok && l.live && h.seen == seen && l.now().Sub(h.at) < looksMost
+	fresh := ok && l.live && h.seen == seen && l.now().Sub(h.at) < l.old()+looksMore
 	l.mu.Unlock()
 	if fresh {
 		return h.out, nil
@@ -221,13 +270,10 @@ func (l *soundLooks) event(line string) soundEvent {
 	case k == "sink-inputs" && gone && l.dropStream(eventIndex(line)):
 		return e
 	case k == "sink-inputs" && !gone && l.right && len(l.mics) == 0 && !l.now().Before(l.busy):
-		if e.when = evSettle; !l.later {
+		e.when, l.quiet = evWait, l.now().Add(looksQuiet)
+		if !l.later {
 			l.later = true
-			l.after(looksSettle, func() {
-				l.mu.Lock()
-				defer l.mu.Unlock()
-				l.settled()
-			})
+			l.waitQuiet(looksQuiet)
 		}
 		return e
 	case k == "sink-inputs":
@@ -255,9 +301,12 @@ type soundEvent struct {
 const (
 	evSoon   = iota // as its kind does
 	evQuiet         // it changes nothing that is read here
-	evSettle        // a stream that can wait
+	evWait          // a stream that can wait: the regular look sees it
 	evNow           // the streams that waited cannot any more
 )
+
+// a line of "Ports:", not one of the formats after it
+var rePort = regexp.MustCompile(`(?m)^\t\t\S+: .*\((?:type: |priority: |priority )`)
 
 func eventIndex(line string) string {
 	_, n, _ := strings.Cut(line, "#")
@@ -278,15 +327,15 @@ func block(out, head string) (from, to int, ok bool) {
 	return from, len(out), true
 }
 
-// dullSink: only its state or volume can have changed, and nobody here reads
-// those: an output without ports that is no Bluetooth device. l.mu is held.
+// dullSink: only its state or volume can have changed, as it has no two ports to
+// choose from, and nobody reads those from the kept answer. l.mu is held.
 func (l *soundLooks) dullSink(idx string) bool {
 	h, ok := l.have["sinks"]
 	if !ok {
 		return false
 	}
 	from, to, ok := block(h.out, "Sink #"+idx)
-	return ok && !strings.Contains(h.out[from:to], "\tActive Port: ") && !strings.Contains(h.out[from:to], "\tName: bluez_")
+	return ok && len(rePort.FindAllStringIndex(h.out[from:to], 2)) < 2
 }
 
 // dropStream takes a stream that ended out of the kept answer; false: ask
@@ -325,13 +374,13 @@ func (l *soundLooks) news() (n uint64, ok bool) {
 	defer l.mu.Unlock()
 	n = l.seen["sinks"] + l.seen["sink-inputs"]
 	ok = l.live && !l.failed
-	oldest := ""
+	oldest, old := "", l.old()
 	for k, h := range l.have {
-		if l.now().Sub(h.at) >= looksKeep && (oldest == "" || h.at.Before(l.have[oldest].at)) {
+		if l.now().Sub(h.at) >= old && (oldest == "" || h.at.Before(l.have[oldest].at)) {
 			oldest = k
 		}
 	}
-	if oldest != "" { // one in each round, not all together
+	if oldest != "" && !l.now().Before(l.quiet) { // one in each round, not all together
 		delete(l.have, oldest)
 		ok = false
 	}

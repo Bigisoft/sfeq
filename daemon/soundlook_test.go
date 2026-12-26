@@ -199,12 +199,12 @@ func TestLooksAreSharedUntilSomethingChanges(t *testing.T) {
 	want("an output changed", 1)
 	l.changed(true)
 	want("we changed something", 1)
-	at = at.Add(looksMost)
+	at = at.Add(looksKeep + looksMore)
 	want("too old", 1)
 	during = func() { l.event("Event 'change' on sink #7"); during = nil }
-	at = at.Add(looksMost)
+	at = at.Add(looksKeep + looksMore)
 	want("it changed while we asked", 2)
-	at, fail = at.Add(looksMost), true
+	at, fail = at.Add(looksKeep+looksMore), true
 	want("no answer is not kept", 2)
 	if _, ok := l.news(); ok {
 		t.Error("after a question without an answer the regular look goes on")
@@ -237,6 +237,8 @@ func TestEventsAreAnsweredTogether(t *testing.T) {
 	}
 }
 
+func init() { apart = 0 }
+
 // placedSound is a phone where the policy starts music on the equalizer.
 type placedSound struct {
 	sync.Mutex
@@ -256,7 +258,7 @@ func (p *placedSound) run(a ...string) (string, error) {
 	p.asked = append(p.asked, a[len(a)-1])
 	switch strings.Join(a, " ") {
 	case "list sinks":
-		out := "Sink #0\n\tState: IDLE\n\tName: sink.primary_output\n\tOwner Module: 1\n\tActive Port: output-speaker\nSink #1\n\tName: sink.deep_buffer\n\tOwner Module: 2\n" +
+		out := "Sink #0\n\tState: IDLE\n\tName: sink.primary_output\n\tOwner Module: 1\n\tPorts:\n\t\toutput-speaker: Speaker (type: Speaker, priority: 100, available)\n\t\toutput-wired_headset: Headset (type: Headset, priority: 200, availability unknown)\n\tActive Port: output-speaker\nSink #1\n\tName: sink.deep_buffer\n\tOwner Module: 2\n" +
 			"Sink #3\n\tName: sink.sfeq\n\tOwner Module: 9\n\tProperties:\n\t\tdevice.master_device = \"sink.deep_buffer\"\n\t\tsfeq.route = \"true\"\n"
 		if p.bt {
 			out += "Sink #7\n\tName: bluez_sink.00_00_00_00_00_01.a2dp_sink\n\tOwner Module: 11\n"
@@ -299,7 +301,7 @@ func (p *placedSound) took() string {
 func (p *placedSound) settle() {
 	p.Lock()
 	due := p.due
-	p.due, p.at = nil, p.at.Add(looksSettle)
+	p.due, p.at = nil, p.at.Add(looksQuiet)
 	p.Unlock()
 	for _, f := range due {
 		f()
@@ -321,7 +323,7 @@ func (p *placedSound) starts(i, group string) (when int) {
 func TestASongThatStartsRightIsAskedForLater(t *testing.T) {
 	p := usePlacedSound(t)
 	for i := range 3 {
-		if w := p.starts(fmt.Sprint(20+i), "player"); w != evSettle {
+		if w := p.starts(fmt.Sprint(20+i), "player"); w != evWait {
 			t.Fatalf("it counts at %d", w)
 		}
 		checkOutput()
@@ -347,6 +349,41 @@ func TestASongThatStartsRightIsAskedForLater(t *testing.T) {
 		lookAtSound()
 		if s := p.took(); s != "" {
 			t.Fatalf("asked after its end: %q", s)
+		}
+	}
+}
+
+// One song after another: nothing is asked until none has started for a while.
+func TestSongAfterSong(t *testing.T) {
+	p := usePlacedSound(t)
+	for i := range 40 {
+		p.starts(fmt.Sprint(20+i), "player")
+		p.Lock()
+		p.at = p.at.Add(looksQuiet - time.Second)
+		due := p.due
+		p.due = nil
+		p.Unlock()
+		for _, f := range due {
+			f()
+		}
+		lookAtSound()
+	}
+	if s := p.took(); s != "" {
+		t.Errorf("asked: %q", s)
+	}
+	p.settle()
+	lookAtSound()
+	if s := p.took(); s != "sink-inputs" {
+		t.Errorf("asked then: %q", s)
+	}
+	// and later one at a time
+	p.Lock()
+	p.at = p.at.Add(looksLong)
+	p.Unlock()
+	for range 4 {
+		lookAtSound()
+		if s := p.took(); strings.Contains(s, " ") {
+			t.Errorf("together: %q", s)
 		}
 	}
 }
@@ -380,7 +417,7 @@ func TestWhatMakesANewStreamCountAtOnce(t *testing.T) {
 			t.Errorf("the stream waits: %d", w)
 		}
 		looks.event("Event 'remove' on source-output #4")
-		if w := p.starts("21", "player"); w != evSettle {
+		if w := p.starts("21", "player"); w != evWait {
 			t.Errorf("after it: %d", w)
 		}
 	})
