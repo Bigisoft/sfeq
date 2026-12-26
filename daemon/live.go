@@ -29,6 +29,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -358,8 +359,9 @@ func liveIdentity() (id identity, ok, sure bool) {
 // ---------- loading ----------
 
 // loadArgsFor fills in the load-module line of the .pa file. desc is the
-// sink's description, "" keeps the one there.
-func loadArgsFor(base []string, name, master, plugin, desc string, id identity) []string {
+// sink's description, "" keeps the one there; slot is the one of a Bluetooth
+// equalizer (sounds.go), 0 for none.
+func loadArgsFor(base []string, name, master, plugin, desc string, slot int, id identity) []string {
 	args := append([]string{}, base...)
 	for i, a := range args {
 		switch {
@@ -369,6 +371,8 @@ func loadArgsFor(base []string, name, master, plugin, desc string, id identity) 
 			args[i] = "sink_master=" + master
 		case strings.HasPrefix(a, "plugin=") && plugin != "":
 			args[i] = "plugin=" + plugin
+		case strings.HasPrefix(a, "label=") && slot > 0:
+			args[i] = "label=" + slotLabel + strconv.Itoa(slot)
 		case strings.HasPrefix(a, "sink_properties=") && desc != "":
 			args[i] = "sink_properties=device.description=" + desc
 		case strings.HasPrefix(a, "sink_input_properties="):
@@ -397,13 +401,13 @@ func livePlugin(base []string) string {
 }
 
 // loadEq loads an equalizer on an output.
-func loadEq(name, master, desc string, id identity) error {
+func loadEq(name, master, desc string, slot int, id identity) error {
 	base := loadArgs()
 	plugin := livePlugin(base)
 	if plugin == "" {
 		return fmt.Errorf("the plugin file is missing")
 	}
-	_, err := pactl(append([]string{"load-module"}, loadArgsFor(base, name, master, plugin, desc, id)...)...)
+	_, err := pactl(append([]string{"load-module"}, loadArgsFor(base, name, master, plugin, desc, slot, id)...)...)
 	sinkCacheAt = time.Time{}
 	return err
 }
@@ -498,7 +502,7 @@ func ensureSink() {
 		oldPlugin.Store(true)
 		return
 	}
-	if err := loadEq(name, m, "", id); err != nil {
+	if err := loadEq(name, m, "", 0, id); err != nil {
 		log.Printf("load %s on %s: %v", name, m, err)
 		oldPlugin.Store(len(mains) > 0)
 		return
