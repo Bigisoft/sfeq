@@ -10,7 +10,8 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
-// maxRequests in one run; there are never more in real use.
+// maxRequests answered in one run, the rest is only taken away; there are
+// never so many in real use.
 const maxRequests = 32
 
 // oldAnswer: nobody waits for it any more.
@@ -38,9 +39,6 @@ func Serve(dir, results string, handle func(adapter, device string) (string, err
 			if stuck[e.Name()] {
 				continue
 			}
-			if n++; n > maxRequests {
-				return nil // the path unit starts the helper again
-			}
 			fresh = true
 			adapter, device, ok := ParseName(e.Name())
 			fi, err := e.Info()
@@ -50,7 +48,10 @@ func Serve(dir, results string, handle func(adapter, device string) (string, err
 			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
 				stuck[e.Name()], ok = true, false
 			}
-			if !ok {
+			if ok {
+				n++
+			}
+			if !ok || n > maxRequests {
 				junk++
 				continue
 			}

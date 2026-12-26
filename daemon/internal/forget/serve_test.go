@@ -118,3 +118,17 @@ func TestServeAlsoAnswersWhatCameMeanwhile(t *testing.T) {
 		t.Error("old answers pile up")
 	}
 }
+
+func TestServeFindsARequestBehindJunk(t *testing.T) {
+	req, res := t.TempDir(), t.TempDir()
+	for i := 0; i < 3*maxRequests; i++ {
+		_ = os.WriteFile(filepath.Join(req, strings.Repeat("0", i+1)), nil, 0600)
+	}
+	good, _ := Name("99:99:99:99:99:99", "FF:11:22:AA:BB:EE")
+	_ = os.WriteFile(filepath.Join(req, good), nil, 0600)
+	n := 0
+	_ = Serve(req, res, func(string, string) (string, error) { n++; return Done, nil }, t.Logf)
+	if ents, _ := os.ReadDir(req); n != 1 || len(ents) != 0 {
+		t.Errorf("%d answers, %d left", n, len(ents))
+	}
+}
