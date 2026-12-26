@@ -357,7 +357,9 @@ func pactl(args ...string) (string, error) {
 // pactlNow does not wait for its turn with the lists.
 func pactlNow(args ...string) (string, error) {
 	out, err := runPactl(args...)
-	if changesSound(args) {
+	if args[0] == "move-sink-input" {
+		looks.movedStream()
+	} else if changesSound(args) {
 		looks.changed(true)
 	}
 	return out, err
@@ -1004,6 +1006,7 @@ func followEvents(lines <-chan soundEvent) {
 }
 
 func main() {
+	looks.sleep = soundSleep.look
 	log.SetFlags(0)
 	if len(os.Args) > 1 && os.Args[1] == "--release" {
 		release()

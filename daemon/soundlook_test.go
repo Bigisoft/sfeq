@@ -3,6 +3,9 @@ package main
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -144,7 +147,7 @@ func TestSilentEqualizerIsFoundInTime(t *testing.T) {
 		event string
 		max   time.Duration
 	}{
-		{"with its event", "Event 'change' on sink-input #5", 10 * time.Second},
+		{"with its event", "Event 'change' on sink-input #5", looksQuiet + 10*time.Second},
 		{"the event was lost", "", looksKeep + 10*time.Second},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -316,6 +319,21 @@ func (p *placedSound) settle() {
 	}
 }
 
+// music plays, or nothing does; as the threads of the sound service tell.
+func (p *placedSound) plays(on bool) {
+	state := soundSleeps
+	if on {
+		state = soundPlays
+	}
+	looks.sleep = func(time.Time) (sleepState, bool) { return state, true }
+}
+
+func (p *placedSound) pass(d time.Duration) {
+	p.Lock()
+	p.at = p.at.Add(d)
+	p.Unlock()
+}
+
 func (p *placedSound) starts(i, group string) (when int) {
 	p.Lock()
 	p.streams[i] = group
@@ -358,6 +376,152 @@ func TestASongThatStartsRightIsAskedForLater(t *testing.T) {
 		if s := p.took(); s != "" {
 			t.Fatalf("asked after its end: %q", s)
 		}
+	}
+}
+
+// A song that plays undisturbed is never the subject of a question, however
+// long it is; what waited is asked for when nothing plays any more.
+func TestNoQuestionWhileMusicPlays(t *testing.T) {
+	p := usePlacedSound(t)
+	defer func() { looks.sleep = func(time.Time) (sleepState, bool) { return sleepUnknown, false } }()
+	p.plays(true)
+	round.n = 0
+	sweepAgain.Store(true)
+	for song := range 60 {
+		if song%2 == 0 {
+			p.starts(fmt.Sprint(20+song), "player")
+		} else { // paused, or the output with several ports wakes up for a tone
+			looks.event(fmt.Sprintf("Event 'change' on sink-input #%d", 19+song))
+			looks.event("Event 'change' on sink #0")
+		}
+		for range 36 { // 3 minutes
+			p.pass(soundLook)
+			lookAtSound()
+			_, _ = api{}.State()
+		}
+	}
+	if s := p.took(); strings.Contains(s, "sink") {
+		t.Errorf("asked in 3 hours of music: %q", s)
+	}
+	p.plays(false)
+	for range 6 {
+		p.pass(soundLook)
+		lookAtSound()
+	}
+	if s := p.took(); strings.Count(s, "sink-inputs") != 1 || strings.Count(s, "sinks") != 1 {
+		t.Errorf("asked when it is silent: %q", s)
+	}
+	for range 60 {
+		p.pass(soundLook)
+		lookAtSound()
+	}
+	if s := p.took(); strings.Contains(s, "sink") {
+		t.Errorf("and again: %q", s)
+	}
+}
+
+// A phone whose outputs never sleep, as far as it was seen, is still looked at.
+func TestOutputsThatNeverSleep(t *testing.T) {
+	p := usePlacedSound(t)
+	defer func() { looks.sleep = func(time.Time) (sleepState, bool) { return sleepUnknown, false } }()
+	looks.sleep = func(time.Time) (sleepState, bool) { return soundPlays, false }
+	p.starts("20", "player")
+	p.pass(looksLong - time.Minute)
+	lookAtSound()
+	if s := p.took(); strings.Contains(s, "sink") {
+		t.Errorf("too early: %q", s)
+	}
+	p.pass(time.Minute)
+	lookAtSound()
+	if s := p.took(); !strings.Contains(s, "sink-inputs") {
+		t.Errorf("never: %q", s)
+	}
+}
+
+// On a Bluetooth device a new stream has to be moved: that counts at once, and
+// a change right after it. What happens to it later waits.
+func TestStreamsOnABluetoothDevice(t *testing.T) {
+	p := usePlacedSound(t)
+	defer func() { looks.sleep = func(time.Time) (sleepState, bool) { return sleepUnknown, false } }()
+	p.plays(true)
+	p.Lock()
+	p.bt = true
+	p.Unlock()
+	looks.event("Event 'new' on sink #7")
+	route()
+	p.pass(looksBusy)
+	p.took()
+	if e := looks.event("Event 'new' on sink-input #20"); e.when != evSoon {
+		t.Errorf("a new one waits: %d", e.when)
+	}
+	if e := looks.event("Event 'change' on sink-input #20"); e.when != evSoon {
+		t.Errorf("a new one that changes waits: %d", e.when)
+	}
+	inputs()
+	p.took()
+	p.pass(looksBusy)
+	if e := looks.event("Event 'change' on sink-input #20"); e.when != evWait {
+		t.Errorf("an older one does not: %d", e.when)
+	}
+	for range 100 {
+		p.pass(soundLook)
+		lookAtSound()
+	}
+	if s := p.took(); strings.Contains(s, "sink") {
+		t.Errorf("asked: %q", s)
+	}
+}
+
+func TestSoundThreads(t *testing.T) {
+	now, pid := time.Unix(1000, 0), "7"
+	wakes, ok := map[string]int64{"8": 100, "9": 5}, true
+	s := &soundThreads{read: func() (string, map[string]int64, bool) { return pid, maps.Clone(wakes), ok }}
+	look := func(why string, after time.Duration, more int64, want sleepState, trusted bool) {
+		t.Helper()
+		now, wakes["8"] = now.Add(after), wakes["8"]+more
+		if st, tr := s.look(now); st != want || tr != trusted {
+			t.Errorf("%s: %v %v, want %v %v", why, st, tr, want, trusted)
+		}
+	}
+	look("the first look", 0, 0, soundPlays, false)
+	look("too soon to tell", sleepLeast/2, 0, soundPlays, false)
+	look("music", 5*time.Second, 120, soundPlays, false)
+	look("an output without a device", 5*time.Second, 3, soundSleeps, true)
+	look("a song began just now", 5*time.Second, 10, soundPlays, true)
+	look("the last look is long ago", sleepMost+time.Second, 0, soundPlays, true)
+	look("asleep", 5*time.Second, 0, soundSleeps, true)
+	wakes["10"] = 0
+	look("a new thread", 5*time.Second, 0, soundPlays, true)
+	pid = "11"
+	look("another sound service", 5*time.Second, 0, soundPlays, false)
+	ok = false
+	look("it cannot be read", 5*time.Second, 0, sleepUnknown, false)
+}
+
+func TestReadSoundThreads(t *testing.T) {
+	d := t.TempDir()
+	put := func(name, s string) {
+		p := filepath.Join(d, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(s), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, ok := readSoundThreads(d, d); ok {
+		t.Error("no sound service")
+	}
+	put("pid", "7\n")
+	put("7/task/7/status", "Name:\tpulseaudio\nvoluntary_ctxt_switches:\t99999\nnonvoluntary_ctxt_switches:\t3\n")
+	put("7/task/8/status", "Name:\tdroid-sink\nvoluntary_ctxt_switches:\t1234\nnonvoluntary_ctxt_switches:\t77\n")
+	pid, w, ok := readSoundThreads(d, d)
+	if !ok || pid != "7" || len(w) != 1 || w["8"] != 1234 {
+		t.Errorf("%q %v %v", pid, w, ok)
+	}
+	put("7/task/8/status", "Name:\tdroid-sink\n")
+	if _, _, ok := readSoundThreads(d, d); ok {
+		t.Error("a kernel that does not count")
 	}
 }
 
