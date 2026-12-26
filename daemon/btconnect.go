@@ -4,7 +4,7 @@ package main
 //
 // The phone's Bluetooth chip makes one outgoing connection at a time. While
 // an Android app waits for its own low energy device, which may be out of
-// reach for good, every Connect of ours ends at once with "busy". Such an
+// reach for a long time, every Connect of ours ends at once with "busy". Such an
 // app leaves gaps of a second or so, one or two minutes apart, and a device
 // that sits connected-to-nothing in the user's ears does not come back by
 // itself. So a connect that is refused at once is repeated until it falls
@@ -13,7 +13,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
+	"sync/atomic"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -50,10 +52,13 @@ const (
 	connectTried   connectEnd = iota // it connected, or the device did not answer
 	connectBusy                      // refused all the time
 	connectStopped                   // see connectOps.stop
-	connectCall                      // the same, for a call: to be done after it
+	connectLater                     // the same, for a call or no answer: to be done after it
 )
 
-const stopForCall = "a call"
+const (
+	stopForCall  = "a call"
+	stopNoAnswer = "BlueZ does not answer"
+)
 
 // refusedAtOnce: BlueZ did not even try.
 func refusedAtOnce(err error, took time.Duration) bool {
@@ -74,8 +79,8 @@ func connectInAGap(o connectOps) (end connectEnd, why string, err error) {
 	}()
 	for {
 		if why = o.stop(); why != "" {
-			if why == stopForCall {
-				return connectCall, why, err
+			if why == stopForCall || why == stopNoAnswer {
+				return connectLater, why, err
 			}
 			return connectStopped, why, err
 		}
@@ -101,7 +106,8 @@ func connectInAGap(o connectOps) (end connectEnd, why string, err error) {
 
 // keepAwake asks mce not to let the phone sleep. It ends by itself after a
 // minute without a new request, also when this service is gone.
-func (b *systemBluez) keepAwake(on bool) {
+// id: mce counts each by itself.
+func (b *systemBluez) keepAwake(on bool, id string) {
 	b.mu.Lock()
 	conn := b.conn
 	b.mu.Unlock()
@@ -114,7 +120,7 @@ func (b *systemBluez) keepAwake(on bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := conn.Object("com.nokia.mce", "/com/nokia/mce/request").CallWithContext(ctx, method, 0, "sfeq_connect").Err; err != nil {
+	if err := conn.Object("com.nokia.mce", "/com/nokia/mce/request").CallWithContext(ctx, method, 0, id).Err; err != nil {
 		log.Printf("bluetooth music: keep the phone awake: %v", err)
 	}
 }
@@ -129,7 +135,7 @@ func connectStop(r *btRecover, addr string, act recoverAct) string {
 	}
 	links, err := liveBluez.links()
 	if err != nil {
-		return "BlueZ does not answer"
+		return stopNoAnswer
 	}
 	for _, l := range links {
 		switch {
@@ -149,9 +155,12 @@ func connectStop(r *btRecover, addr string, act recoverAct) string {
 	return "it is not paired any more"
 }
 
+var connects atomic.Int64
+
 // connectDevice connects the device or its music channel beside the regular
 // look, which waits for it.
 func connectDevice(r *btRecover, addr string, act recoverAct, try func() error) {
+	id := fmt.Sprintf("sfeq_connect_%d", connects.Add(1))
 	recovery.Lock()
 	r.trying = true
 	recovery.Unlock()
@@ -159,7 +168,7 @@ func connectDevice(r *btRecover, addr string, act recoverAct, try func() error) 
 		end, why, err := connectInAGap(connectOps{
 			try:   try,
 			stop:  func() string { return connectStop(r, addr, act) },
-			awake: liveBluez.keepAwake,
+			awake: func(on bool) { liveBluez.keepAwake(on, id) },
 			wait: func() {
 				log.Printf("bluetooth music: %s: %s: refused at once, another Bluetooth connection is being made; trying for up to %v", cardOf(addr), act, connectFor)
 				recovery.Lock()

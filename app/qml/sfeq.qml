@@ -328,6 +328,8 @@ ApplicationWindow {
 
     // "Rock, enhancer Music, Standard quality"
     function soundText(key) {
+        if (silentOf(key) && silentOf(key).waiting)
+            return "Waiting to connect again"
         if (silentOf(key))
             return "Connected, but no sound can go to it"
         var o = outputOf(key)

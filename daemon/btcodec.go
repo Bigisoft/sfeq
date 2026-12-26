@@ -197,6 +197,15 @@ func wantLevel(key, level string, now time.Time) {
 	}
 }
 
+// keepWanted: it could not be done yet, its time begins anew.
+func keepWanted(key string, w wantedLevel, now time.Time) {
+	wanted.Lock()
+	defer wanted.Unlock()
+	if wanted.m[key] == w {
+		wanted.m[key] = wantedLevel{w.level, now}
+	}
+}
+
 func levelWanted(key string, now time.Time) (wantedLevel, bool) {
 	wanted.Lock()
 	defer wanted.Unlock()
@@ -735,6 +744,7 @@ func checkBtCodec() {
 			continue
 		}
 		if inCall() {
+			keepWanted(c.key, w, time.Now())
 			lookAgain(autoLater)
 			continue
 		}

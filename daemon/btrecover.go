@@ -183,10 +183,10 @@ type btRecover struct {
 func (r *btRecover) tried(end connectEnd, now time.Time) {
 	r.trying, r.waiting, r.since = false, false, now
 	switch {
-	case end == connectCall:
+	case end == connectLater:
 		r.stage-- // once more after the call
-	case end == connectBusy && r.stage == 3:
-		r.stage = 4 // no second round
+	case end == connectBusy:
+		r.stage = 4 // give up: no second round, and no disconnect if it is connected
 	}
 }
 

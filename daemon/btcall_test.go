@@ -44,14 +44,14 @@ func TestTheChoiceWaitsForTheEndOfACall(t *testing.T) {
 		btc.seen = map[string]time.Time{card: time.Now().Add(-time.Minute)}
 		btc.judged = map[string]string{card: "sbc_xq_453"}
 		btc.Unlock()
-		wantLevel(key, "sbc", time.Now())
+		wantLevel(key, "sbc", time.Now().Add(-btWantFor+20*time.Second))
 		checkBtCodec()
 		l.Lock()
 		if switched == call {
 			t.Errorf("call %v: switched %v", call, switched)
 		}
 		l.Unlock()
-		if _, ok := levelWanted(key, time.Now()); ok != call {
+		if _, ok := levelWanted(key, time.Now().Add(time.Minute)); ok != call {
 			t.Errorf("call %v: still to be done %v", call, ok)
 		}
 		stopRecover(key)

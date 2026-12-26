@@ -74,11 +74,14 @@ func radioAdapters() (res []int) {
 	return res
 }
 
-const radioTries = 30 // every ten seconds
+const (
+	radioTries = 30 // every ten seconds
+	radioQuick = 5  // listens in a row that end at once: they cannot be read
+)
 
 func keepListening(find func() []int, listen func(adapter int), sleep func(time.Duration)) {
 	open, ended := map[int]bool{}, make(chan int)
-	for {
+	for quick := 0; quick < radioQuick; {
 		for n := 0; n < radioTries && len(open) == 0; n++ {
 			for _, a := range find() {
 				if !open[a] {
@@ -91,7 +94,11 @@ func keepListening(find func() []int, listen func(adapter int), sleep func(time.
 		if len(open) == 0 {
 			return // no Bluetooth, or its events cannot be read here
 		}
+		at := time.Now()
 		delete(open, <-ended)
+		if quick++; time.Since(at) > time.Second {
+			quick = 0
+		}
 	}
 }
 

@@ -94,7 +94,7 @@ func TestConnectEnds(t *testing.T) {
 		}
 		return ""
 	}))
-	if end != connectCall || why != stopForCall || w.at() > 8*time.Second || w.awakeOff != 1 {
+	if end != connectLater || why != stopForCall || w.at() > 8*time.Second || w.awakeOff != 1 {
 		t.Errorf("a call: end %v %q after %v", end, why, w.at())
 	}
 	w = gapWorld{}
@@ -127,7 +127,7 @@ func TestRecoveryWaitsForTheConnect(t *testing.T) {
 		t.Errorf("refused all the time: give up, got %q", a)
 	}
 	r = begin()
-	r.tried(connectCall, at(20))
+	r.tried(connectLater, at(20))
 	call := unlinked
 	call.call = true
 	r.next(call, at(60))
@@ -143,6 +143,16 @@ func TestRecoveryWaitsForTheConnect(t *testing.T) {
 	}
 	if a := r.next(lost, at(36)); a != recoverGiveUp {
 		t.Errorf("connected but without music: %q", a)
+	}
+	// the music channel is refused: the device stays connected
+	r = &btRecover{name: "Buds", stage: 1, since: t0, trying: true}
+	r.tried(connectBusy, at(100))
+	for s := 100; s < 130; s += 2 {
+		if a := r.next(lost, at(s)); a == recoverGiveUp {
+			break
+		} else if a != recoverWait {
+			t.Fatalf("the phone refuses connects: %q", a)
+		}
 	}
 	r = begin()
 	if a := r.next(recoverView{known: true}, at(4)); a != recoverStop {

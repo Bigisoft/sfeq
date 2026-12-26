@@ -619,6 +619,9 @@ def test_battery():
 
 
 def test_old_or_unsaved_things_are_not_shown():
+    a = App(btSilent=[{"addr": BUDS, "name": "Test Earbuds", "working": True, "waiting": True}])
+    assert a.js("soundText('%s')" % BUDS) == "Waiting to connect again"
+    a.clean()
     # a new device that goes while its page is open, before it has a sound
     new = "02:00:00:00:00:09"
     a = App(btSilent=[{"addr": new, "name": "New Buds", "working": False}])

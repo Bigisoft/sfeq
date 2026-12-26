@@ -71,3 +71,19 @@ func TestRadioListensAgainAfterARestartOfBluetooth(t *testing.T) {
 		t.Error("without Bluetooth it must not look for ever")
 	}
 }
+
+func TestRadioThatCannotBeRead(t *testing.T) {
+	n, done := 0, make(chan bool)
+	go func() {
+		defer close(done)
+		keepListening(func() []int { return []int{0} }, func(int) { n++ }, func(time.Duration) { time.Sleep(time.Millisecond) })
+	}()
+	select {
+	case <-done:
+		if n > radioQuick {
+			t.Errorf("tried %d times", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("tries for ever")
+	}
+}
