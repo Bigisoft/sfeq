@@ -1,12 +1,14 @@
 package main
 
-// BlueZ opens the last format of a device again at every connection that
-// the phone starts, also one that froze the device. When that happened
-// (btDevice.Forget), the root helper sfeq-bt-forget is asked to take that
-// one line out of BlueZ's file, as soon as the device is disconnected: BlueZ
-// then starts with plain SBC, the first format PulseAudio registers. The
-// request is an empty file whose name holds the two addresses, see
-// internal/forget. Pairing keys are never touched.
+// BlueZ opens the last format that the phone opened on a device again at
+// every connection that the phone starts, also when it froze the device or
+// the user has chosen another level since. A device that connects by itself
+// picks its own format, and BlueZ does not store that. When BlueZ may
+// remember a level that must not be opened (btDevice.Forget), the root helper
+// sfeq-bt-forget is asked to take that one line out of BlueZ's file, as soon
+// as the device is disconnected: BlueZ then starts with plain SBC, the first
+// format PulseAudio registers. The request is an empty file whose name holds
+// the two addresses, see internal/forget. Pairing keys are never touched.
 
 import (
 	"log"
@@ -146,9 +148,9 @@ func checkForget() {
 			log.Printf("bluetooth music: no answer from the helper that makes BlueZ forget a level")
 			return
 		case forgetDone:
-			log.Printf("bluetooth music: BlueZ forgot the level that failed")
+			log.Printf("bluetooth music: BlueZ forgot the last level of a device")
 		case forgetRefused:
-			log.Printf("bluetooth music: BlueZ's memory of the level that failed was left as it is")
+			log.Printf("bluetooth music: BlueZ's memory of the last level of a device was left as it is")
 		}
 		saveBtDevice(a, func(d *btDevice) { d.Forget = false })
 	}

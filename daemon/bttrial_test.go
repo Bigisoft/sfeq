@@ -153,7 +153,7 @@ func reload(t *testing.T) {
 }
 
 func TestFailureIsKept(t *testing.T) {
-	useTempSettings(t, settings{Preset: "flat", BtCodec: "sbc_xq_552"})
+	useTempSettings(t, settings{Preset: "flat"})
 	setTrial(earbuds, "sbc_xq_552")
 	if !failLevel(earbuds, "sbc_xq_552") {
 		t.Error("the first failure must be reported as new: the user is told")

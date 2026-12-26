@@ -114,9 +114,6 @@ type settings struct {
 	NoBtProtect bool `json:"noBtProtect,omitempty"`
 	// Bluetooth HD voice (off by default).
 	HDVoice bool `json:"hdVoice,omitempty"`
-	// The Bluetooth music level for all devices of older versions. Nothing
-	// uses it any more: every device has its own (BtDevices).
-	BtCodec string `json:"btCodec,omitempty"`
 	// Per Bluetooth device (by address): the level the user chose, what was
 	// learned about it. Kept by the service: Set leaves it
 	// alone, SetBtDeviceCodec changes it.
@@ -349,7 +346,6 @@ func (api) Set(js string) *dbus.Error {
 	mu.Lock()
 	s.CallMusic = cur.CallMusic // only SetCallMusic changes it
 	s.BtDevices = cur.BtDevices // only the service and SetBtDeviceCodec change it
-	s.BtCodec = cur.BtCodec
 	hdChanged := cur.HDVoice != s.HDVoice
 	if s.AppCallMic != "headset" {
 		s.AppCallMic = ""
@@ -664,7 +660,9 @@ func holdBtEq(sink string) bool {
 	dev, _, _ := strings.Cut(strings.TrimPrefix(sink, "bluez_sink."), ".")
 	c, _ := readBtCard(btCard{name: "bluez_card." + dev})
 	_, waiting := btHeld[sink]
-	if !btHeld.wait(sink, c.leave != "", time.Now()) {
+	to := choiceLevel(c.have, c.rec, c.rates)
+	leaving := c.leave != "" || to != "" && codecRank(to) > codecRank(c.have)
+	if !btHeld.wait(sink, leaving, time.Now()) {
 		return false
 	}
 	if !waiting {

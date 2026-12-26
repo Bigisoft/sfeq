@@ -43,7 +43,7 @@ func savedSettings(t *testing.T) settings {
 const soundcore = "00:11:22:AA:BB:CC"
 
 func TestSetKeepsBtDevices(t *testing.T) {
-	useTempSettings(t, settings{Preset: "flat", BtCodec: "sbc_xq_453", BtDevices: map[string]btDevice{
+	useTempSettings(t, settings{Preset: "flat", BtDevices: map[string]btDevice{
 		soundcore: {Name: "SoundCore 2", Codec: "sbc", Refused: []string{"sbc_xq_552"}, Told: true}}})
 	// the app sends its whole settings object, without btDevices
 	if err := (api{}).Set(`{"enabled":false,"preset":"rock","btCodec":"sbc_xq_453"}`); err != nil {
@@ -60,15 +60,20 @@ func TestSetKeepsBtDevices(t *testing.T) {
 	}
 }
 
-// The app cannot change the old level for all devices any more, and an
-// older app that still sends it switches nothing.
-func TestTheOldDefaultLevelDoesNothing(t *testing.T) {
-	useTempSettings(t, settings{Preset: "flat", BtCodec: "sbc_xq_453"})
-	if err := (api{}).Set(`{"enabled":false,"preset":"flat","btCodec":"sbc_xq_552"}`); err != nil {
+// Older versions had a level for all devices. It is no choice for a device,
+// so it is not even read, and it goes away with the next save.
+func TestTheOldDefaultLevelIsGone(t *testing.T) {
+	useTempSettings(t, settings{Preset: "flat"})
+	if err := (api{}).Set(`{"enabled":false,"preset":"flat","btCodec":"sbc_xq_453"}`); err != nil {
 		t.Fatal(err)
 	}
-	if s := savedSettings(t); s.BtCodec != "sbc_xq_453" || len(s.BtDevices) != 0 {
-		t.Errorf("settings: %+v", s)
+	b, err := os.ReadFile(settingsPath)
+	if err != nil || strings.Contains(string(b), "btCodec") {
+		t.Errorf("%v: %s", err, b)
+	}
+	js, _ := (api{}).State()
+	if strings.Contains(js, "btCodec") {
+		t.Error("the state must not show it either")
 	}
 }
 

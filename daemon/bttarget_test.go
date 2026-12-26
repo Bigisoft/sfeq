@@ -139,9 +139,13 @@ func TestReconnectedBelowTheChoice(t *testing.T) {
 		t.Errorf("show what plays, and that it is not the choice: %+v", b)
 	}
 	if _, ok := levelWanted(soundcore, now); ok {
-		t.Error("a new connection is no reason to switch")
+		t.Error("the choice was carried out")
 	}
-	b := btDeviceState{CodecNow: "sbc", Reason: "unsupported"}
+	b := btDeviceState{CodecNow: "sbc", next: "sbc_xq_453"}
+	if b.show("sbc_xq_453", ""); b.Level != "sbc_xq_453" || b.Reason != "" {
+		t.Errorf("about to be switched to the choice: %+v", b)
+	}
+	b = btDeviceState{CodecNow: "sbc", Reason: "unsupported"}
 	if b.show("sbc_xq_453", ""); b.Reason != "unsupported" {
 		t.Errorf("the better reason stays: %+v", b)
 	}
@@ -190,8 +194,13 @@ func TestMigrateBtDevices(t *testing.T) {
 	if !changed || d.Codec != "" || !d.Forget || len(d.Proven) != 0 || len(d.Failed) != 1 || !slices.Equal(d.OldProven, []string{"sbc_xq_453"}) || d.Name != "Box" {
 		t.Errorf("record: %+v", d)
 	}
-	if d := got[earbuds]; d.Codec != "sbc" || d.Forget || !d.Told {
-		t.Errorf("a real choice stays: %+v", d)
+	if d := got[earbuds]; d.Codec != "sbc" || !d.Forget || !d.Told {
+		t.Errorf("a real choice stays, and BlueZ may remember another level: %+v", d)
+	}
+	// the version before this one: its results count
+	d = btDevice{Codec: "sbc", Rule: 2, Proven: []string{"sbc_xq_453"}, Failed: []string{"sbc_xq_552"}}
+	if got, changed := migrateBtDevices(map[string]btDevice{earbuds: d}); !changed || !got[earbuds].Forget || got[earbuds].Codec != "sbc" || len(got[earbuds].Proven) != 1 {
+		t.Errorf("rule 2: %+v", got)
 	}
 	if _, again := migrateBtDevices(got); again {
 		t.Error("only once")
@@ -227,5 +236,115 @@ func TestCutOff(t *testing.T) {
 		if cutOff(err) != want {
 			t.Errorf("%v", err)
 		}
+	}
+}
+
+func TestTheChoiceAfterAReconnect(t *testing.T) {
+	all := map[string]int{"sbc": 328, "sbc_xq_453": 452, "sbc_xq_552": 551}
+	high, highest := "sbc_xq_453", "sbc_xq_552"
+	for _, c := range []struct {
+		name, have string
+		rec        btDevice
+		rates      map[string]int
+		want       string
+	}{
+		{"no choice: what it connected at stays", high, btDevice{Proven: []string{high}}, all, ""},
+		{"at the choice", high, btDevice{Codec: high, Proven: []string{high}}, all, ""},
+		{"Standard chosen, BlueZ opened High", high, btDevice{Codec: "sbc", Proven: []string{high}}, all, "sbc"},
+		{"Standard chosen, BlueZ opened the untested highest level", highest, btDevice{Codec: "sbc"}, nil, "sbc"},
+		{"High chosen, BlueZ opened Highest", highest, btDevice{Codec: high, Proven: []string{high, highest}}, all, high},
+		{"High chosen but not tested, BlueZ opened Highest", highest, btDevice{Codec: high}, all, "sbc"},
+		{"High chosen, came back at Standard", "sbc", btDevice{Codec: high, Proven: []string{high}}, all, high},
+		{"not tested: never by itself", "sbc", btDevice{Codec: high}, all, ""},
+		{"failed: never by itself", "sbc", btDevice{Codec: high, Proven: []string{high}, Failed: []string{high}}, all, ""},
+		{"not offered now", "sbc", btDevice{Codec: high, Proven: []string{high}}, map[string]int{"sbc": 328}, ""},
+		{"unknown codec: leave it alone", "aptx", btDevice{Codec: "sbc"}, all, ""},
+	} {
+		if got := choiceLevel(c.have, c.rec, c.rates); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestWhenTheChoiceIsFollowed(t *testing.T) {
+	std, high := btDevice{Codec: "sbc", Proven: []string{"sbc_xq_453"}}, btDevice{Codec: "sbc_xq_453", Proven: []string{"sbc_xq_453"}}
+	rates := map[string]int{"sbc": 328, "sbc_xq_453": 452}
+	for _, c := range []struct {
+		name string
+		look autoLook
+		to   string
+		now  bool
+	}{
+		{"down: early, before the music", autoLook{have: "sbc_xq_453", rec: std, rates: rates, age: btQuick}, "sbc", true},
+		{"up: once the connection stands", autoLook{have: "sbc", rec: high, rates: rates, age: btQuick}, "sbc_xq_453", false},
+		{"up", autoLook{have: "sbc", rec: high, rates: rates, age: btSettle}, "sbc_xq_453", true},
+		{"once per connection", autoLook{have: "sbc", rec: high, rates: rates, age: time.Hour, done: true}, "", false},
+		{"not in a call, but after it", autoLook{have: "sbc", rec: high, rates: rates, age: time.Hour, call: true}, "sbc_xq_453", false},
+	} {
+		if to, now := c.look.next(); to != c.to || now != c.now {
+			t.Errorf("%s: %q %v, want %q %v", c.name, to, now, c.to, c.now)
+		}
+	}
+}
+
+// Earbuds that drop the connection because of the switch, and come back,
+// must not be switched over and over.
+func TestNoSwitchingLoopOverConnections(t *testing.T) {
+	btc.Lock()
+	defer btc.Unlock()
+	oldAt, oldDrops := btc.autoAt, liveBluez.drops
+	defer func() { btc.autoAt, liveBluez.drops = oldAt, oldDrops }()
+	at := time.Unix(1000, 0)
+	btc.autoAt, liveBluez.drops = map[string]time.Time{earbuds: at}, map[string]btDrop{}
+	if !autoBarred(earbuds, at.Add(20*time.Second)) || autoBarred(soundcore, at) || autoBarred(earbuds, at.Add(autoAgain)) {
+		t.Error("only this device, and only right after a switch")
+	}
+	liveBluez.drops[earbuds] = btDrop{"org.bluez.Reason.Remote", at.Add(5 * time.Second)}
+	if !autoBarred(earbuds, at.Add(20*time.Second)) {
+		t.Error("the device dropped it")
+	}
+	liveBluez.drops[earbuds] = btDrop{dropLocal, at.Add(5 * time.Second)}
+	if autoBarred(earbuds, at.Add(20*time.Second)) {
+		t.Error("the user disconnected it: not the switch's doing")
+	}
+	// the service itself disconnected it, because it hung after the switch
+	recovery.Lock()
+	recovery.dropped = map[string]time.Time{earbuds: at.Add(4 * time.Second)}
+	recovery.Unlock()
+	defer func() { recovery.Lock(); recovery.dropped = nil; recovery.Unlock() }()
+	if !autoBarred(earbuds, at.Add(time.Hour)) {
+		t.Error("it would hang again, at every connection")
+	}
+	liveBluez.drops[earbuds] = btDrop{dropLocal, at.Add(30 * time.Minute)}
+	if autoBarred(earbuds, at.Add(time.Hour)) {
+		t.Error("the user disconnected it since")
+	}
+}
+
+// High was played, so BlueZ remembers it. The earbuds connect by themselves
+// at Standard, which BlueZ does not store, and the user chooses Standard:
+// nothing is switched, and the next connection from the phone would open
+// High.
+func TestChoosingWhatAlreadyPlaysMakesBlueZForget(t *testing.T) {
+	useTempSettings(t, settings{Preset: "flat"})
+	passLevel(earbuds, "sbc_xq_453")
+	if err := (api{}).SetBtDeviceCodec(earbuds, "sbc"); err != nil {
+		t.Fatal(err)
+	}
+	d := btDeviceRecord(earbuds)
+	if !d.Forget {
+		t.Fatal("BlueZ has to forget what it remembers")
+	}
+	if remembered(d, "sbc", "") {
+		t.Error("connected at Standard by itself: that proves nothing about BlueZ")
+	}
+	if !remembered(d, "sbc", "sbc") {
+		t.Error("we switched it to Standard: BlueZ stored that")
+	}
+	if remembered(d, "sbc_xq_453", "sbc_xq_453") {
+		t.Error("still at the level it is to leave")
+	}
+	if remembered(btDevice{Failed: []string{"sbc_xq_453"}, Forget: true}, "sbc_xq_453", "sbc_xq_453") {
+		t.Error("a failed level is never the right memory")
 	}
 }

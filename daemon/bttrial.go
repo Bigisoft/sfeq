@@ -320,7 +320,6 @@ func setTrial(key, level string) {
 func passLevel(key, level string) {
 	saveBtDevice(key, func(d *btDevice) {
 		d.Trial, d.Proven, d.Failed = "", with(d.Proven, level), without(d.Failed, level)
-		d.Forget = false // it may be remembered now
 	})
 }
 

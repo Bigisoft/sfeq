@@ -282,9 +282,10 @@ func (b *systemBluez) call(dev dbus.ObjectPath, method string, args ...interface
 
 var recovery struct {
 	sync.Mutex
-	run    map[string]*btRecover // by address
-	cooled map[string]time.Time  // no new try before that
-	quiet  noMusic
+	run     map[string]*btRecover // by address
+	cooled  map[string]time.Time  // no new try before that
+	quiet   noMusic
+	dropped map[string]time.Time // when the service disconnected a device
 }
 
 // startRecover: a level failed on this device, bring its music back.
@@ -298,6 +299,13 @@ func startRecover(addr, name string) {
 		recovery.run = map[string]*btRecover{}
 	}
 	recovery.run[addr] = newRecover(name, time.Now())
+}
+
+// recoverDropped: when the service last disconnected the device.
+func recoverDropped(addr string) time.Time {
+	recovery.Lock()
+	defer recovery.Unlock()
+	return recovery.dropped[addr]
 }
 
 // stopRecover: the user chose a level for the device.
@@ -393,6 +401,12 @@ func checkRecover() {
 		case recoverDisconnect:
 			// it hangs: BlueZ must not open the same format again
 			saveBtDevice(t.addr, func(d *btDevice) { d.Forget = true })
+			recovery.Lock()
+			if recovery.dropped == nil {
+				recovery.dropped = map[string]time.Time{}
+			}
+			recovery.dropped[t.addr] = time.Now()
+			recovery.Unlock()
 			err = liveBluez.call(t.link.path, "Disconnect")
 		case recoverConnect:
 			err = liveBluez.call(t.link.path, "Connect")

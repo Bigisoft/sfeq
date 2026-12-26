@@ -1,7 +1,7 @@
 // Package forget makes BlueZ forget the format a Bluetooth device played
-// last, after that format froze the device.
+// last, after that format froze the device or the user chose another one.
 //
-// BlueZ stores the endpoints of the last opened stream as "LastUsed" in its
+// BlueZ stores the endpoints of the last stream the phone opened as "LastUsed" in its
 // cache file of the device and prefers them whenever the phone connects it.
 // It has no call to forget them. The file is read once per connection, when
 // the signalling channel comes up (a2dp.c load_remote_seps), what was read is
