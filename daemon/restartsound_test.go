@@ -197,7 +197,7 @@ func TestPlayingDevice(t *testing.T) {
 
 func TestStartingDevice(t *testing.T) {
 	now := time.Unix(1000, 0)
-	pending := map[string]time.Time{}
+	pending := &pendings{}
 	buds := btLink{addr: "B", name: "Test Earbuds", connected: true}
 	look := func(l btLink, young bool, after time.Duration) string {
 		return startingDevice([]btLink{l}, func(string) bool { return young }, pending, now.Add(after))
@@ -215,10 +215,13 @@ func TestStartingDevice(t *testing.T) {
 	if d := look(buds, false, pendingFor); d != "" {
 		t.Errorf("that hangs: %q", d)
 	}
+	if d := look(buds, false, 10*pendingFor); d == "" {
+		t.Error("minutes later it is another start")
+	}
 	buds.pending = false
 	look(buds, false, pendingFor)
 	buds.pending = true
-	if d := look(buds, false, 2*pendingFor); d == "" {
+	if d := look(buds, false, 11*pendingFor); d == "" {
 		t.Error("another start")
 	}
 	buds.connected = false

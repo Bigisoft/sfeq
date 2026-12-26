@@ -45,6 +45,7 @@ import (
 	"log"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -73,6 +74,25 @@ var errPlays = errors.New("music is playing")
 // pauseWait: so long the players may take to stop their streams.
 const pauseWait = 1500 * time.Millisecond
 
+// standinAsleep: the stand-in is, or may be, suspended by a switch. At the start
+// too, as one may have been cut short by a crash.
+var standinAsleep atomic.Bool
+
+func init() { standinAsleep.Store(true) }
+
+// wakeStandin asks only then: a call that changes something makes the regular
+// look go on (soundlook.go).
+func wakeStandin(o parkOps) {
+	if standinAsleep.Load() && o.pactlOK("suspend-sink", standinSink, "0") {
+		standinAsleep.Store(false)
+	}
+}
+
+func (o parkOps) pactlOK(args ...string) bool {
+	_, err := o.pactl(args...)
+	return err == nil
+}
+
 // btSinkOf: the sink of a Bluetooth card in a sink list.
 func btSinkOf(sk []sinkInfo, card string) (sinkInfo, bool) {
 	dev := strings.TrimPrefix(card, "bluez_card.")
@@ -89,6 +109,9 @@ func btSinkOf(sk []sinkInfo, card string) (sinkInfo, bool) {
 func keepPlaying(o parkOps, card string, change func() error) error {
 	out, err := o.pactl("list", "sinks")
 	if err != nil {
+		if o.idle {
+			return errPlays // not known
+		}
 		return change()
 	}
 	sk := parseSinks(out)
@@ -112,7 +135,7 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 	}
 	var park, paused, players []string
 	here, known := map[string]bool{bt.idx: true}, map[string]bool{}
-	plays, mine := false, false // a player plays on the device, has a stream there
+	plays, elsewhere := false, false // a player plays on the device, on another output
 	for _, s := range sk {
 		if s.master == bt.name {
 			here[s.idx] = true
@@ -120,8 +143,9 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 	}
 	for _, in := range parseInputs(insOut) {
 		known[in.id] = true
-		if here[in.sink] && !isEqStream(in) {
-			mine, plays = true, plays || !in.corked
+		if !in.corked && !isEqStream(in) {
+			plays = plays || here[in.sink]
+			elsewhere = elsewhere || !here[in.sink] && eqGroups[in.props["policy.group"]]
 		}
 		if in.sink == bt.idx && !isEqStream(in) {
 			players = append(players, in.id)
@@ -150,9 +174,12 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 		}
 	}
 	if !plays {
-		if _, err := o.pactl("suspend-sink", standinSink, "1"); err == nil {
-			defer func() { _, _ = o.pactl("suspend-sink", standinSink, "0") }()
+		if standinAsleep.Store(true); !o.pactlOK("suspend-sink", standinSink, "1") {
+			wakeStandin(o)
 		}
+		defer wakeStandin(o)
+	} else {
+		wakeStandin(o)
 	}
 	parkOne := func(id string) {
 		if _, err := o.pactl("move-sink-input", id, standinSink); err != nil {
@@ -161,6 +188,33 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 	}
 	for _, id := range park {
 		parkOne(id)
+	}
+	// adopt parks a song that started meanwhile: it has no output of its own
+	// there. One that is on a Bluetooth output is where it belongs.
+	adopt := func(sk []sinkInfo) {
+		n := born()
+		if n == count {
+			return
+		}
+		insOut, err := o.pactl("list", "sink-inputs")
+		if err != nil {
+			return
+		}
+		count = n
+		bts, on := map[string]bool{}, map[string]bool{}
+		for _, s := range sk {
+			bts[s.name] = strings.HasPrefix(s.name, "bluez_sink.")
+		}
+		for _, s := range sk {
+			on[s.idx] = bts[s.name] || bts[s.master]
+		}
+		for _, in := range parseInputs(insOut) {
+			if !known[in.id] && !on[in.sink] && !isEqStream(in) && eqGroups[in.props["policy.group"]] {
+				known[in.id], plays = true, true
+				parkOne(in.id)
+				park, players = append(park, in.id), append(players, in.id)
+			}
+		}
 	}
 	cerr := change()
 	// answer repeats a call while the sound service hangs
@@ -181,33 +235,23 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 			break
 		}
 		// refused: the old sink still exists; cut off: it may be a new one
-		if s, ok := btSinkOf(parseSinks(out), card); ok && (cerr != nil || s.idx != bt.idx) {
+		sk := parseSinks(out)
+		if s, ok := btSinkOf(sk, card); ok && (cerr != nil || s.idx != bt.idx) {
 			dst = s.name
+			adopt(sk) // the last ones; from now on they start on the device
 			break
 		}
 		if end.IsZero() {
 			end = time.Now().Add(o.timeout) // it answers: from now on
 		}
-		// a song that starts now has no output of its own there
-		if n := born(); n != count {
-			if insOut, err := o.pactl("list", "sink-inputs"); err == nil {
-				count = n
-				for _, in := range parseInputs(insOut) {
-					if !known[in.id] && !isEqStream(in) && eqGroups[in.props["policy.group"]] {
-						known[in.id], mine = true, true
-						parkOne(in.id)
-						park, players = append(park, in.id), append(players, in.id)
-					}
-				}
-			}
-		}
+		adopt(sk)
 		o.sleep(50 * time.Millisecond)
 	}
 	if dst == "" {
 		dst = o.phone()
 		log.Printf("bluetooth switch: %s did not come back, pausing its music and moving it to %s", card, dst)
 		var stopped, playing []string
-		if mine { // what plays on another output plays on
+		if plays || !elsewhere { // what plays on another output plays on
 			playing = o.playing()
 		}
 		for _, p := range playing {
@@ -245,12 +289,25 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 	if out, err := answer("list", "sinks"); err == nil && dst != "" {
 		if st, ok := findSink(parseSinks(out), standinSink); ok {
 			if insOut, err := answer("list", "sink-inputs"); err == nil {
-				for _, in := range parseInputs(insOut) {
+				ins := parseInputs(insOut)
+				for _, in := range ins {
 					if in.sink != st.idx {
 						continue
 					}
 					if _, err := o.pactl("move-sink-input", in.id, dst); err != nil {
 						log.Printf("bluetooth switch: move %s to %s: %v", in.id, dst, err)
+					}
+				}
+				// Music that started while the stand-in was suspended can leave
+				// the equalizer running with its own stream paused. Suspending and
+				// resuming its output sets that right.
+				for _, eq := range stalledEqs(sk, ins) {
+					if s, ok := findSink(sk, eq); ok && s.master == bt.name {
+						log.Printf("bluetooth switch: waking %s", eq)
+						_, _ = o.pactl("suspend-sink", eq, "1")
+						if _, err := answer("suspend-sink", eq, "0"); err != nil {
+							log.Printf("bluetooth switch: wake %s: %v", eq, err)
+						}
 					}
 				}
 			}
@@ -272,8 +329,7 @@ func clearStandin(o parkOps, unload bool) {
 	if !ok {
 		return
 	}
-	// a switch cut short by a crash may have left it suspended
-	_, _ = o.pactl("suspend-sink", standinSink, "0")
+	wakeStandin(o)
 	dst := ""
 	for _, s := range sk {
 		if strings.HasPrefix(s.name, "bluez_sink.") {
@@ -386,7 +442,10 @@ func parkAndSwitch(card string, idle bool, change func() error) error {
 	defer routeMu.Unlock()
 	o := liveParkOps()
 	o.idle = idle
-	if mods, err := looks.list("modules"); err != nil || !strings.HasPrefix(routeTarget(mods), "bta2dp") {
+	mu.Lock()
+	active := outs.active
+	mu.Unlock()
+	if mods, err := looks.list("modules"); err != nil || !strings.HasPrefix(routeTarget(mods), "bta2dp") || active != cardAddr(card) {
 		o.born = nil // music goes elsewhere
 	}
 	o.paused = func(players []string) { holdMusic(cardAddr(card), players) }

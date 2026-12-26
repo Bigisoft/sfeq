@@ -150,21 +150,42 @@ const pendingFor = 20 * time.Second
 
 // startingDevice is for restartOps.connecting: BlueZ takes it badly when the
 // sound service ends while it waits for an answer of a device. young: it
-// connected a moment ago; pending: since when its channel is being started.
-func startingDevice(links []btLink, young func(addr string) bool, pending map[string]time.Time, now time.Time) string {
+// connected a moment ago; pending: BlueZ's word for a channel the device or the
+// phone is starting.
+func startingDevice(links []btLink, young func(addr string) bool, pending *pendings, now time.Time) string {
+	name := ""
 	for _, l := range links {
-		if !l.pending || !l.connected {
-			delete(pending, l.addr)
-		} else if pending[l.addr].IsZero() {
-			pending[l.addr] = now
+		long := pending.long(l.addr, l.connected && l.pending, now)
+		if name == "" && l.connected && (young(l.addr) || l.pending && !long) {
+			name = linkName(l)
 		}
 	}
-	for _, l := range links {
-		if l.connected && (young(l.addr) || l.pending && now.Sub(pending[l.addr]) < pendingFor) {
-			return linkName(l)
-		}
+	return name
+}
+
+// pendings: since when the channels are pending, as far as somebody looked.
+type pendings struct {
+	sync.Mutex
+	m map[string]struct{ first, last time.Time }
+}
+
+// long: this one is pending for longer than it takes to start. It is locked by
+// the caller.
+func (p *pendings) long(addr string, pending bool, now time.Time) bool {
+	if !pending {
+		delete(p.m, addr)
+		return false
 	}
-	return ""
+	if p.m == nil {
+		p.m = map[string]struct{ first, last time.Time }{}
+	}
+	t, ok := p.m[addr]
+	if !ok || now.Sub(t.last) > 3*pendingFor { // nobody looked for long: another start
+		t.first = now
+	}
+	t.last = now
+	p.m[addr] = t
+	return now.Sub(t.first) >= pendingFor
 }
 
 func linkName(l btLink) string {
@@ -174,10 +195,7 @@ func linkName(l btLink) string {
 	return l.name
 }
 
-var pendingSince struct {
-	sync.Mutex
-	m map[string]time.Time
-}
+var pendingSince pendings
 
 func liveStartingDevice() string {
 	links, err := liveBluez.links()
@@ -186,10 +204,7 @@ func liveStartingDevice() string {
 	}
 	pendingSince.Lock()
 	defer pendingSince.Unlock()
-	if pendingSince.m == nil {
-		pendingSince.m = map[string]time.Time{}
-	}
-	return startingDevice(links, func(a string) bool { return connectedLeft(a) > 0 }, pendingSince.m, time.Now())
+	return startingDevice(links, func(a string) bool { return connectedLeft(a) > 0 }, &pendingSince, time.Now())
 }
 
 // playingDevice is for restartOps.bluetooth. silent: it is known to get no

@@ -56,8 +56,8 @@ var btCodecs = []string{"sbc_xq_552", "sbc_xq_453", "sbc"}
 
 const (
 	btSettle = 6 * time.Second
-	// A switch right after a connection, or while the music channel is just
-	// being started or stopped, is what BlueZ takes worst. Up is no hurry: it
+	// A switch right after a connection, or while BlueZ waits for the device
+	// to start or stop the music channel, is what it takes worst. Up is no hurry: it
 	// waits until the device is connected for so long and nothing plays.
 	btCalm = 10 * time.Second
 	// A pause: no stream, output, card or route has changed for so long and
@@ -84,6 +84,7 @@ var btc struct {
 	switched  map[string]string   // card -> the level the service switched it to in this connection
 	trials    map[string]*btTrial // card -> the level it is trying out
 	judged    map[string]string   // card -> the level that passed in this connection
+	unread    int                 // looks in a row without an answer about a device
 	missed    bool                // the last switch was not tried, as something plays
 	// the last BlueZ error, logged once and not at every check
 	bluezErr string
@@ -629,7 +630,7 @@ func checkBtCodec() {
 	prev := btLive.st
 	btLive.Unlock()
 	still, moved, events := looks.still()
-	waits := false
+	waits, unread := false, false
 	var soon time.Duration // to look again, 0: at the next change
 	var live *btDeviceState
 	present := map[string]bool{}
@@ -660,6 +661,7 @@ func checkBtCodec() {
 		}
 		c, err := readBtCard(card)
 		if c.key == "" {
+			unread = true
 			continue // unknown codec or not ready: leave it alone
 		}
 		if err == nil {
@@ -789,7 +791,7 @@ func checkBtCodec() {
 		case connectedLeft(c.key) > 0:
 			lookAgain(connectedLeft(c.key) + 100*time.Millisecond)
 			continue
-		case c.info.transport == "pending":
+		case c.info.transport == "pending" && !pendingLong(c.key):
 			lookAgain(btPending)
 			continue
 		case w.level != "sbc" && c.rates[w.level] == 0:
@@ -834,6 +836,14 @@ func checkBtCodec() {
 			}
 		}
 	}
+	if unread = unread || all == nil; !unread {
+		btc.unread = 0
+	} else if btc.unread++; !waits && levelWaits.Load() && btc.unread <= 5 {
+		waits, soon = true, btRetry // no answer this time: it still waits
+		if live == nil {
+			live = prev
+		}
+	}
 	btLive.Lock()
 	btLive.st = live
 	btLive.Unlock()
@@ -850,6 +860,14 @@ func checkBtCodec() {
 
 const btPending = 2 * time.Second // how long the music channel takes to start
 
+// pendingLong: the device's channel is pending for so long that it hangs, or
+// that the device keeps it so; noted from the first look on.
+func pendingLong(addr string) bool {
+	pendingSince.Lock()
+	defer pendingSince.Unlock()
+	return pendingSince.long(addr, true, time.Now())
+}
+
 var (
 	levelWaits atomic.Bool // a switch up waits for a pause
 	levelTimer struct {
@@ -860,7 +878,8 @@ var (
 
 // levelNews takes every line of `pactl subscribe`: while a switch waits, a
 // change that stays the last one for btPause is a pause, or the start of a
-// song; that is looked at once then. Nothing is asked meanwhile.
+// song; that is looked at once then. That asks for the level and BlueZ, but not
+// for the streams while music plays, and nothing is asked meanwhile.
 func levelNews(line string) {
 	if k := eventKind(line); levelWaits.Load() && k != "" && k != "source-outputs" {
 		levelLook(btPause)

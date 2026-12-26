@@ -33,6 +33,8 @@ type heldMusic struct {
 	addr    string
 	players []string
 	at      time.Time
+	from    time.Time   // when the switch began
+	over    *time.Timer // when it took too long
 	ready   time.Time   // since when music goes to the device again
 	stop    func()      // of the look at what the user does
 	again   *time.Timer // the next look
@@ -63,7 +65,7 @@ func (h *heldMusic) next(v heldView, now time.Time) (heldAct, string) {
 		return heldDrop, "it took too long"
 	case v.playing:
 		return heldDrop, "something plays already"
-	case v.drop.at.After(h.at) && v.drop.reason != dropTimeout && (v.ours.IsZero() || v.drop.at.Before(v.ours) || v.drop.at.After(v.ours.Add(recoverHang))):
+	case v.drop.at.After(h.from) && v.drop.reason != dropTimeout && (v.ours.IsZero() || v.drop.at.Before(v.ours) || v.drop.at.After(v.ours.Add(recoverHang))):
 		return heldDrop, "the device was disconnected"
 	case v.call || !v.here:
 		h.ready = time.Time{}
@@ -126,8 +128,18 @@ func holdMusic(addr string, players []string) {
 		}
 		endHeld("")
 	}
-	h := &heldMusic{addr: addr, players: slices.Clone(players), at: time.Now()}
-	h.stop = watchPlayers(func() { userPlayed(h) })
+	h := &heldMusic{addr: addr, players: slices.Clone(players), at: time.Now(), from: time.Now()}
+	lastSwitch.Lock()
+	if lastSwitch.addr == addr && !lastSwitch.at.IsZero() {
+		h.from = lastSwitch.at // the device may have gone right after it
+	}
+	lastSwitch.Unlock()
+	stop, ok := watchPlayers(func() { userPlayed(h) })
+	if !ok {
+		return // what the user does would not be seen
+	}
+	h.stop = stop
+	h.over = time.AfterFunc(heldFor+time.Second, resumeHeld)
 	held.m = h
 }
 
@@ -149,8 +161,10 @@ func endHeld(why string) {
 	if h.stop != nil {
 		h.stop()
 	}
-	if h.again != nil {
-		h.again.Stop()
+	for _, t := range []*time.Timer{h.again, h.over} {
+		if t != nil {
+			t.Stop()
+		}
 	}
 	if why != "" {
 		log.Printf("bluetooth switch: the paused music stays paused: %s", why)
@@ -185,7 +199,8 @@ func resumeHeld() {
 		players := h.players
 		endHeld("") // first: its own signals must not count as the user's
 		for _, p := range players {
-			if mprisStatus(p) != "Paused" {
+			// a player that hangs takes a while: is the device still there?
+			if mprisStatus(p) != "Paused" || !liveBluez.lastDrop(h.addr).at.Equal(v.drop.at) || !viewHere(h.addr) {
 				continue
 			}
 			log.Printf("bluetooth switch: the music goes on")
@@ -201,14 +216,21 @@ func viewHeld(addr string) heldView {
 	if v.call {
 		return v
 	}
-	sk, ins, ok := soundState()
-	mods, err := looks.list("modules")
-	if !ok || err != nil {
-		return v
-	}
-	v.here = heldHere(addr, sk, ins, routeTarget(mods))
+	v.here = viewHere(addr)
 	v.playing = v.here && len(mprisPlaying()) > 0
 	return v
+}
+
+func viewHere(addr string) bool {
+	mu.Lock()
+	active := outs.active
+	mu.Unlock()
+	if active != addr { // or another Bluetooth device has the music
+		return false
+	}
+	sk, ins, ok := soundState()
+	mods, err := looks.list("modules")
+	return ok && err == nil && heldHere(addr, sk, ins, routeTarget(mods))
 }
 
 // heldHere: the device has its output, the policy sends music there, and no
@@ -258,17 +280,17 @@ func tookOver(sig *dbus.Signal) bool {
 
 // watchPlayers calls f when one is started or stopped; only while music is
 // held, on a connection of its own.
-var watchPlayers = func(f func()) (stop func()) {
+var watchPlayers = func(f func()) (stop func(), ok bool) {
 	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
-		return func() {}
+		return nil, false
 	}
 	ch := make(chan *dbus.Signal, 16)
 	conn.Signal(ch)
 	if err := conn.AddMatchSignal(dbus.WithMatchObjectPath("/org/mpris/MediaPlayer2"), dbus.WithMatchInterface("org.freedesktop.DBus.Properties"),
 		dbus.WithMatchMember("PropertiesChanged"), dbus.WithMatchArg(0, "org.mpris.MediaPlayer2.Player")); err != nil {
 		conn.Close()
-		return func() {}
+		return nil, false
 	}
 	go func() {
 		for sig := range ch {
@@ -277,5 +299,5 @@ var watchPlayers = func(f func()) (stop func()) {
 			}
 		}
 	}()
-	return func() { go conn.Close() }
+	return func() { go conn.Close() }, true
 }

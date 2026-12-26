@@ -335,10 +335,18 @@ func TestPausedPlayersAreHandedOn(t *testing.T) {
 // Music on the phone's speaker, with the device only connected.
 func TestMusicElsewhereIsLeftAlone(t *testing.T) {
 	f := newFakeAudio()
-	f.where = map[string]string{"20": "7", "23": "0"} // the equalizer's own stream, a player on the phone
+	f.where = map[string]string{"20": "7"} // the equalizer's own stream
 	pl := &fakePlayers{playing: []string{"p"}}
-	_ = keepPlaying(pl.ops(f), "bluez_card.AA_BB_CC_DD_EE_FF", func() error { f.btGone, f.btIdx = true, "x"; return nil })
-	if len(pl.log) != 0 || f.where["23"] != "0" {
+	o := pl.ops(f)
+	o.pactl = func(a ...string) (string, error) {
+		out, err := f.pactl(a...)
+		if strings.Join(a, " ") == "list sink-inputs" { // and a player on the phone
+			out += "Sink Input #23\n\tOwner Module: 3\n\tSink: 0\n\tCorked: no\n\tProperties:\n\t\tpolicy.group = \"player\"\n"
+		}
+		return out, err
+	}
+	_ = keepPlaying(o, "bluez_card.AA_BB_CC_DD_EE_FF", func() error { f.btGone, f.btIdx = true, "x"; return nil })
+	if len(pl.log) != 0 || slices.ContainsFunc(f.log, func(l string) bool { return strings.HasPrefix(l, "move 23 ") }) {
 		t.Errorf("players %v, streams %v", pl.log, f.where)
 	}
 }
@@ -366,6 +374,130 @@ func TestASongStartsInAnEmptySwitch(t *testing.T) {
 	}
 }
 
+// The song starts in the moment the output is back; or on another device.
+func TestTheLastSongOfASwitch(t *testing.T) {
+	for on, moved := range map[string]bool{"0": true, "50": false, "17": false} {
+		f := newFakeAudio()
+		f.where = map[string]string{}
+		o := (&fakePlayers{}).ops(f)
+		n := uint64(0)
+		o.born, o.timeout = func() uint64 { return n }, time.Second
+		o.pactl = func(a ...string) (string, error) {
+			out, err := f.pactl(a...)
+			switch s := strings.Join(a, " "); {
+			case s == "list sinks":
+				out += "Sink #50\n\tName: bluez_sink.00_00_00_00_00_02.a2dp_sink\n\tOwner Module: 60\n"
+			case s == "list sink-inputs" && n == 1:
+				out += "Sink Input #30\n\tOwner Module: 3\n\tSink: " + on + "\n\tCorked: no\n\tProperties:\n\t\tpolicy.group = \"player\"\n"
+			}
+			return out, err
+		}
+		_ = keepPlaying(o, "bluez_card.AA_BB_CC_DD_EE_FF", func() error { f.btIdx = "17"; n++; return nil })
+		if got := slices.Contains(f.log, "move 30 bluez_sink.AA_BB_CC_DD_EE_FF.a2dp_sink"); got != moved {
+			t.Errorf("a song on sink %s: %v", on, f.log)
+		}
+	}
+}
+
+// Seen in PulseAudio: a player that starts on the suspended stand-in lets the
+// equalizer run while its own stream stays paused.
+func TestAnEqualizerThatStandsStillAfterASwitch(t *testing.T) {
+	for _, plays := range []bool{true, false} {
+		f := newFakeAudio()
+		f.where = map[string]string{"20": "7", "22": "8"}
+		f.corked = "22"
+		o := (&fakePlayers{}).ops(f)
+		var did []string
+		o.idle, o.timeout = true, time.Second
+		o.pactl = func(a ...string) (string, error) {
+			if a[0] == "suspend-sink" {
+				did = append(did, a[1]+" "+a[2])
+				return "", nil
+			}
+			return f.pactl(a...)
+		}
+		_ = keepPlaying(o, "bluez_card.AA_BB_CC_DD_EE_FF", func() error {
+			if f.btIdx = "17"; plays { // now the player runs, and the equalizer's stream does not
+				f.corked = "20"
+			}
+			return nil
+		})
+		want := []string{standinSink + " 1", standinSink + " 0"}
+		if plays {
+			eq := "sink.sfeq_bt_AA_BB_CC_DD_EE_FF"
+			want = []string{standinSink + " 1", eq + " 1", eq + " 0", standinSink + " 0"}
+		}
+		if !slices.Equal(did, want) {
+			t.Errorf("plays %v: %v, want %v", plays, did, want)
+		}
+	}
+}
+
+// The stand-in stays loaded: waking it in every sweep would be a change each
+// time, and the regular look would never end.
+func TestTheStandinIsWokenOnce(t *testing.T) {
+	asleep := standinAsleep.Load()
+	defer standinAsleep.Store(asleep)
+	standinAsleep.Store(true)
+	f := newFakeAudio()
+	f.standin, f.standinOf = true, "42"
+	o := (&fakePlayers{}).ops(f)
+	fail, woken := true, 0
+	o.pactl = func(a ...string) (string, error) {
+		if a[0] == "suspend-sink" {
+			if woken++; fail {
+				return "", errors.New("it hangs")
+			}
+			return "", nil
+		}
+		return f.pactl(a...)
+	}
+	clearStandin(o, false)
+	fail = false
+	for range 5 {
+		clearStandin(o, false)
+	}
+	if woken != 2 {
+		t.Errorf("%d times", woken)
+	}
+}
+
+func TestNoAnswerDoesNotEndTheWait(t *testing.T) {
+	w := newPauseWorld(t)
+	w.quiet(time.Hour)
+	w.want("it plays", "sbc_xq_453")
+	usePactl(t, func(a ...string) (string, error) {
+		if a[len(a)-1] == "get-codec" {
+			return "", errors.New("no answer")
+		}
+		return w.pactl(a...)
+	})
+	w.quiet(time.Second)
+	w.want("no answer", "sbc_xq_453")
+	usePactl(t, w.pactl)
+	w.pause()
+	w.quiet(btPause)
+	w.want("the next pause", "", "sbc_xq_453")
+}
+
+func TestATapWhilePendingForLong(t *testing.T) {
+	w := newPauseWorld(t)
+	w.Lock()
+	w.transport = "pending"
+	w.Unlock()
+	defer func() { pendingSince.m = nil }()
+	wantLevel(pauseAddr, "sbc_xq_453", time.Now())
+	w.quiet(0)
+	if w.switches != nil {
+		t.Error("at once")
+	}
+	p := pendingSince.m[pauseAddr]
+	p.first = p.first.Add(-pendingFor)
+	pendingSince.m[pauseAddr] = p
+	w.quiet(0)
+	w.want("it stays pending", "", "sbc_xq_453")
+}
+
 func TestWhenHeldMusicGoesOn(t *testing.T) {
 	t0 := time.Unix(1000, 0)
 	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
@@ -382,12 +514,13 @@ func TestWhenHeldMusicGoesOn(t *testing.T) {
 		"something plays":              {[]heldView{here, {here: true, playing: true}}, heldDrop},
 		"the user disconnected it":     {[]heldView{{drop: btDrop{dropLocal, at(3)}}}, heldDrop},
 		"put in the case":              {[]heldView{{drop: btDrop{"org.bluez.Reason.Remote", at(3)}}}, heldDrop},
+		"put away during the switch":   {[]heldView{{drop: btDrop{"org.bluez.Reason.Remote", at(-4)}}}, heldDrop},
 		"it hung and connected again":  {[]heldView{{drop: btDrop{dropTimeout, at(3)}}, {here: true, drop: btDrop{dropTimeout, at(3)}}, {here: true, drop: btDrop{dropTimeout, at(3)}}}, heldPlay},
 		"the service disconnected it":  {[]heldView{{here: true, ours: at(2), drop: btDrop{dropLocal, at(3)}}, {here: true, ours: at(2), drop: btDrop{dropLocal, at(3)}}}, heldPlay},
-		"an old end of the connection": {[]heldView{{here: true, drop: btDrop{dropLocal, at(-5)}}, {here: true, drop: btDrop{dropLocal, at(-5)}}}, heldPlay},
+		"an old end of the connection": {[]heldView{{here: true, drop: btDrop{dropLocal, at(-9)}}, {here: true, drop: btDrop{dropLocal, at(-9)}}}, heldPlay},
 		"it took too long":             {append(make([]heldView, 50), here), heldDrop},
 	} {
-		h, act := &heldMusic{at: t0}, heldWait
+		h, act := &heldMusic{at: t0, from: at(-6)}, heldWait
 		for i, v := range c.looks {
 			if act, _ = h.next(v, at(1+3*i)); act != heldWait {
 				break
@@ -435,11 +568,16 @@ func TestTheUserTakesOver(t *testing.T) {
 	old := watchPlayers
 	defer func() { watchPlayers = old }()
 	stopped := 0
-	watchPlayers = func(func()) func() { return func() { stopped++ } }
+	can := false
+	watchPlayers = func(func()) (func(), bool) { return func() { stopped++ }, can }
 	holdMusic(pauseAddr, nil)
 	if held.m != nil {
 		t.Error("nothing was paused")
 	}
+	if holdMusic(pauseAddr, []string{"a"}); held.m != nil {
+		t.Error("what the user does is not seen")
+	}
+	can = true
 	holdMusic(pauseAddr, []string{"a"})
 	h := held.m
 	holdMusic(pauseAddr, []string{"b"})
