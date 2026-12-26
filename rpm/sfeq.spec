@@ -39,9 +39,14 @@ calls and a higher Bluetooth music quality. Made for Jolla phones.
 %install
 rm -rf %{buildroot}
 install -D -m 755 %{_sourcedir}/sfeq %{buildroot}/usr/bin/sfeq
-install -D -m 755 %{_sourcedir}/sfeq.so %{buildroot}/usr/lib64/ladspa/sfeq.so
+install -D -m 755 %{_sourcedir}/sfeq.so %{buildroot}/usr/lib64/ladspa/sfeq-%{pluginrev}.so
+ln -s sfeq-%{pluginrev}.so %{buildroot}/usr/lib64/ladspa/sfeq.so
 install -D -m 755 %{_sourcedir}/sfeq-session %{buildroot}/usr/libexec/sfeq/sfeq-session
 install -D -m 644 %{_sourcedir}/sfeq.service %{buildroot}/usr/lib/systemd/user/sfeq.service
+install -D -m 755 %{_sourcedir}/sfeq-bt-forget %{buildroot}/usr/libexec/sfeq/sfeq-bt-forget
+install -D -m 644 %{_sourcedir}/sfeq-bt-forget.path %{buildroot}/usr/lib/systemd/system/sfeq-bt-forget.path
+install -D -m 644 %{_sourcedir}/sfeq-bt-forget.service %{buildroot}/usr/lib/systemd/system/sfeq-bt-forget.service
+install -D -m 644 %{_sourcedir}/sfeq-tmpfiles.conf %{buildroot}/usr/lib/tmpfiles.d/sfeq.conf
 install -D -m 644 %{_sourcedir}/zz-sfeq.pa %{buildroot}/etc/pulse/default_sailfish.pa.d/zz-sfeq.pa
 install -D -m 644 %{_sourcedir}/sfeq-policy.conf %{buildroot}/etc/pulse/xpolicy.conf.d/sfeq.conf
 install -D -m 644 %{_sourcedir}/zz-sfeq-voip.conf %{buildroot}/etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf
@@ -71,9 +76,33 @@ if [ "$1" -eq 1 ]; then
           /usr/local/bin/sfeq /usr/local/lib64/ladspa/sfeq.so
     rmdir /usr/local/lib64/ladspa 2>/dev/null || :
 fi
+# The running sound service keeps the app-call routing file it read when it
+# started and cannot be asked for it: note which version is being replaced
+# ("-": none), so the service can tell what is in use. In /run, so it goes
+# away with a restart of the phone.
+f=/etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf
+mkdir -p /run/sfeq 2>/dev/null || :
+if [ -f "$f" ]; then
+    echo "$(stat -c %%Z "$f") $(sha256sum "$f" | cut -d' ' -f1) $f" >> /run/sfeq/replaced 2>/dev/null || :
+elif [ ! -e /run/sfeq/replaced ]; then
+    echo "0 - $f" >> /run/sfeq/replaced 2>/dev/null || :
+fi
 exit 0
 
 %post
+# the helper that makes BlueZ forget a format that froze a device: enabled
+# once, so it stays off if it was switched off later. Before the service,
+# which asks it. BlueZ itself is never restarted.
+systemd-tmpfiles --create /usr/lib/tmpfiles.d/sfeq.conf >/dev/null 2>&1 || :
+systemctl daemon-reload >/dev/null 2>&1 || :
+if [ ! -e /var/lib/sfeq/bt-forget-added ]; then
+    if systemctl enable sfeq-bt-forget.path >/dev/null 2>&1; then
+        touch /var/lib/sfeq/bt-forget-added
+    fi
+    systemctl start sfeq-bt-forget.path >/dev/null 2>&1 || :
+else
+    systemctl try-restart sfeq-bt-forget.path >/dev/null 2>&1 || :
+fi
 # daily update check: enabled for every user, started in the running session
 # (it also takes away an update notice right after the update is installed)
 systemctl --global enable %{name}-update.timer >/dev/null 2>&1 || :
@@ -85,9 +114,9 @@ fi
 # The user service is enabled through /etc (not a wants link in the
 # package), so it can be switched off like any service. In a running
 # session it starts at once and loads the equalizer into the running sound
-# service; no restart. On upgrade it restarts with the new version; a new
-# plugin takes effect at the next start of the sound service (the running
-# one keeps the old copy mapped).
+# service; no restart. On upgrade it restarts with the new version and, if
+# the plugin changed, loads the new one beside the old one (it has another
+# file name) and moves the streams over.
 if [ "$1" -eq 1 ]; then
     systemctl --global enable sfeq.service >/dev/null 2>&1 || :
     /usr/libexec/sfeq/sfeq-session start
@@ -106,10 +135,21 @@ exit 0
 
 %preun
 if [ "$1" -eq 0 ]; then
+    systemctl disable --now sfeq-bt-forget.path >/dev/null 2>&1 || :
+    rm -f /var/lib/sfeq/bt-forget-added
+    rm -rf /run/sfeq/forget /run/sfeq/forgot
+fi
+if [ "$1" -eq 0 ]; then
     if loginctl list-sessions 2>/dev/null | grep -q seat0; then
         systemctl-user stop %{name}-update.timer %{name}-update.service >/dev/null 2>&1 || :
     fi
     systemctl --global disable %{name}-update.timer >/dev/null 2>&1 || :
+fi
+# erase: note the version of the app-call routing file going away (see %%pre)
+if [ "$1" -eq 0 ]; then
+    f=/etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf
+    mkdir -p /run/sfeq 2>/dev/null || :
+    [ ! -f "$f" ] || echo "$(stat -c %%Z "$f") $(sha256sum "$f" | cut -d' ' -f1) $f" >> /run/sfeq/replaced 2>/dev/null || :
 fi
 # erase: stop the service and move the streams that play through the
 # equalizer back to the normal output. The idle equalizer sink is never
@@ -127,12 +167,14 @@ fi
 exit 0
 
 %postun
+systemctl daemon-reload >/dev/null 2>&1 || :
 # erase: no Bluetooth HD voice at the next start of the sound service (the
 # running one keeps its setting until the phone restarts). The app-call
 # routing and this package's bluez5_discover_custom.pa are package files
 # and are already gone.
 if [ "$1" -eq 0 ]; then
-    rm -f /home/*/.config/sfeq/hdvoice
+    rm -f /home/*/.config/sfeq/hdvoice /home/*/.cache/sfeq/service.log
+    echo "$(date +%%s) - /etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf" >> /run/sfeq/replaced 2>/dev/null || :
 fi
 exit 0
 
@@ -140,6 +182,10 @@ exit 0
 %dir /usr/libexec/%{name}
 /usr/libexec/%{name}/sfupdate-check
 /usr/libexec/%{name}/sfeq-session
+/usr/libexec/%{name}/sfeq-bt-forget
+/usr/lib/systemd/system/sfeq-bt-forget.path
+/usr/lib/systemd/system/sfeq-bt-forget.service
+/usr/lib/tmpfiles.d/sfeq.conf
 /usr/lib/systemd/user/%{name}-update.service
 /usr/lib/systemd/user/%{name}-update.timer
 %dir /usr/share/sfupdate
@@ -149,6 +195,7 @@ exit 0
 /usr/bin/sfeq
 %dir /usr/lib64/ladspa
 /usr/lib64/ladspa/sfeq.so
+/usr/lib64/ladspa/sfeq-%{pluginrev}.so
 /usr/lib/systemd/user/sfeq.service
 /etc/pulse/default_sailfish.pa.d/zz-sfeq.pa
 /etc/pulse/xpolicy.conf.d/sfeq.conf

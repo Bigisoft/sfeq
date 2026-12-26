@@ -31,26 +31,53 @@ jobs:
       - name: Build the plugin (glibc 2.28, as on every Sailfish OS 5 device)
         run: |
           mkdir -p src/qml
-          zig cc -target aarch64-linux-gnu.2.28 -D_DEFAULT_SOURCE -shared -fPIC -O2 -o src/sfeq.so plugin/sfeq.c -lm
+          build() { zig cc -target aarch64-linux-gnu.2.28 -D_DEFAULT_SOURCE -shared -fPIC -O2 "$@" plugin/sfeq.c -lm -lpthread; }
+          # the revision is a checksum of the source without its comments and
+          # of the build line and compiler, so it changes only when the
+          # plugin does (the compiled file differs from build to build)
+          code=$(gcc -fpreprocessed -dD -E -P plugin/sfeq.c)
+          [ -n "$code" ]
+          rev=$({ echo "$code"; declare -f build; zig version; } | sha256sum | cut -c1-8)
+          echo "PLUGIN_REV=$rev" >> "$GITHUB_ENV"
+          build -DSFEQ_REV="\"$rev\"" -o src/sfeq.so
+          grep -a -o "enhancer, revision $rev" src/sfeq.so
+      - name: Test the plugin (on this machine; checks that run() does no file I/O)
+        run: |
+          gcc -O2 -Wall -U_FORTIFY_SOURCE -D_DEFAULT_SOURCE -fPIC -shared -o "$RUNNER_TEMP/sfeq_host.so" plugin/sfeq.c -lm -lpthread
+          gcc -O2 -Wall -U_FORTIFY_SOURCE -rdynamic -o "$RUNNER_TEMP/plugin_test" plugin/plugin_test.c -ldl -lm -lpthread
+          "$RUNNER_TEMP/plugin_test" "$RUNNER_TEMP/sfeq_host.so"
+      - name: Test two plugin versions side by side (an update without a restart)
+        run: |
+          for r in 11111111 22222222; do
+            gcc -O2 -D_DEFAULT_SOURCE -DSFEQ_REV="\"$r\"" -fPIC -shared -o "$RUNNER_TEMP/sfeq-$r.so" plugin/sfeq.c -lm -lpthread
+          done
+          gcc -O2 -Wall -D_DEFAULT_SOURCE -o "$RUNNER_TEMP/two_revisions_test" plugin/two_revisions_test.c -ldl -lm -lpthread
+          "$RUNNER_TEMP/two_revisions_test" "$RUNNER_TEMP/sfeq-11111111.so" "$RUNNER_TEMP/sfeq-22222222.so" "$RUNNER_TEMP/sfeq.so"
+      - name: Test the app (ids used where they do not exist)
+        run: python3 app/qml_scope_test.py app/qml/*.qml topmenu/*.qml
       - name: Test the service
         run: |
           cd daemon
           go vet ./...
           go test ./...
+          # the file tests of the root helper again, as root like on the phone
+          go test -c -o "$RUNNER_TEMP/forget_test" ./internal/forget
+          sudo "$RUNNER_TEMP/forget_test"
       - name: Build the service
         run: |
           cd daemon
-          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o ../src/sfeq .
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.pluginRev=$PLUGIN_REV" -o ../src/sfeq .
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../src/sfeq-bt-forget ./cmd/sfeq-bt-forget
       - name: Collect files
         run: |
-          cp config/sfeq.service config/sfeq-session config/zz-sfeq.pa config/sfeq-policy.conf config/zz-sfeq-voip.conf config/bluez5_discover_custom.pa config/bt-quirks.conf topmenu/CallMusicSlider.qml topmenu/sfeq.json topmenu/sfeq-topmenu app/sfeq.desktop app/icon.png src/ && cp update/* src/
+          cp config/sfeq.service config/sfeq-session config/zz-sfeq.pa config/sfeq-policy.conf config/zz-sfeq-voip.conf config/bluez5_discover_custom.pa config/bt-quirks.conf config/sfeq-bt-forget.path config/sfeq-bt-forget.service config/sfeq-tmpfiles.conf topmenu/CallMusicSlider.qml topmenu/sfeq.json topmenu/sfeq-topmenu app/sfeq.desktop app/icon.png src/ && cp update/* src/
           cp app/qml/*.qml src/qml/
       - name: Build the RPM
         run: |
           if [ "${GITHUB_REF_TYPE}" = tag ]; then VER="${GITHUB_REF_NAME#v}"; else VER="0.0.0.$(date +%Y%m%d%H%M)"; fi
           rpmbuild -bb --target aarch64 \
             --define "_topdir $PWD/rpmbuild" --define "_sourcedir $PWD/src" \
-            --define "ver $VER" rpm/sfeq.spec
+            --define "ver $VER" --define "pluginrev $PLUGIN_REV" rpm/sfeq.spec
           rpm -qpil --scripts rpmbuild/RPMS/aarch64/*.rpm
       - name: Checksums
         run: |

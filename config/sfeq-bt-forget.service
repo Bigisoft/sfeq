@@ -1,0 +1,23 @@
+[Unit]
+Description=Forget the last format of a Bluetooth device
+# requests come seldom; never spin
+StartLimitIntervalSec=60
+StartLimitBurst=20
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/sfeq/sfeq-bt-forget
+TimeoutStartSec=60
+# root only for the files BlueZ owns: nothing else is writable or needed
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/bluetooth /run/sfeq
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+UMask=0077

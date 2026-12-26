@@ -17,6 +17,11 @@ ApplicationWindow {
     property bool serviceUp: false
     property bool unsupported: false
     property bool needsRestart: false
+    property bool oldPlugin: false
+    property string callRules: ""
+    // the phone's sound system did not accept the equalizer's stream as
+    // expected: the service leaves the music alone (compatibility mode)
+    property bool compat: false
     property bool onSpeaker: true
     property bool onBluetooth: false
     property bool btProtect: true
@@ -27,10 +32,16 @@ ApplicationWindow {
     property bool settingsOk: false
     property bool appCall: false
     property int callMusicLevel: -1
-    property string btCodec: ""
+    // the slider for it is being dragged: do not move it meanwhile
+    property bool callMusicDragging: false
+    // microphone in app calls: "" the phone's, "headset" the headphones'
+    property string appCallMic: ""
     // the connected Bluetooth music device from the service, or null:
-    // { addr, name, codecNow, kbps, choice, reason }
+    // { addr, name, codecNow, kbps, level, choice, reason, slowRadio,
+    //   levels: [{ id, kbps, state }] }, the levels it can be asked for
     property var btDev: null
+    // connected devices without a music channel: { name, working }
+    property var btSilent: []
     property real stereoWidth: 0
     property real bass: 0
     property real loudness: 0
@@ -96,6 +107,9 @@ ApplicationWindow {
             eqLoaded = s.active
             unsupported = s.unsupported === true
             needsRestart = s.restart === true
+            oldPlugin = s.oldPlugin === true
+            callRules = s.callRules || ""
+            compat = s.compat === true
             onSpeaker = s.speaker !== false
             onBluetooth = s.bluetooth === true
             btProtect = !s.noBtProtect
@@ -105,8 +119,9 @@ ApplicationWindow {
             appCall = s.appCall === true
             if (typeof s.callMusicLevel === "number")
                 callMusicLevel = s.callMusicLevel
-            btCodec = s.btCodec || ""
+            appCallMic = s.appCallMic || ""
             btDev = s.btDevice || null
+            btSilent = s.btSilent || []
             stereoWidth = s.width || 0
             bass = s.bass || 0
             loudness = s.loudness || 0
@@ -124,13 +139,17 @@ ApplicationWindow {
             eqLoaded = s.active
             unsupported = s.unsupported === true
             needsRestart = s.restart === true
+            oldPlugin = s.oldPlugin === true
+            callRules = s.callRules || ""
+            compat = s.compat === true
             onSpeaker = s.speaker !== false
             onBluetooth = s.bluetooth === true
             hdVoicePending = s.hdVoicePending === true
             hdVoiceRefused = s.hdVoiceRefused === true
             appCall = s.appCall === true
             btDev = s.btDevice || null
-            if (!callMusicSlider.down && typeof s.callMusicLevel === "number")
+            btSilent = s.btSilent || []
+            if (!callMusicDragging && typeof s.callMusicLevel === "number")
                 callMusicLevel = s.callMusicLevel
             serviceUp = true
             // the service came up after the app: read its settings now
@@ -158,38 +177,131 @@ ApplicationWindow {
         onTriggered: {
             var s = { "enabled": app.eqOn, "preamp": app.preamp, "gains": app.gains, "preset": app.preset,
                       "width": app.stereoWidth, "bass": app.bass, "loudness": app.loudness, "enhancer": app.enhancer,
-                      "noBtProtect": !app.btProtect, "hdVoice": app.hdVoice, "btCodec": app.btCodec }
+                      "noBtProtect": !app.btProtect, "hdVoice": app.hdVoice,
+                      "appCallMic": app.appCallMic }
             if (app.custom)
                 s.custom = app.custom
             svc.typedCall("Set", [{ "type": "s", "value": JSON.stringify(s) }])
         }
     }
 
-    function codecName(c) {
-        return c === "sbc" ? "SBC" : c.indexOf("sbc_xq") === 0 ? "SBC XQ" : c
+    readonly property var btLevelIds: ["sbc", "sbc_xq_453", "sbc_xq_552"]
+    readonly property var btLevelNames: ["Standard", "High", "Highest"]
+
+    function btLevelName(id) {
+        var i = btLevelIds.indexOf(id)
+        return i < 0 ? id : btLevelNames[i]
     }
 
-    // the live state of the connected device, and why it plays below the
-    // default level
+    // a level of the connected device, null: it cannot use that one
+    function btLevel(id) {
+        var l = btDev && btDev.levels ? btDev.levels.filter(function (x) { return x.id === id }) : []
+        return l.length > 0 ? l[0] : null
+    }
+
+    function btLevelText(id) {
+        var l = btLevel(id), t = btLevelName(id)
+        if (!l)
+            return t
+        if (l.kbps > 0)
+            t += ", " + l.kbps + " kbit/s"
+        return t + (l.state === "testing" ? " (being tested)"
+                  : l.state === "failed" ? " (did not work)"
+                  : l.state === "refused" ? " (refused)"
+                  : l.state === "noise" ? " (plays as noise)"
+                  : l.state === "maybe" ? " (may not work)" : "")
+    }
+
+    // what the connected device really plays, and why that is not the choice
     function btDevText() {
         if (!btDev)
             return ""
-        var t = btDev.codecNow ? "Now: " + codecName(btDev.codecNow) + (btDev.kbps > 0 ? ", " + btDev.kbps + " kbit/s" : "") + "." : ""
-        var why = btDev.reason === "quirk" ? "Kept at Standard: this speaker is known to play higher levels as noise."
-                : btDev.reason === "refused" ? "Kept lower: this speaker refused a higher level."
-                : btDev.reason === "nodual" ? "Kept at Standard: this speaker cannot play the higher levels."
-                : ""
-        return why ? t + " " + why : t
+        var now = btLevelName(btDev.codecNow), l = btLevel(btDev.codecNow)
+        var t = "Playing now: " + now + (btDev.kbps > 0 ? ", " + btDev.kbps + " kbit/s" : "") + "."
+        if (btDev.level !== btDev.codecNow)
+            return t + " Switching to " + btLevelName(btDev.level) + "."
+        if (l && l.state === "testing")
+            t += " This level is being tested: play music for a few minutes, then pause it for half a minute."
+        if (btDev.reason === "reconnected")
+            t += " You chose " + btLevelName(btDev.choice) + ", but the device connected at " + now + ". Choose " + btLevelName(btDev.choice) + " again to use it, or tap " + now + " to keep it."
+        else if (btDev.reason === "unsupported")
+            t += " This device cannot play a higher level."
+        else if (btDev.reason === "unknown")
+            t += " The device did not say which higher levels it can play."
+        var bad = (btDev.levels || []).filter(function (x) { return x.state === "failed" })
+        if (bad.length > 0)
+            t += " " + bad.map(function (x) { return btLevelName(x.id) }).join(" and ") + " did not work on this device."
+        return t
+    }
+
+    // devices that are connected but have no music channel
+    function btSilentText() {
+        return btSilent.map(function (d) {
+            var n = d.name || "A Bluetooth device"
+            return n + " is connected, but its music channel is not: no sound can go to it. "
+                   + (d.working ? "Trying to get it back, this can take a minute."
+                                : "Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). Only if that does not help, remove the device in the Bluetooth settings and pair it again.")
+        }).join("\n")
+    }
+
+    function showBtDevLevel(id) {
+        var d = JSON.parse(JSON.stringify(btDev))
+        d.level = id
+        btDev = d
     }
 
     function setBtDevCodec(id) {
-        if (!btDev || id === btDev.choice)
+        if (!btDev || id === btDev.level)
             return
-        var d = JSON.parse(JSON.stringify(btDev))
-        d.choice = id
-        btDev = d
-        svc.typedCall("SetBtDeviceCodec", [{ "type": "s", "value": d.addr }, { "type": "s", "value": id }],
+        var addr = btDev.addr, old = btDev.level, l = btLevel(id)
+        var warn = l && l.state ? l.state : ""
+        showBtDevLevel(id)
+        if (warn === "failed" || warn === "maybe" || warn === "noise") {
+            var dialog = pageStack.push(btWarning, { "warn": warn, "level": btLevelName(id), "slowRadio": btDev.slowRadio === true,
+                                                     "deviceName": btDev.name || "this device" })
+            dialog.accepted.connect(function () { app.sendBtDevCodec(addr, id) })
+            dialog.rejected.connect(function () { if (app.btDev && app.btDev.addr === addr) app.showBtDevLevel(old) })
+            return
+        }
+        sendBtDevCodec(addr, id)
+    }
+
+    // the device came back at another level than the chosen one, and the
+    // user taps the one that plays: that is the choice now
+    function keepBtLevel(id) {
+        if (btDev && btDev.choice && btDev.choice !== id && id === btDev.codecNow && id === btDev.level)
+            sendBtDevCodec(btDev.addr, id)
+    }
+
+    function sendBtDevCodec(addr, id) {
+        svc.typedCall("SetBtDeviceCodec", [{ "type": "s", "value": addr }, { "type": "s", "value": id }],
                       function () { app.refreshStatus() }, function () { app.refreshStatus() })
+    }
+
+    // before a level that did not work on the device, or may not
+    Component {
+        id: btWarning
+        Dialog {
+            property string warn
+            property string level
+            property bool slowRadio
+            property string deviceName
+            Column {
+                width: parent.width
+                spacing: Theme.paddingLarge
+                DialogHeader { acceptText: "Try it"; cancelText: "Cancel" }
+                Label {
+                    x: Theme.horizontalPageMargin
+                    width: parent.width - 2 * x
+                    wrapMode: Text.Wrap
+                    color: Theme.highlightColor
+                    text: warn === "noise" ? deviceName + " is known to play the higher levels as noise. Turn the volume down before you try."
+                        : (warn === "failed" ? level + " did not work on " + deviceName + " before."
+                                             : level + " may not work on " + deviceName + (slowRadio ? ": its radio is slower than this level is made for." : "."))
+                          + " The headphones may freeze: they go silent and do not connect until you put them in their case and take them out again (or switch the speaker off and on). If it does not work, the equalizer goes back to a level that does."
+                }
+            }
+        }
     }
 
     function applyPreset(id) {
@@ -337,8 +449,33 @@ ApplicationWindow {
                         bottomPadding: Theme.paddingMedium
                         text: !app.serviceUp ? "The equalizer service is not running."
                               : app.unsupported ? "This phone is not supported: the equalizer could not find the phone's sound output, so your sound stays unchanged."
-                              : app.needsRestart ? "Restart the phone once to start the equalizer. Your settings are kept and apply from then on."
-                                                 : "The equalizer is not loaded in the sound service yet. It starts with the next restart of the phone."
+                              : app.needsRestart ? "This phone's sound system has to read the equalizer's settings first, and does that only when it starts. Restart the phone once; your settings are kept and apply from then on."
+                                                 : "The equalizer is not loaded yet. If this stays, it starts with the next restart of the phone."
+                    }
+
+                    Label {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        color: Theme.highlightColor
+                        visible: app.loaded && app.serviceUp && app.eqLoaded && app.compat
+                        bottomPadding: Theme.paddingMedium
+                        text: "The equalizer is paused on this phone: its sound system does not handle it the way the equalizer needs, so your music plays without it instead of stopping. To help get it working here, run sfeq --diag in the Terminal and share the file it saves."
+                    }
+
+                    // parts of an update the running sound system could not take
+                    Label {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: Theme.secondaryHighlightColor
+                        visible: app.loaded && app.serviceUp && text.length > 0
+                        bottomPadding: Theme.paddingMedium
+                        text: (app.eqLoaded && app.oldPlugin ? "The equalizer keeps working with the version from before the update; the new one starts with the next restart of the phone. " : "")
+                              + (app.callRules === "missing" ? "The better sound for calls in Android apps (Discord, Teams, ...) starts with the next restart of the phone. Everything else works now."
+                                 : app.callRules === "old" ? "Calls in Android apps (Discord, Teams, ...) keep the sound setup from before the update until the next restart of the phone."
+                                 : app.callRules === "unknown" ? "Calls in Android apps (Discord, Teams, ...) may use an older sound setup until the next restart of the phone." : "")
                     }
 
                     // ---- the curve
@@ -482,23 +619,24 @@ ApplicationWindow {
                         text: "Warning: with Bluetooth protection off, the full deep bass and peaks go to your Bluetooth device. Small Bluetooth speakers cannot play the deepest bass: at high volume with bass boosts it pushes them beyond their limits, and they can distort, rattle and be damaged for good."
                     }
 
-                    ComboBox {
-                        id: btCodecBox
-                        width: parent.width
-                        label: "Bluetooth music quality"
-                        readonly property var ids: ["", "sbc_xq_453", "sbc_xq_552"]
-                        // follows the setting also after the user picked a level
-                        Binding on currentIndex { value: Math.max(0, btCodecBox.ids.indexOf(app.btCodec)) }
-                        description: "The level for all Bluetooth speakers and headphones. Devices that cannot play a level get the next lower one by themselves. If one speaker sounds distorted, set that speaker to Standard."
-                        menu: ContextMenu {
-                            MenuItem { text: "Standard (SBC)" }
-                            MenuItem { text: "High (SBC XQ 453 kbit/s)" }
-                            MenuItem { text: "Highest (SBC XQ 552 kbit/s)" }
-                        }
-                        onCurrentIndexChanged: {
-                            var id = ids[currentIndex]
-                            if (app.settingsOk && id !== app.btCodec) { app.btCodec = id; app.send() }
-                        }
+                    Label {
+                        visible: app.btDev === null
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        color: Theme.secondaryHighlightColor
+                        text: "Bluetooth music quality: every device has its own. Connect one to see what it can play and to choose a level for it."
+                    }
+
+                    Label {
+                        visible: app.btSilent.length > 0
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        color: Theme.errorColor
+                        text: app.btSilentText()
                     }
 
                     // only while a Bluetooth device plays music
@@ -507,16 +645,15 @@ ApplicationWindow {
                         visible: app.btDev !== null
                         width: parent.width
                         label: "Quality for " + (app.btDev && app.btDev.name ? app.btDev.name : "this device")
-                        readonly property var ids: ["", "sbc", "sbc_xq_453", "sbc_xq_552"]
-                        Binding on currentIndex { value: app.btDev ? Math.max(0, btDevBox.ids.indexOf(app.btDev.choice || "")) : 0 }
+                        // what plays, or is being switched to; hidden items count too
+                        Binding on currentIndex { value: app.btDev ? Math.max(0, app.btLevelIds.indexOf(app.btDev.level)) : 0 }
                         description: app.btDevText()
                         menu: ContextMenu {
-                            MenuItem { text: "Same as above" }
-                            MenuItem { text: "Standard (SBC)" }
-                            MenuItem { text: "High (SBC XQ 453 kbit/s)" }
-                            MenuItem { text: "Highest (SBC XQ 552 kbit/s)" }
+                            MenuItem { text: app.btLevelText("sbc"); onClicked: app.keepBtLevel("sbc") }
+                            MenuItem { text: app.btLevelText("sbc_xq_453"); onClicked: app.keepBtLevel("sbc_xq_453"); visible: app.btLevel("sbc_xq_453") !== null }
+                            MenuItem { text: app.btLevelText("sbc_xq_552"); onClicked: app.keepBtLevel("sbc_xq_552"); visible: app.btLevel("sbc_xq_552") !== null }
                         }
-                        onCurrentIndexChanged: app.setBtDevCodec(ids[currentIndex])
+                        onCurrentIndexChanged: app.setBtDevCodec(app.btLevelIds[currentIndex])
                     }
 
                     // ---- calls
@@ -533,6 +670,23 @@ ApplicationWindow {
                         Timer { id: pendingCheck; interval: 600; onTriggered: app.refreshStatus() }
                     }
 
+                    ComboBox {
+                        id: appMicBox
+                        width: parent.width
+                        label: "Microphone in app calls"
+                        readonly property var ids: ["", "headset"]
+                        Binding on currentIndex { value: Math.max(0, appMicBox.ids.indexOf(app.appCallMic)) }
+                        description: "For calls in Android apps (Discord, Teams, ...) with Bluetooth headphones. Phone: the phone's microphone, the headphones keep the best sound. Headphones: the headphones' microphone, in call quality while the call lasts; music returns to full quality after the call."
+                        menu: ContextMenu {
+                            MenuItem { text: "Phone (best sound)" }
+                            MenuItem { text: "Headphones (call quality)" }
+                        }
+                        onCurrentIndexChanged: {
+                            var id = ids[currentIndex]
+                            if (app.settingsOk && id !== app.appCallMic) { app.appCallMic = id; app.send() }
+                        }
+                    }
+
                     // only while an app call runs, like the top menu slider
                     Slider {
                         id: callMusicSlider
@@ -545,7 +699,7 @@ ApplicationWindow {
                         value: app.callMusicLevel >= 0 ? app.callMusicLevel : 100
                         valueText: Math.round(value) + "%"
                         onValueChanged: if (down && !callMusicTimer.running) callMusicTimer.start()
-                        onDownChanged: if (!down) callMusicTimer.restart()
+                        onDownChanged: { app.callMusicDragging = down; if (!down) callMusicTimer.restart() }
                         Timer {
                             id: callMusicTimer
                             interval: 120

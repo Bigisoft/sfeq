@@ -42,23 +42,63 @@ func remoteAction(service, path, iface, method string, args ...string) string {
 }
 
 func notifyXQ(addr, name string) error {
-	if busConn == nil {
-		return errors.New("no session bus")
-	}
 	if name == "" {
 		name = "your Bluetooth device"
 	}
-	summary := "High quality on " + name
-	body := "Sounds wrong? Tap to use Standard for this speaker."
+	return notify("High quality on "+name, "Sounds wrong? Tap to use Standard for this speaker.",
+		remoteAction("org.sfeq", "/org/sfeq", "org.sfeq", "SetBtDeviceCodec", addr, "sbc"))
+}
+
+// levelName is what the app calls a level.
+func levelName(level string) string {
+	switch level {
+	case "sbc_xq_552":
+		return "Highest"
+	case "sbc_xq_453":
+		return "High"
+	}
+	return "Standard"
+}
+
+// notifyFailed tells that a level did not work on a device; it goes back
+// to another one.
+func notifyFailed(name, back string) error {
+	if name == "" {
+		name = "Your Bluetooth device"
+	}
+	return notify(name+" is back to "+levelName(back)+" quality",
+		"The higher quality did not work on it. If it stays silent or does not connect, put the headphones in their case and take them out again (or switch the speaker off and on).", "")
+}
+
+// notifyNoMusic tells that a device stays without music after a level
+// failed. A device that connects by itself starts at Standard; pairing it
+// again is only needed if the case does not help.
+func notifyNoMusic(name string) error {
+	if name == "" {
+		name = "Your Bluetooth device"
+	}
+	return notify("No music on "+name,
+		"Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). Only if that does not help, remove the device in the Bluetooth settings and pair it again.", "")
+}
+
+// notify shows a notification; action runs when it is tapped, "" for none.
+func notify(summary, body, action string) error {
+	if busConn == nil {
+		return errors.New("no session bus")
+	}
 	hints := map[string]dbus.Variant{
-		"x-nemo-remote-action-default": dbus.MakeVariant(remoteAction("org.sfeq", "/org/sfeq", "org.sfeq", "SetBtDeviceCodec", addr, "sbc")),
-		"urgency":                      dbus.MakeVariant(byte(1)),
-		"x-nemo-preview-summary":       dbus.MakeVariant(summary),
-		"x-nemo-preview-body":          dbus.MakeVariant(body),
+		"urgency":                dbus.MakeVariant(byte(1)),
+		"x-nemo-preview-summary": dbus.MakeVariant(summary),
+		"x-nemo-preview-body":    dbus.MakeVariant(body),
+	}
+	var actions []string
+	if action != "" {
+		hints["x-nemo-remote-action-default"] = dbus.MakeVariant(action)
+		actions = []string{"default", ""}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return busConn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications").CallWithContext(ctx,
 		"org.freedesktop.Notifications.Notify", 0, "Equalizer", uint32(0), "icon-lock-information",
-		summary, body, []string{"default", ""}, hints, int32(-1)).Err
+		summary, body, actions, hints, int32(-1)).Err
 }

@@ -19,7 +19,14 @@
  * The file is kept open and read again 20 times a second (it is not mapped
  * into memory: a file cut short under a mapping would kill the sound service
  * with SIGBUS). A missing or short file means bypass; a file that was
- * replaced by another one is found within a second.
+ * replaced by another one is found within a second. The reading is done by
+ * a helper thread of each instance, never in run(), which PulseAudio calls
+ * in its realtime audio thread: a slow file system must not stall audio.
+ * The thread publishes what it read in one of two snapshot buffers and
+ * then bumps a generation counter; run() only copies the latest snapshot
+ * (and keeps the previous values in the unlikely case the thread wrote
+ * twice during that copy). Only if the thread cannot be started does run()
+ * read the file itself, as before.
  *
  * Chain: preamp -> 10 peaking filters (31 Hz .. 16 kHz, RBJ, Q 1.41)
  *   -> bass enhancement (harmonics of the 40-150 Hz band, so small speakers
@@ -40,6 +47,10 @@
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <time.h>
 #include <sys/stat.h>
 
 /* ---- minimal LADSPA ABI (ladspa.h v1.1) ---- */
@@ -119,7 +130,15 @@ typedef struct {
     double env, gain, att, rel, thr_db, ratio, makeup_db;
     int fd;               /* the settings file, -1 while there is none */
     float vals[NVALUES];  /* what it held at the last read; all zero = bypass */
-    unsigned long since_check, since_read;
+    unsigned long since_check, since_read; /* fallback without the thread */
+    /* the helper thread that reads the file, and what it read */
+    int thread_ok;
+    pthread_t thread;
+    pthread_mutex_t lock;
+    pthread_cond_t wake;
+    int stop;             /* under lock */
+    float snap[2][NVALUES];
+    atomic_uint gen;      /* snapshot generation; the newest is snap[gen & 1] */
 } eq_t;
 
 static void bands_path(char *out, size_t n) {
@@ -151,13 +170,73 @@ static void check_bands(eq_t *e) {
     e->fd = fd;
 }
 
-static void read_bands(eq_t *e) {
+/* reads the values into out; all zero (bypass) without a usable file */
+static void read_bands(eq_t *e, float *out) {
     float v[NVALUES] = {0};
     if (e->fd >= 0 && pread(e->fd, v, sizeof v, 0) >= (ssize_t)(NREQUIRED * sizeof(float))) {
         for (int i = 0; i < NVALUES; i++) if (!isfinite(v[i])) v[i] = 0.f;
-        memcpy(e->vals, v, sizeof v);
+        memcpy(out, v, sizeof v);
     } else {
-        memset(e->vals, 0, sizeof e->vals);
+        memset(out, 0, sizeof v);
+    }
+}
+
+/* thread side: write the snapshot the reader is not using, then publish */
+static void publish(eq_t *e, const float *v) {
+    unsigned g = atomic_load_explicit(&e->gen, memory_order_relaxed);
+    memcpy(e->snap[(g + 1) & 1], v, sizeof e->snap[0]);
+    atomic_store_explicit(&e->gen, g + 1, memory_order_release);
+}
+
+/* run() side: copy the newest snapshot into e->vals, no locks, no I/O */
+static void take_snapshot(eq_t *e) {
+    unsigned g1 = atomic_load_explicit(&e->gen, memory_order_acquire);
+    float v[NVALUES];
+    memcpy(v, e->snap[g1 & 1], sizeof v);
+    atomic_thread_fence(memory_order_acquire);
+    unsigned g2 = atomic_load_explicit(&e->gen, memory_order_relaxed);
+    if (g2 - g1 < 2) memcpy(e->vals, v, sizeof v); /* else: torn, keep the old values */
+}
+
+/* the helper thread: the file check once a second, a read 20 times a
+   second, until cleanup() stops it */
+static void *reader(void *arg) {
+    eq_t *e = arg;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    pthread_mutex_lock(&e->lock);
+    for (unsigned long n = 1; !e->stop; n++) {
+        pthread_mutex_unlock(&e->lock);
+        float v[NVALUES];
+        if (n % 20 == 0) check_bands(e);
+        read_bands(e, v);
+        publish(e, v);
+        t.tv_nsec += 50000000L;
+        if (t.tv_nsec >= 1000000000L) { t.tv_nsec -= 1000000000L; t.tv_sec++; }
+        pthread_mutex_lock(&e->lock);
+        while (!e->stop && pthread_cond_timedwait(&e->wake, &e->lock, &t) == 0) {}
+    }
+    pthread_mutex_unlock(&e->lock);
+    return NULL;
+}
+
+static void start_reader(eq_t *e) {
+    pthread_condattr_t ca;
+    if (pthread_mutex_init(&e->lock, NULL) != 0) return;
+    if (pthread_condattr_init(&ca) != 0) { pthread_mutex_destroy(&e->lock); return; }
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    int ok = pthread_cond_init(&e->wake, &ca) == 0;
+    pthread_condattr_destroy(&ca);
+    if (!ok) { pthread_mutex_destroy(&e->lock); return; }
+    /* the thread takes no signals: they stay with the sound service */
+    sigset_t all, old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &old);
+    e->thread_ok = pthread_create(&e->thread, NULL, reader, e) == 0;
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    if (!e->thread_ok) {
+        pthread_cond_destroy(&e->wake);
+        pthread_mutex_destroy(&e->lock);
     }
 }
 
@@ -242,7 +321,13 @@ static LADSPA_Handle instantiate(const LADSPA_Descriptor *d, unsigned long rate)
     e->duck = e->duck_to = 1.0;
     e->duck_k = 1.0 - exp(-1.0 / (0.010 * e->rate)); /* ~30 ms to settle */
     e->fd = -1;
+    /* first read here (not in the audio thread), so audio starts with the
+       settings; then the helper thread keeps them current */
     check_bands(e);
+    float v[NVALUES];
+    read_bands(e, v);
+    publish(e, v);
+    start_reader(e);
     return e;
 }
 
@@ -272,10 +357,15 @@ static inline double softlimit(double x, double c) {
 
 static void run(LADSPA_Handle h, unsigned long n) {
     eq_t *e = h;
-    e->since_check += n;
-    e->since_read += n;
-    if (e->since_check > (unsigned long)e->rate) { e->since_check = 0; check_bands(e); }
-    if (!e->have || e->since_read >= (unsigned long)e->rate / 20) { e->since_read = 0; read_bands(e); }
+    if (e->thread_ok) {
+        take_snapshot(e);
+    } else {
+        /* no helper thread: read the file here, as older versions did */
+        e->since_check += n;
+        e->since_read += n;
+        if (e->since_check > (unsigned long)e->rate) { e->since_check = 0; check_bands(e); }
+        if (!e->have || e->since_read >= (unsigned long)e->rate / 20) { e->since_read = 0; read_bands(e, e->vals); }
+    }
     if (!e->have || memcmp(e->vals, e->cur, sizeof e->cur) != 0) make_coefs(e, e->vals);
 
     const LADSPA_Data *inl = e->port[0], *inr = e->port[1];
@@ -348,6 +438,15 @@ static void run(LADSPA_Handle h, unsigned long n) {
 
 static void cleanup(LADSPA_Handle h) {
     eq_t *e = h;
+    if (e->thread_ok) {
+        pthread_mutex_lock(&e->lock);
+        e->stop = 1;
+        pthread_cond_signal(&e->wake);
+        pthread_mutex_unlock(&e->lock);
+        pthread_join(e->thread, NULL);
+        pthread_cond_destroy(&e->wake);
+        pthread_mutex_destroy(&e->lock);
+    }
     if (e->fd >= 0) close(e->fd);
     free(e);
 }
@@ -362,9 +461,16 @@ static const LADSPA_PortRangeHint phints[4] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0
 static const LADSPA_Descriptor desc = {
     .UniqueID = 0x5fe0,
     .Label = "sfeq",
-    /* not hard real-time: run() reads the settings file */
+    /* left at 0 as before: run() does no I/O now, but the flag changes
+       nothing for module-ladspa-sink */
     .Properties = 0,
+    /* the service reads the revision from the sink (device.ladspa.name) to
+       see which plugin the sound service has loaded; set by the build */
+#ifdef SFEQ_REV
+    .Name = "Sailfish equalizer and enhancer, revision " SFEQ_REV,
+#else
     .Name = "Sailfish equalizer and enhancer",
+#endif
     .Maker = "sfeq",
     .Copyright = "MIT",
     .PortCount = 4,

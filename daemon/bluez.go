@@ -6,8 +6,8 @@ package main
 //   - Device1 Name (what the device calls itself, used for the quirks list)
 //     and Alias (the name the user sees, may be renamed);
 //   - the device's remote SBC endpoints (MediaEndpoint1 Capabilities):
-//     whether it can do dual channel, which SBC XQ needs. Older BlueZ
-//     versions do not export them; the capabilities are unknown then;
+//     whether it can play SBC XQ and at what bitrate. Older BlueZ versions
+//     do not export them; the capabilities are unknown then;
 //   - the A2DP transport (MediaTransport1 Configuration): the mode and
 //     bitpool really in use, so the true bitrate.
 
@@ -21,13 +21,18 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
-const a2dpSinkUUID = "0000110b-0000-1000-8000-00805f9b34fb"
+const (
+	a2dpSinkUUID   = "0000110b-0000-1000-8000-00805f9b34fb"
+	a2dpSourceUUID = "0000110a-0000-1000-8000-00805f9b34fb"
+)
 
 type btDeviceInfo struct {
-	Name, Alias     string
-	capsKnown, dual bool    // remote SBC endpoint(s) found; one does dual channel
-	conf            sbcInfo // the transport's configuration, if confOK
-	confOK          bool
+	Name, Alias string
+	caps        []sbcInfo // of its SBC endpoints; none: not known
+	conf        sbcInfo   // the transport's configuration, if confOK
+	confOK      bool
+	adapter     int    // the number of its Bluetooth adapter, -1 unknown
+	transport   string // the transport's state: idle, pending or active
 }
 
 // bluezSource is what the codec check asks; tests replace it.
@@ -35,20 +40,105 @@ type bluezSource interface {
 	lookup(addr string) (btDeviceInfo, error)
 }
 
-var bluez bluezSource = &systemBluez{}
+var (
+	liveBluez             = &systemBluez{}
+	bluez     bluezSource = liveBluez
+)
 
 type systemBluez struct {
-	mu   sync.Mutex
-	conn *dbus.Conn
+	mu    sync.Mutex
+	conn  *dbus.Conn
+	drops map[string]btDrop // the last end of a connection, by address
+}
+
+type btDrop struct {
+	reason string
+	at     time.Time
+}
+
+// Why a connection ended, as far as it says something: the phone ended it,
+// which is the user's doing, or the device did not answer any more. A device
+// that ends it itself may have been put away or have a problem.
+const (
+	dropLocal   = "org.bluez.Reason.Local"
+	dropTimeout = "org.bluez.Reason.Timeout"
+)
+
+// dropReason reads BlueZ's signal Device1.Disconnected(reason, message).
+func dropReason(sig *dbus.Signal) (addr, reason string) {
+	if sig == nil || sig.Name != "org.bluez.Device1.Disconnected" || len(sig.Body) < 1 {
+		return "", ""
+	}
+	_, dev, _ := strings.Cut(string(sig.Path), "/dev_")
+	if addr = normBtAddr(dev); !reBtAddr.MatchString(addr) {
+		return "", ""
+	}
+	reason, _ = sig.Body[0].(string)
+	return addr, reason
+}
+
+// dropped: why the connection of a device ended since then, "" unknown.
+func (b *systemBluez) dropped(addr string, since time.Time) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if d := b.drops[addr]; !d.at.Before(since) {
+		return d.reason
+	}
+	return ""
+}
+
+// lastDrop is the last end of a connection of a device.
+func (b *systemBluez) lastDrop(addr string) btDrop {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.drops[addr]
+}
+
+// watchDrops listens on a connection of its own; the system bus outlives
+// the service.
+func (b *systemBluez) watchDrops() {
+	conn, err := dbus.ConnectSystemBus()
+	if err != nil {
+		return
+	}
+	ch := make(chan *dbus.Signal, 16)
+	conn.Signal(ch)
+	if err := conn.AddMatchSignal(dbus.WithMatchSender("org.bluez"), dbus.WithMatchInterface("org.bluez.Device1"),
+		dbus.WithMatchMember("Disconnected")); err != nil {
+		conn.Close()
+		return
+	}
+	for sig := range ch {
+		if addr, reason := dropReason(sig); addr != "" {
+			b.mu.Lock()
+			if b.drops == nil {
+				b.drops = map[string]btDrop{}
+			}
+			b.drops[addr] = btDrop{reason, time.Now()}
+			b.mu.Unlock()
+		}
+	}
 }
 
 func (b *systemBluez) lookup(addr string) (btDeviceInfo, error) {
+	objs, err := b.objects()
+	if err != nil {
+		return btDeviceInfo{}, err
+	}
+	info, ok := deviceInfo(objs, addr)
+	if !ok {
+		return btDeviceInfo{}, errors.New("BlueZ does not know " + addr)
+	}
+	return info, nil
+}
+
+func (b *systemBluez) objects() (map[dbus.ObjectPath]map[string]map[string]dbus.Variant, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.conn == nil {
 		c, err := dbus.ConnectSystemBus()
 		if err != nil {
-			return btDeviceInfo{}, err
+			return nil, err
 		}
 		b.conn = c
 	}
@@ -61,13 +151,9 @@ func (b *systemBluez) lookup(addr string) (btDeviceInfo, error) {
 		// connect again next time (the bus or BlueZ may have restarted)
 		b.conn.Close()
 		b.conn = nil
-		return btDeviceInfo{}, err
+		return nil, err
 	}
-	info, ok := deviceInfo(objs, addr)
-	if !ok {
-		return btDeviceInfo{}, errors.New("BlueZ does not know " + addr)
-	}
-	return info, nil
+	return objs, nil
 }
 
 func variantString(v dbus.Variant) string { s, _ := v.Value().(string); return s }
@@ -82,6 +168,14 @@ func isSBC(props map[string]dbus.Variant) bool {
 	}
 	u := variantString(props["UUID"])
 	return u == "" || strings.EqualFold(u, a2dpSinkUUID)
+}
+
+// isSBCTransport: a transport carries the UUID of the phone's own endpoint,
+// which is the source of the music.
+func isSBCTransport(props map[string]dbus.Variant) bool {
+	c, ok := props["Codec"].Value().(byte)
+	u := variantString(props["UUID"])
+	return ok && c == 0 && (u == "" || strings.EqualFold(u, a2dpSourceUUID))
 }
 
 // deviceInfo finds the device with this address in GetManagedObjects'
@@ -100,6 +194,7 @@ func deviceInfo(objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant, add
 	if dev == "" {
 		return info, false
 	}
+	info.adapter = adapterOf(string(dev))
 	for p, ifs := range objs {
 		belongs := func(props map[string]dbus.Variant) bool {
 			if d, ok := props["Device"].Value().(dbus.ObjectPath); ok {
@@ -109,11 +204,11 @@ func deviceInfo(objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant, add
 		}
 		if e, ok := ifs["org.bluez.MediaEndpoint1"]; ok && belongs(e) && isSBC(e) {
 			if s, ok := parseSBC(variantBytes(e["Capabilities"])); ok {
-				info.capsKnown = true
-				info.dual = info.dual || s.dual()
+				info.caps = append(info.caps, s)
 			}
 		}
-		if t, ok := ifs["org.bluez.MediaTransport1"]; ok && belongs(t) && isSBC(t) {
+		if t, ok := ifs["org.bluez.MediaTransport1"]; ok && belongs(t) && isSBCTransport(t) {
+			info.transport = variantString(t["State"])
 			if s, ok := parseSBC(variantBytes(t["Configuration"])); ok {
 				info.conf, info.confOK = s, true
 			}

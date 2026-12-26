@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -22,7 +23,9 @@ func testObjects(caps []byte) objs {
 		// the transport, with the negotiated configuration
 		testDev + "/fd3": {"org.bluez.MediaTransport1": {
 			"Device": v(dbus.ObjectPath(testDev)), "Codec": v(byte(0)),
-			"UUID":          v("0000110b-0000-1000-8000-00805f9b34fb"),
+			// BlueZ gives the phone's own endpoint here: it is the source
+			"UUID":          v("0000110a-0000-1000-8000-00805f9b34fb"),
+			"State":         v("active"),
 			"Configuration": v([]byte{0x24, 0x15, 0x02, 0x26})}},
 		// a remote AAC endpoint: ignored
 		testDev + "/sep2": {"org.bluez.MediaEndpoint1": {
@@ -48,8 +51,11 @@ func TestDeviceInfo(t *testing.T) {
 	if info.Name != "SoundCore 2" || info.Alias != "Kitchen" {
 		t.Errorf("names: %q %q", info.Name, info.Alias)
 	}
-	if !info.capsKnown || !info.dual {
-		t.Errorf("caps: known %v dual %v", info.capsKnown, info.dual)
+	if len(info.caps) != 1 || !info.caps[0].dual() {
+		t.Errorf("caps: %+v", info.caps)
+	}
+	if info.transport != "active" {
+		t.Errorf("transport state %q", info.transport)
 	}
 	if !info.confOK || info.conf.kbps() != 452 {
 		t.Errorf("configuration: ok %v, %d kbit/s", info.confOK, info.conf.kbps())
@@ -58,17 +64,37 @@ func TestDeviceInfo(t *testing.T) {
 
 func TestDeviceInfoWithoutDualChannel(t *testing.T) {
 	info, _ := deviceInfo(testObjects([]byte{0x31, 0xff, 0x02, 0x35}), "00:11:22:AA:BB:CC")
-	if !info.capsKnown || info.dual {
-		t.Errorf("caps: known %v dual %v", info.capsKnown, info.dual)
+	if len(info.caps) != 1 || info.caps[0].dual() {
+		t.Errorf("caps: %+v", info.caps)
 	}
 }
 
 func TestDeviceInfoWithoutRemoteEndpoints(t *testing.T) {
 	info, ok := deviceInfo(testObjects(nil), "00:11:22:AA:BB:CC")
-	if !ok || info.capsKnown {
-		t.Errorf("found %v, caps known %v: unknown capabilities expected", ok, info.capsKnown)
+	if !ok || len(info.caps) != 0 {
+		t.Errorf("found %v, caps %+v: unknown capabilities expected", ok, info.caps)
 	}
 	if _, ok := deviceInfo(testObjects(nil), "00:00:00:00:00:00"); ok {
 		t.Error("unknown address found")
+	}
+}
+
+func TestDropReason(t *testing.T) {
+	sig := func(path, reason string) *dbus.Signal {
+		return &dbus.Signal{Path: dbus.ObjectPath(path), Name: "org.bluez.Device1.Disconnected", Body: []interface{}{reason, "text"}}
+	}
+	for _, r := range []string{dropLocal, dropTimeout, "org.bluez.Reason.Remote"} {
+		if a, got := dropReason(sig(testDev, r)); a != soundcore || got != r {
+			t.Errorf("%q %q", a, got)
+		}
+	}
+	for _, s := range []*dbus.Signal{nil, sig("/org/bluez/hci0", dropLocal), {Path: testDev, Name: "org.bluez.Device1.Disconnected"}} {
+		if a, _ := dropReason(s); a != "" {
+			t.Errorf("%+v", s)
+		}
+	}
+	b := systemBluez{drops: map[string]btDrop{soundcore: {dropLocal, time.Unix(1000, 0)}}}
+	if b.dropped(soundcore, time.Unix(999, 0)) != dropLocal || b.dropped(soundcore, time.Unix(1001, 0)) != "" || b.dropped(earbuds, time.Time{}) != "" {
+		t.Error("only this device, and only since then")
 	}
 }

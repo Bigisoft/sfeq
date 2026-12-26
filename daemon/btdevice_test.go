@@ -43,7 +43,7 @@ func savedSettings(t *testing.T) settings {
 const soundcore = "00:11:22:AA:BB:CC"
 
 func TestSetKeepsBtDevices(t *testing.T) {
-	useTempSettings(t, settings{Preset: "flat", BtCodec: "sbc_xq_453", BtDevices: map[string]btDevice{
+	useTempSettings(t, settings{Preset: "flat", BtDevices: map[string]btDevice{
 		soundcore: {Name: "SoundCore 2", Codec: "sbc", Refused: []string{"sbc_xq_552"}, Told: true}}})
 	// the app sends its whole settings object, without btDevices
 	if err := (api{}).Set(`{"enabled":false,"preset":"rock","btCodec":"sbc_xq_453"}`); err != nil {
@@ -60,15 +60,20 @@ func TestSetKeepsBtDevices(t *testing.T) {
 	}
 }
 
-func TestChangingTheDefaultLevelForgetsRefusals(t *testing.T) {
-	useTempSettings(t, settings{Preset: "flat", BtCodec: "sbc_xq_453", BtDevices: map[string]btDevice{
-		soundcore: {Name: "SoundCore 2", Codec: "sbc", Refused: []string{"sbc_xq_552"}, Told: true}}})
-	if err := (api{}).Set(`{"enabled":false,"preset":"flat","btCodec":"sbc_xq_552"}`); err != nil {
+// Older versions had a level for all devices. It is no choice for a device,
+// so it is not even read, and it goes away with the next save.
+func TestTheOldDefaultLevelIsGone(t *testing.T) {
+	useTempSettings(t, settings{Preset: "flat"})
+	if err := (api{}).Set(`{"enabled":false,"preset":"flat","btCodec":"sbc_xq_453"}`); err != nil {
 		t.Fatal(err)
 	}
-	d := savedSettings(t).BtDevices[soundcore]
-	if len(d.Refused) != 0 || d.Codec != "sbc" || !d.Told {
-		t.Errorf("want refusals cleared and the rest kept: %+v", d)
+	b, err := os.ReadFile(settingsPath)
+	if err != nil || strings.Contains(string(b), "btCodec") {
+		t.Errorf("%v: %s", err, b)
+	}
+	js, _ := (api{}).State()
+	if strings.Contains(js, "btCodec") {
+		t.Error("the state must not show it either")
 	}
 }
 
@@ -92,18 +97,6 @@ func TestSetBtDeviceCodec(t *testing.T) {
 		if err := (api{}).SetBtDeviceCodec(bad[0], bad[1]); err == nil {
 			t.Errorf("%v accepted", bad)
 		}
-	}
-}
-
-func TestResetBtDeviceTriesOnlyForThatDevice(t *testing.T) {
-	btc.Lock()
-	btc.tried = map[string]bool{soundcore + "/sbc_xq_552": true, "00:11:22:AA:BB:DD/sbc_xq_552": true}
-	btc.Unlock()
-	resetBtDeviceTries(soundcore)
-	btc.Lock()
-	defer btc.Unlock()
-	if btc.tried[soundcore+"/sbc_xq_552"] || !btc.tried["00:11:22:AA:BB:DD/sbc_xq_552"] {
-		t.Errorf("tries: %v", btc.tried)
 	}
 }
 

@@ -40,7 +40,14 @@ var hd struct {
 	// (start, sound service restart)
 	wbs     string
 	retries int // codec answer still pending for the call in progress
+	// a send failed: no more tries until the service restarts or the HD
+	// voice setting changes (a phone without the passthrough would fail
+	// on every card event)
+	failed bool
 }
+
+// halSend is halParam, replaced in tests.
+var halSend = halParam
 
 // halParam sends one key=value to the audio HAL through PulseAudio's
 // private D-Bus passthrough.
@@ -79,12 +86,13 @@ func btCallCard() string {
 
 // setWBS tells the audio chip; with hd held.
 func setWBS(v string) {
-	if hd.wbs == v {
+	if hd.wbs == v || hd.failed {
 		return
 	}
-	if err := halParam("bt_wbs=" + v); err != nil {
-		log.Printf("hd voice: bt_wbs=%s: %v", v, err)
-		hd.wbs = "" // unknown now: the next check sends again
+	if err := halSend("bt_wbs=" + v); err != nil {
+		log.Printf("hd voice: bt_wbs=%s: %v (not trying again until the setting changes)", v, err)
+		hd.wbs = ""
+		hd.failed = true
 		return
 	}
 	hd.wbs = v
@@ -99,15 +107,53 @@ func resetHDVoice() {
 	hd.Unlock()
 }
 
-// checkHDVoice runs on every card event: it sets bt_wbs for a Bluetooth
-// call to match the codec the headphones agreed to, and off otherwise.
+// resetHDFailure: the HD voice setting changed, sending may work now.
+func resetHDFailure() {
+	hd.Lock()
+	hd.failed = false
+	hd.Unlock()
+}
+
+// wbsDecide says what to tell the audio chip: "on", "off", "" for nothing
+// or "wait" (the codec is not known yet). bt_wbs only matters while the
+// running sound service offers mSBC (HD voice on, msbc) and a Bluetooth
+// call is active (inCall); otherwise the chip stays as the sound service
+// left it (narrowband), except that it is switched back off after this
+// service turned it on (last is what the chip last accepted).
+func wbsDecide(msbc, inCall bool, codec, last string) string {
+	if !msbc || !inCall {
+		if last == "on" {
+			return "off"
+		}
+		return ""
+	}
+	switch {
+	case strings.EqualFold(codec, "mSBC"):
+		if last == "on" {
+			return ""
+		}
+		return "on"
+	case codec != "":
+		if last == "off" {
+			return ""
+		}
+		return "off"
+	}
+	return "wait"
+}
+
+// checkHDVoice runs on every card event: during a Bluetooth call with HD
+// voice offered it sets bt_wbs to match the codec the headphones agreed
+// to; after such a call it switches it back off.
 func checkHDVoice() {
 	hd.Lock()
 	defer hd.Unlock()
 	card := btCallCard()
-	if card == "" {
+	if card == "" || !msbcLoaded() {
 		hd.retries = 0
-		setWBS("off") // also after a crash or restart that left it unknown
+		if v := wbsDecide(false, false, "", hd.wbs); v != "" {
+			setWBS(v)
+		}
 		return
 	}
 	// the codec is known once the audio link is set up, right after the
@@ -122,13 +168,12 @@ func checkHDVoice() {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
-	switch {
-	case strings.EqualFold(codec, "mSBC"):
+	switch v := wbsDecide(true, true, codec, hd.wbs); {
+	case v == "on" || v == "off":
 		hd.retries = 0
-		setWBS("on")
-	case codec != "":
+		setWBS(v)
+	case v == "":
 		hd.retries = 0
-		setWBS("off")
 	case hd.retries < 20:
 		// not known yet: leave the chip as it is and ask again soon
 		hd.retries++
@@ -165,7 +210,7 @@ func applyHDFlag() {
 	inCall := btCallCard() != ""
 	var err error
 	if !inCall {
-		err = halParam("bt_wbs=off")
+		err = halSend("bt_wbs=off")
 		if err == nil {
 			hd.wbs = "off"
 		}
@@ -200,19 +245,26 @@ func msbcLoaded() bool {
 	return false
 }
 
-// stopHDVoice, when the service stops: audio chip back to narrowband
-// unless a call is using it. The flag stays (see the top of this file).
+// stopHDVoice, when the service stops: audio chip back to narrowband if
+// this service turned it on, unless a call is using it. The flag stays
+// (see the top of this file).
 func stopHDVoice() {
 	hd.Lock()
 	defer hd.Unlock()
-	if btCallCard() == "" && hd.wbs != "off" {
+	if hd.wbs == "on" && btCallCard() == "" {
 		setWBS("off")
 	}
 }
 
 // releaseHDVoice, for --release (package erase): no mSBC at the next sound
-// start.
+// start. A separate process does not know what the chip was told, so it
+// switches it off once if HD voice was in use (the flag existed).
 func releaseHDVoice() {
-	_ = os.Remove(hdFlag)
-	stopHDVoice()
+	used := os.Remove(hdFlag) == nil
+	hd.Lock()
+	defer hd.Unlock()
+	if used && btCallCard() == "" {
+		hd.wbs = ""
+		setWBS("off")
+	}
 }
