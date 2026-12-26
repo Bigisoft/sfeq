@@ -17,6 +17,7 @@ PageHeader 1.0 PageHeader.qml
 PageStack 1.0 PageStack.qml
 PageStatus 1.0 PageStatus.qml
 PullDownMenu 1.0 PullDownMenu.qml
+singleton Remorse 1.0 Remorse.qml
 SectionHeader 1.0 SectionHeader.qml
 SilicaFlickable 1.0 SilicaFlickable.qml
 SilicaListView 1.0 SilicaListView.qml

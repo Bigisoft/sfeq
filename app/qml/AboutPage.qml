@@ -24,7 +24,7 @@ Page {
 
             PageText {
                 color: Theme.secondaryColor
-                text: "Works for Sailfish and Android apps on the speaker, on wired or USB headphones and on Bluetooth headphones. The equalizer never changes calls. On the speaker, deep bass it cannot play is always filtered out and peaks are kept lower to protect it; on Bluetooth the same is done for the deepest rumble unless you turn Bluetooth protection off."
+                text: "Works for Sailfish and Android apps on the speaker, on wired or USB headphones and on Bluetooth headphones. The equalizer never changes calls. On the speaker, deep bass it cannot play is always filtered out and peaks are kept lower to protect it; on Bluetooth the same is done for the deepest rumble unless you turn Bluetooth protection off for a device. Every device keeps its own sound."
             }
 
             // the phone's speaker is always protected: no switch

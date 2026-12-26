@@ -254,7 +254,7 @@ func phoneKey(out, master string) string {
 
 // pickActive picks the output in use. The policy sends media to a Bluetooth
 // device as soon as there is one. Of several it is the one that plays, else
-// the one so far, else the one the Bluetooth page shows.
+// the one so far, else the one whose quality is shown.
 func pickActive(phone string, bt map[string]int, playing map[string]bool, was, shown string) string {
 	if len(bt) == 0 {
 		return phone

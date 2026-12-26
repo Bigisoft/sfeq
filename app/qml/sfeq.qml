@@ -52,6 +52,15 @@ ApplicationWindow {
     property real loudness: 0
     property string enhancer: "off"
 
+    // Every output keeps its own sound. The settings above are those of the
+    // one in use: its key ("speaker", "wired" or a Bluetooth address).
+    property string output: ""
+    // all of them from the service: { key, kind, name, connected, and the
+    // sound: preamp, gains, preset, custom, width, bass, loudness, enhancer,
+    // noBtProtect }
+    property var outputs: []
+    readonly property var otherKeys: outputs.map(function (o) { return o.key }).filter(function (k) { return k !== output })
+
     readonly property var enhancerIds: ["off", "music", "movie", "voice", "custom"]
     readonly property var enhancerNames: ["Off", "Music", "Movie", "Voice", "Custom"]
     // on the first page; the enhancer's own page has the settings below
@@ -131,16 +140,44 @@ ApplicationWindow {
         iface: "org.sfeq"
         signalsEnabled: true
         function callChanged(on) { app.appCall = on; app.refreshStatus() }
+        // also while the app is in the background, for its cover
+        function outputChanged() { app.refreshStatus() }
+    }
+
+    function readSound(s) {
+        preamp = s.preamp
+        gains = s.gains
+        preset = s.preset || "flat"
+        custom = s.custom || null
+        btProtect = !s.noBtProtect
+        stereoWidth = s.width || 0
+        bass = s.bass || 0
+        loudness = s.loudness || 0
+        enhancer = s.enhancer || "off"
+    }
+
+    // the output in use, with its sound when it is another one than before
+    function readOutput(s) {
+        var now = s.output || ""
+        if (now !== output) {
+            // what was changed just before still belongs to the old one
+            if (sendTimer.running) {
+                sendTimer.stop()
+                sendNow()
+            }
+            readSound(s)
+            output = now
+        }
+        outputs = s.outputs || []
     }
 
     function load() {
         svc.typedCall("State", [], function (json) {
             var s = JSON.parse(json)
             eqOn = s.enabled
-            preamp = s.preamp
-            gains = s.gains
-            preset = s.preset || "flat"
-            custom = s.custom || null
+            readSound(s)
+            output = s.output || ""
+            outputs = s.outputs || []
             eqLoaded = s.active
             unsupported = s.unsupported === true
             needsRestart = s.restart === true
@@ -149,7 +186,6 @@ ApplicationWindow {
             compat = s.compat === true
             onSpeaker = s.speaker !== false
             onBluetooth = s.bluetooth === true
-            btProtect = !s.noBtProtect
             hdVoice = s.hdVoice === true
             hdVoicePending = s.hdVoicePending === true
             hdVoiceRefused = s.hdVoiceRefused === true
@@ -159,10 +195,6 @@ ApplicationWindow {
             appCallMic = s.appCallMic || ""
             btDev = s.btDevice || null
             btSilent = s.btSilent || []
-            stereoWidth = s.width || 0
-            bass = s.bass || 0
-            loudness = s.loudness || 0
-            enhancer = s.enhancer || "off"
             serviceUp = true
             settingsOk = true
             loaded = true
@@ -190,7 +222,9 @@ ApplicationWindow {
                 callMusicLevel = s.callMusicLevel
             serviceUp = true
             // the service came up after the app: read its settings now
-            if (!settingsOk)
+            if (settingsOk)
+                readOutput(s)
+            else
                 load()
         }, function () { serviceUp = false })
     }
@@ -211,15 +245,92 @@ ApplicationWindow {
     Timer {
         id: sendTimer
         interval: 80
-        onTriggered: {
-            var s = { "enabled": app.eqOn, "preamp": app.preamp, "gains": app.gains, "preset": app.preset,
-                      "width": app.stereoWidth, "bass": app.bass, "loudness": app.loudness, "enhancer": app.enhancer,
-                      "noBtProtect": !app.btProtect, "hdVoice": app.hdVoice,
-                      "appCallMic": app.appCallMic }
-            if (app.custom)
-                s.custom = app.custom
-            svc.typedCall("Set", [{ "type": "s", "value": JSON.stringify(s) }])
+        onTriggered: app.sendNow()
+    }
+    function sendNow() {
+        var s = { "enabled": app.eqOn, "preamp": app.preamp, "gains": app.gains, "preset": app.preset,
+                  "width": app.stereoWidth, "bass": app.bass, "loudness": app.loudness, "enhancer": app.enhancer,
+                  "noBtProtect": !app.btProtect, "hdVoice": app.hdVoice,
+                  "appCallMic": app.appCallMic }
+        if (app.output)
+            s.output = app.output
+        if (app.custom)
+            s.custom = app.custom
+        svc.typedCall("Set", [{ "type": "s", "value": JSON.stringify(s) }])
+    }
+
+    // ---- the outputs
+
+    // one of them; the one in use with what is set right now
+    function outputOf(key) {
+        var o = outputs.filter(function (x) { return x.key === key })[0]
+                || { "key": key, "kind": onSpeaker ? "speaker" : onBluetooth ? "bluetooth" : "wired", "connected": key === output }
+        if (key !== output)
+            return o
+        return { "key": key, "kind": o.kind, "name": o.name, "connected": true,
+                 "preamp": preamp, "gains": gains, "preset": preset, "custom": custom, "noBtProtect": !btProtect,
+                 "width": stereoWidth, "bass": bass, "loudness": loudness, "enhancer": enhancer }
+    }
+
+    function outputName(key) {
+        var o = outputOf(key)
+        return o.kind === "speaker" ? "Phone speaker" : o.kind === "wired" ? "Wired headphones"
+             : o.name || (btDev && (btDev.addr === key || key === "") ? btDev.name : "") || "Bluetooth device"
+    }
+
+    // "Rock, enhancer Music, Standard quality"
+    function soundText(key) {
+        var o = outputOf(key)
+        var t = presetNames[Math.max(0, presetIds.indexOf(o.preset))] + ", enhancer " + enhancerNames[Math.max(0, enhancerIds.indexOf(o.enhancer))]
+        if (btDev && btDev.addr === key)
+            t += ", " + btLevelName(btDev.codecNow) + " quality"
+        return t + (o.kind === "bluetooth" && o.noBtProtect ? ", protection off" : "")
+    }
+
+    function pickPreset(key, id) {
+        if (key === output) {
+            applyPreset(id)
+            return
         }
+        var o = outputOf(key)
+        setSound(key, { "preset": id, "gains": (id === "custom" ? o.custom || o.gains : presets[id]).slice() })
+    }
+
+    function pickEnhancer(key, id) {
+        if (key === output) {
+            applyEnhancer(id)
+            return
+        }
+        var p = enhancerPresets[id]
+        setSound(key, p ? { "enhancer": id, "width": p[0], "bass": p[1], "loudness": p[2] } : { "enhancer": id })
+    }
+
+    function setProtect(key, on) {
+        if (key === output) {
+            btProtect = on
+            send()
+        } else {
+            setSound(key, { "noBtProtect": !on })
+        }
+    }
+
+    // changes a part of the sound of an output that is not in use
+    function setSound(key, change) {
+        outputs = outputs.map(function (o) {
+            if (o.key !== key)
+                return o
+            var n = {}
+            for (var i in o) n[i] = o[i]
+            for (var j in change) n[j] = change[j]
+            return n
+        })
+        svc.typedCall("SetSound", [{ "type": "s", "value": key }, { "type": "s", "value": JSON.stringify(change) }],
+                      function () { app.refreshStatus() }, function () { app.refreshStatus() })
+    }
+
+    function forgetSound(key) {
+        svc.typedCall("ForgetSound", [{ "type": "s", "value": key }],
+                      function () { app.refreshStatus() }, function () { app.refreshStatus() })
     }
 
     readonly property var btLevelIds: ["sbc", "sbc_xq_453", "sbc_xq_552"]
@@ -385,7 +496,6 @@ ApplicationWindow {
     function setPreamp(v) { preamp = v; send() }
     function lowerPreamp() { setPreamp(Math.max(-12, -Math.ceil(maxBoost))) }
     function resetAll() { preamp = 0; applyEnhancer("off"); applyPreset("flat") }
-    function setBtProtect(on) { btProtect = on; send() }
     function setHdVoice(on) { hdVoice = on; send(); pendingCheck.restart() }
     Timer { id: pendingCheck; interval: 600; onTriggered: app.refreshStatus() }
     function setAppCallMic(id) {
@@ -404,7 +514,11 @@ ApplicationWindow {
         onTriggered: svc.typedCall("SetCallMusic", [{ "type": "i", "value": app.callMusicLevel }])
     }
 
-    function openPage(page) { pageStack.push(Qt.resolvedUrl(page), { "eq": app }) }
+    function openPage(page, more) {
+        var p = more || {}
+        p.eq = app
+        pageStack.push(Qt.resolvedUrl(page), p)
+    }
 
     Component.onCompleted: load()
 

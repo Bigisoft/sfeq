@@ -13,26 +13,28 @@ Page {
 
     allowedOrientations: Orientation.Portrait
 
-    // "Bluetooth" row: what comes after the device's name
-    function bluetoothValue() {
-        var d = eq.btDev, parts = []
-        if (d) {
+    // connected, but nothing plays on it: that comes before the phone's output
+    readonly property bool silent: eq.btSilent.length > 0 && !eq.btDev && !eq.onBluetooth
+
+    // "Devices" row: the one that plays, its state, and how many more
+    function deviceName() {
+        return silent ? eq.btSilent[0].name || "A Bluetooth device" : eq.outputName(eq.output)
+    }
+    function deviceValue() {
+        if (silent)
+            return ", no sound"
+        var parts = [], more = eq.otherKeys.length, d = eq.btDev
+        if (d && (d.addr === eq.output || eq.output === "")) {
             var l = eq.btLevel(d.codecNow)
             parts.push(eq.btLevelName(d.codecNow))
             if (l && l.state === "testing")
                 parts.push("being tested")
-        } else if (eq.btSilent.length > 0) {
-            parts.push("no sound")
-        } else if (!eq.onBluetooth) {
-            return "No device connected"
         }
-        if (!eq.btProtect)
+        if (eq.onBluetooth && !eq.btProtect)
             parts.push("protection off")
+        if (parts.length < 2 && more > 0)
+            parts.push("and " + more + " more")
         return parts.length > 0 ? ", " + parts.join(", ") : ""
-    }
-    function bluetoothName() {
-        var d = eq.btDev || eq.btSilent[0]
-        return d ? d.name || "A Bluetooth device" : eq.onBluetooth ? "A Bluetooth device" : ""
     }
 
     SilicaFlickable {
@@ -41,7 +43,7 @@ Page {
 
         PullDownMenu {
             MenuItem { text: "About and updates"; onClicked: eq.openPage("AboutPage.qml") }
-            MenuItem { text: "Reset everything"; onClicked: eq.resetAll() }
+            MenuItem { text: "Reset this sound"; onClicked: eq.resetAll() }
             MenuItem { text: eq.eqOn ? "Turn off" : "Turn on"; onClicked: eq.toggle() }
         }
 
@@ -119,9 +121,7 @@ Page {
                                 width: Math.min(implicitWidth, statusName.room)
                                 truncationMode: TruncationMode.Fade
                                 text: page.problem ? page.problem.title
-                                    : eq.onSpeaker ? "Speaker, protection on"
-                                    : eq.onBluetooth ? (eq.btProtect ? "Bluetooth, protection on" : "Bluetooth, protection off")
-                                                     : "Headphones"
+                                    : "Playing on " + eq.outputName(eq.output)
                                 font.pixelSize: Theme.fontSizeExtraSmall
                                 color: parent.textColor
                             }
@@ -255,11 +255,11 @@ Page {
 
             // ---- the other pages
             ValueRow {
-                objectName: "bluetoothRow"
-                title: "Bluetooth"
-                name: page.bluetoothName()
-                value: page.bluetoothValue()
-                onClicked: eq.openPage("BluetoothPage.qml")
+                objectName: "devicesRow"
+                title: "Devices"
+                name: page.deviceName()
+                value: page.deviceValue()
+                onClicked: eq.openPage("DevicesPage.qml")
             }
             ValueRow {
                 objectName: "callsRow"
