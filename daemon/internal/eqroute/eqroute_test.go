@@ -161,14 +161,19 @@ func TestOwnStreamsMustBeLeftAlone(t *testing.T) {
 		"another start":          `property = media.name@startswith:"Simultaneous output on"`,
 		"another property":       `property = event.id@matches:"x"`,
 		"another role":           `property = media.role@equals:"x"`,
-		"ours, redefined":        `property = media.name@equals:"sfeq-equalizer"`,
 	} {
 		if _, _, err := Content(files(stream(s))); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	if _, _, err := Content(files(mainConf + "[stream]\nproperty = media.name@equals:\"sfeq-equalizer\"\ngroup = internal\n")); err != nil {
+		t.Errorf("our own policy file: %v", err)
+	}
 	for name, s := range map[string]string{
 		"everything":        "flags = x",
+		"ours by name":      `property = media.name@equals:"sfeq-equalizer"`,
+		"ours, of anyone":   "exe = x\nproperty = media.name@equals:\"sfeq-equalizer\"",
+		"a plain output's":  `name = "Remapped Stream"`,
 		"the start of it":   `property = media.name@startswith:"sfeq"`,
 		"the plain outputs": `property = media.name@startswith:"Remapped"`,
 		"a pattern":         `property = media.name@matches:"x"`,

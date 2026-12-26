@@ -232,8 +232,9 @@ var streamKeys = []string{"name", "property", "client", "sink", "user", "exe", "
 
 // ownStreams: no rule of the phone comes before ours for the own streams of our
 // outputs. The first [stream] rule that fits a stream counts, and one that has
-// its name already is changed instead of a new one added. These streams belong
-// to no program, so rules for one do not fit.
+// its name already is changed instead of a new one added, whatever program it is
+// for: so one with a name of ours could change our rule, if its file comes
+// later. These streams belong to no program, so other rules for one do not fit.
 func (vs variables) ownStreams(secs []section) error {
 	other := errors.New("a rule of the phone may take our own streams")
 	for _, s := range secs {
@@ -245,9 +246,7 @@ func (vs variables) ownStreams(secs []section) error {
 				return errors.New("a rule for streams with an unknown setting")
 			}
 		}
-		if s.has("exe") || s.has("client") || s.has("user") {
-			continue
-		}
+		ofProgram := s.has("exe") || s.has("client") || s.has("user")
 		var m Match
 		var err error
 		switch {
@@ -258,11 +257,27 @@ func (vs variables) ownStreams(secs []section) error {
 			m.Arg, err = vs.value(s.get("name"))
 		case s.has("property"):
 			m, err = vs.match(s.get("property"))
+		case ofProgram:
+			continue
 		default:
 			return other
 		}
 		if err != nil {
 			return err
+		}
+		byName := m == Match{"media.name", "equals", ownStream} || m == Match{"media.name", "equals", remapStream}
+		group, err := vs.value(s.get("group"))
+		if err != nil {
+			return err
+		}
+		if byName && group == internalGroup && !s.has("sink") {
+			continue
+		}
+		if byName {
+			return other
+		}
+		if ofProgram {
+			continue
 		}
 		if m.Prop != "media.name" && m.Prop != "media.role" {
 			continue
@@ -271,8 +286,7 @@ func (vs variables) ownStreams(secs []section) error {
 			return other
 		}
 		for _, name := range []string{ownStream, remapStream} {
-			byName := m == Match{"media.name", "equals", name}
-			if m.Fits("", map[string]string{"media.name": name, "media.role": ownRole}) && (!byName || s.has("sink")) {
+			if m.Fits("", map[string]string{"media.name": name, "media.role": ownRole}) {
 				return other
 			}
 		}
