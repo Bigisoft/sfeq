@@ -668,7 +668,7 @@ func checkBtCodec() {
 				btc.seen[card.name] = time.Now()
 				continue
 			}
-			if maybeCall() {
+			if inCall() {
 				lookAgain(autoLater)
 				continue
 			}
@@ -693,7 +693,7 @@ func checkBtCodec() {
 				done: btc.auto[card.name] || btc.corrected[card.name], recovering: recovering(c.key)}
 			to, now := look.next()
 			if now {
-				look.call = maybeCall()
+				look.call = inCall()
 				if to, now = look.next(); !now {
 					lookAgain(autoLater)
 				}
@@ -732,6 +732,10 @@ func checkBtCodec() {
 			log.Printf("bluetooth music: %s cannot use %s", card.name, w.level)
 			saveBtDevice(c.key, func(d *btDevice) { d.Codec = "" })
 			levelDone(c.key, w)
+			continue
+		}
+		if inCall() {
+			lookAgain(autoLater)
 			continue
 		}
 		btc.auto[card.name] = true
@@ -786,7 +790,7 @@ func newBtCard(card btCard) {
 		if to == "" && needsTrial(rec, have) && !btc.auto[card.name] {
 			to = choiceLevel(have, rec, nil)
 		}
-		if to != "" && maybeCall() {
+		if to != "" && inCall() {
 			to = "" // the regular look takes care of it
 		}
 		if to != "" {
