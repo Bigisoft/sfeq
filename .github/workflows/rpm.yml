@@ -59,7 +59,7 @@ jobs:
         run: |
           cd daemon
           go vet ./...
-          go test ./...
+          go test -race ./...
           # the file tests of the root helper again, as root like on the phone
           go test -c -o "$RUNNER_TEMP/forget_test" ./internal/forget
           sudo "$RUNNER_TEMP/forget_test"
@@ -70,7 +70,7 @@ jobs:
           GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../src/sfeq-bt-forget ./cmd/sfeq-bt-forget
       - name: Collect files
         run: |
-          cp config/sfeq.service config/sfeq-restart-sound.service config/sfeq-session config/zz-sfeq.pa config/sfeq-policy.conf config/zz-sfeq-voip.conf config/bluez5_discover_custom.pa config/bt-quirks.conf config/sfeq-bt-forget.path config/sfeq-bt-forget.service config/sfeq-tmpfiles.conf topmenu/CallMusicSlider.qml topmenu/sfeq.json topmenu/sfeq-topmenu app/sfeq.desktop app/icon.png src/ && cp update/* src/
+          cp config/sfeq.service config/sfeq-restart-sound.service config/sfeq-session config/zz-sfeq.pa config/sfeq-policy.conf config/zz-sfeq-voip.conf config/bt-quirks.conf config/sfeq-bt-forget.path config/sfeq-bt-forget.service config/sfeq-tmpfiles.conf topmenu/CallMusicSlider.qml topmenu/sfeq.json topmenu/sfeq-topmenu app/sfeq.desktop app/icon.png src/ && cp update/* src/
           cp app/qml/*.qml src/qml/
       - name: Build the RPM
         run: |
