@@ -509,27 +509,25 @@ ApplicationWindow {
         btDev = d
     }
 
-    function setBtDevCodec(id) {
-        if (!btDev || id === btDev.level)
+    // a level the user tapped: another one, or the one that plays although
+    // another was chosen, which is the choice then. The only way to a level:
+    // it asks first, unless the level has proven itself on this device
+    function pickBtLevel(id) {
+        if (!btDev)
             return
-        var addr = btDev.addr, old = btDev.level, l = btLevel(id)
-        var warn = l && l.state ? l.state : ""
+        var old = btDev.level
+        if (id === old && !(btDev.choice && btDev.choice !== id && id === btDev.codecNow))
+            return
+        var addr = btDev.addr, l = btLevel(id), state = l && l.state || ""
         showBtDevLevel(id)
-        if (warn === "failed" || warn === "maybe" || warn === "noise") {
-            var dialog = pageStack.push(btWarning, { "warn": warn, "level": btLevelName(id), "slowRadio": btDev.slowRadio === true,
-                                                     "deviceName": btDev.name || "this device" })
-            dialog.accepted.connect(function () { app.sendBtDevCodec(addr, id) })
-            dialog.rejected.connect(function () { if (app.btDev && app.btDev.addr === addr) app.showBtDevLevel(old) })
+        if (id === "sbc" || state === "proven") {
+            sendBtDevCodec(addr, id)
             return
         }
-        sendBtDevCodec(addr, id)
-    }
-
-    // the device came back at another level than the chosen one, and the
-    // user taps the one that plays: that is the choice now
-    function keepBtLevel(id) {
-        if (btDev && btDev.choice && btDev.choice !== id && id === btDev.codecNow && id === btDev.level)
-            sendBtDevCodec(btDev.addr, id)
+        var dialog = pageStack.push(btWarning, { "warn": state, "level": btLevelName(id), "slowRadio": btDev.slowRadio === true,
+                                                 "deviceName": btDev.name || "this device" })
+        dialog.accepted.connect(function () { app.sendBtDevCodec(addr, id) })
+        dialog.rejected.connect(function () { if (app.btDev && app.btDev.addr === addr) app.showBtDevLevel(old) })
     }
 
     function sendBtDevCodec(addr, id) {
@@ -537,15 +535,7 @@ ApplicationWindow {
                       function () { app.refreshStatus() }, function () { app.refreshStatus() })
     }
 
-    // a level the user tapped
-    function pickBtLevel(id) {
-        if (btDev && id === btDev.level)
-            keepBtLevel(id)
-        else
-            setBtDevCodec(id)
-    }
-
-    // before a level that did not work on the device, or may not
+    // before a level that has not proven itself on the device
     Component {
         id: btWarning
         Dialog {
@@ -564,6 +554,7 @@ ApplicationWindow {
                     color: Theme.highlightColor
                     text: warn === "noise" ? deviceName + " is known to play the higher levels as noise. Turn the volume down before you try."
                         : (warn === "failed" ? level + " did not work on " + deviceName + " before."
+                           : warn === "refused" ? deviceName + " refused " + level + " before."
                                              : level + " may not work on " + deviceName + (slowRadio ? ": its radio is slower than this level is made for." : "."))
                           + " The headphones may freeze: they go silent and do not connect until you put them in their case and take them out again (or switch the speaker off and on). If it does not work, the equalizer goes back to a level that does."
                 }

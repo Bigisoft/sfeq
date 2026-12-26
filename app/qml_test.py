@@ -547,6 +547,31 @@ def test_bluetooth_device():
     assert a.calls("SetBtDeviceCodec") == [[SPK, "sbc"]]
 
 
+def test_every_way_to_a_level_asks():
+    ask = lambda a: "Try it" in [i.property("acceptText") for i in a.items()]
+    top = lambda state: LEVELS + [{"id": "sbc_xq_552", "kbps": 552, "state": state}]
+    came_back = dict(codecNow="sbc_xq_552", kbps=552, level="sbc_xq_552", choice="sbc_xq_453", reason="reconnected")
+    for state, words in [("", "may not work on"), ("maybe", "may not work on"), ("testing", "may not work on"),
+                         ("failed", "did not work on"), ("refused", "refused Highest before"), ("noise", "as noise"), ("proven", None)]:
+        for how, dev in [("chosen", {}), ("tapped to keep it", came_back)]:
+            a = App(**dict(BT, btDevice=dict(SPEAKER, levels=top(state), **dev)))
+            open_device(a)
+            box = a.with_prop("label", "Bluetooth quality")
+            before = box.property("currentIndex")
+            a.js("choose(2)", box)
+            sent = a.calls("SetBtDeviceCodec")
+            assert ask(a) == (words is not None) and bool(sent) == (words is None), (state, how, sent)
+            if words:
+                assert any(words in t for t in a.texts()), (state, a.texts())
+                a.js("pageStack.currentPage.rejected()")
+                a.pop()
+                assert box.property("currentIndex") == before and not a.calls("SetBtDeviceCodec"), (state, how)
+                a.js("choose(2)", box)
+                a.js("pageStack.currentPage.accepted()")
+            assert a.calls("SetBtDeviceCodec") == [[SPK, "sbc_xq_552"]], (state, how)
+            a.clean()
+
+
 def test_battery():
     row = lambda a: a.item("devicesRow").property("name") + a.item("devicesRow").property("value")
     with_battery = lambda key, *b: [dict(o, battery=list(b)) if o["key"] == key else o for o in OUTPUTS]
