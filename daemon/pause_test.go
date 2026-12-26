@@ -39,6 +39,8 @@ func newPauseWorld(t *testing.T) *pauseWorld {
 	newFakeSound(t)
 	w := &pauseWorld{t: t, have: "sbc", transport: "active", group: "player", at: time.Unix(9000, 0)}
 	usePactl(t, w.pactl)
+	oldLater := checkLater
+	checkLater = func(time.Duration) *time.Timer { return time.NewTimer(time.Hour) }
 	old := bluez
 	bluez = stubBluez{func() btDeviceInfo {
 		w.Lock()
@@ -54,7 +56,7 @@ func newPauseWorld(t *testing.T) *pauseWorld {
 	btc.Unlock()
 	saveBtDevice(pauseAddr, func(d *btDevice) { *d = btDevice{Codec: "sbc_xq_453", Proven: []string{"sbc_xq_453"}, Told: true} })
 	t.Cleanup(func() {
-		bluez = old
+		bluez, checkLater = old, oldLater
 		looks.reset(time.Now)
 		levelWaits.Store(false)
 		levelTimer.Lock()

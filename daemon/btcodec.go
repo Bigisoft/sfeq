@@ -430,6 +430,13 @@ func (a autoLook) next() (to string, now bool) {
 	return to, !a.call && a.age >= btCalm && a.calm && !a.plays && !a.recovering
 }
 
+// checkLater is replaced in tests, so that none looks into the next one.
+var checkLater func(time.Duration) *time.Timer
+
+func init() {
+	checkLater = func(d time.Duration) *time.Timer { return time.AfterFunc(d, checkBtCodec) }
+}
+
 // lookAgain runs checkBtCodec later, once however often it is asked; btc is
 // locked.
 func lookAgain(d time.Duration) {
@@ -438,7 +445,7 @@ func lookAgain(d time.Duration) {
 		return
 	}
 	btc.again = now.Add(d)
-	time.AfterFunc(d, checkBtCodec)
+	checkLater(d)
 }
 
 // autoRun is how a device took the switches the service made by itself.
@@ -660,8 +667,8 @@ func checkBtCodec() {
 		if !ok {
 			newBtCard(card)
 			btc.seen[card.name] = time.Now()
-			time.AfterFunc(btQuick, checkBtCodec)
-			time.AfterFunc(btSettle+time.Second, checkBtCodec)
+			checkLater(btQuick)
+			checkLater(btSettle + time.Second)
 			continue
 		}
 		age := time.Since(since)
@@ -906,7 +913,7 @@ func levelLook(in time.Duration) {
 	if levelTimer.t != nil {
 		levelTimer.t.Stop()
 	}
-	levelTimer.t = time.AfterFunc(in+100*time.Millisecond, checkBtCodec)
+	levelTimer.t = checkLater(in + 100*time.Millisecond)
 }
 
 // connectedLeft: how long until the device is connected for btCalm.
@@ -1060,8 +1067,8 @@ func switchLevel(card string, c btCardState, level, why string, idle bool) bool 
 	// settle again before anything else, then look again
 	defer func() {
 		btc.seen[card] = time.Now()
-		time.AfterFunc(btQuick, checkBtCodec)
-		time.AfterFunc(btSettle+time.Second, checkBtCodec)
+		checkLater(btQuick)
+		checkLater(btSettle + time.Second)
 	}()
 	if level == "sbc" {
 		startRecover(c.key, c.name) // looks after it until the music channel stands
