@@ -769,10 +769,8 @@ func watch() {
 		}
 		resetRouting() // a (re)started sound service numbers its streams anew
 		ensureSink()
-		if n, ok := soundCallsBefore(pactl); ok {
-			soundCalls.begin(soundServiceStart(), n)
-			adviseRestart()
-		}
+		soundCalls.forget()
+		followSound()
 		routeMu.Lock()
 		clearStandin(liveParkOps(), false)
 		routeMu.Unlock()
@@ -922,6 +920,7 @@ func main() {
 			// it from moving a stream the policy put back
 			if n++; n%6 == 0 {
 				ensureSink()
+				followSound()
 				checkOutput()
 				routeMu.Lock()
 				clearStandin(liveParkOps(), false) // could not be done while the sound service hung

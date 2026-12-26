@@ -67,8 +67,33 @@ func TestSoundAdviceOncePerRun(t *testing.T) {
 	}
 	// nobody knows which run this is: once per run cannot be kept
 	c.begin(time.Time{}, 1000)
-	if c.due() || c.advised() {
+	if c.due() || c.advised() || c.calls() != 0 {
 		t.Error("an unknown run")
+	}
+}
+
+// The first look failed: what was known must not be lost, nor be taken for
+// the next run.
+func TestSoundCountFirstLookFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run")
+	c := &soundCount{path: path}
+	c.begin(time.Unix(100, 0), 410)
+	c.due()
+	c.setNote(7)
+	c = &soundCount{path: path}
+	c.event("Event 'new' on sink #9")
+	if c.follows(time.Unix(100, 0)) || c.calls() != 0 {
+		t.Error("nothing is known yet")
+	}
+	if old := c.begin(time.Unix(100, 0), 20); old != 0 || c.calls() != 410 || c.due() || c.note() != 7 {
+		t.Errorf("the same run: %+v", c.run)
+	}
+	c.forget() // the sound service went away
+	if c.advised() || c.calls() != 0 {
+		t.Error("the old run says nothing about the new one")
+	}
+	if old := c.begin(time.Unix(200, 0), 20); old != 7 || c.note() != 0 || !c.follows(time.Unix(200, 0)) {
+		t.Errorf("a new run: close the old notification, got %d, %+v", old, c.run)
 	}
 }
 

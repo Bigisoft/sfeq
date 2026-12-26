@@ -41,6 +41,8 @@ type soundRun struct {
 	Start int64 `json:"start"` // of the sound service, 0: not known
 	Calls int   `json:"calls"`
 	Told  bool  `json:"told"`
+	// the notification with "Restart sound" that may still be there
+	Note uint32 `json:"note,omitempty"`
 }
 
 type soundCount struct {
@@ -79,24 +81,76 @@ func soundCallsBefore(pactl func(...string) (string, error)) (int, bool) {
 	return n, true
 }
 
-// begin: this service follows the events of the sound service from now on.
-func (c *soundCount) begin(start time.Time, before int) {
+// forget: the sound service may have started anew, nothing is known until
+// begin.
+func (c *soundCount) forget() {
 	c.Lock()
 	defer c.Unlock()
-	run := soundRun{Calls: before}
-	if !start.IsZero() {
-		run.Start = start.UnixNano()
+	c.run = soundRun{}
+}
+
+// follows: it counts for the sound service that started then.
+func (c *soundCount) follows(start time.Time) bool {
+	c.Lock()
+	defer c.Unlock()
+	return c.run.Start != 0 && !start.IsZero() && c.run.Start == start.UnixNano()
+}
+
+// begin: this service follows the events of the sound service from now on.
+// It returns the notification of an earlier run, 0: none.
+func (c *soundCount) begin(start time.Time, before int) (old uint32) {
+	c.Lock()
+	defer c.Unlock()
+	if start.IsZero() {
+		c.run = soundRun{}
+		return 0
 	}
+	run := soundRun{Start: start.UnixNano(), Calls: before}
 	if c.run.Start == 0 {
 		if b, err := os.ReadFile(c.path); err == nil {
 			_ = json.Unmarshal(b, &c.run)
 		}
 	}
-	if run.Start != 0 && run.Start == c.run.Start {
-		run.Calls, run.Told = max(run.Calls, c.run.Calls), c.run.Told
+	if run.Start == c.run.Start {
+		run.Calls, run.Told, run.Note = max(run.Calls, c.run.Calls), c.run.Told, c.run.Note
+	} else {
+		old = c.run.Note
 	}
 	c.run = run
 	c.save()
+	return old
+}
+
+func (c *soundCount) note() uint32 {
+	c.Lock()
+	defer c.Unlock()
+	return c.run.Note
+}
+
+func (c *soundCount) setNote(id uint32) {
+	c.Lock()
+	defer c.Unlock()
+	if c.run.Start != 0 {
+		c.run.Note = id
+		c.save()
+	}
+}
+
+// followSound begins the count, unless it runs already or the sound service
+// does not answer (then it is called again later).
+func followSound() {
+	start := soundServiceStart()
+	if start.IsZero() || soundCalls.follows(start) {
+		return
+	}
+	n, ok := soundCallsBefore(pactl)
+	if !ok {
+		return
+	}
+	if old := soundCalls.begin(start, n); old != 0 {
+		closeNotification(old) // the sound is restarted already
+	}
+	adviseRestart()
 }
 
 func (c *soundCount) save() {
@@ -113,6 +167,9 @@ func (c *soundCount) event(line string) {
 	}
 	c.Lock()
 	defer c.Unlock()
+	if c.run.Start == 0 {
+		return // begin counts it
+	}
 	c.run.Calls++
 	c.save()
 }

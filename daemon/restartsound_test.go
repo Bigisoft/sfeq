@@ -74,7 +74,8 @@ func TestRestartSoundRefused(t *testing.T) {
 			f.mce = ""
 			f.set("list cards", "Active Profile: default", "Active Profile: voicecall")
 		}, "call"},
-		"a call on the headphones":      {func(f *fakeRestart) { f.set("list cards", "a2dp_sink", "handsfree_head_unit") }, "call"},
+		"no mce, call on headphones":    {func(f *fakeRestart) { f.mce = ""; f.set("list cards", "a2dp_sink", "handsfree_head_unit") }, "call"},
+		"their call profile, no call":   {func(f *fakeRestart) { f.set("list cards", "a2dp_sink", "handsfree_head_unit") }, ""},
 		"an app call":                   {func(f *fakeRestart) { f.set("list sink-inputs", "\"player\"", "\"othercall\"") }, "call"},
 		"the policy routes a call":      {func(f *fakeRestart) { f.set("list modules", "bta2dp", "ihfforcall") }, "call"},
 		"the policy routes an app call": {func(f *fakeRestart) { f.set("list modules", "bta2dp", "earpieceforalien") }, "call"},
@@ -101,6 +102,16 @@ func TestRestartSoundRefused(t *testing.T) {
 
 func (f *fakeRestart) set(cmd, old, now string) {
 	f.out[cmd] = strings.Replace(f.out[cmd], old, now, 1)
+}
+
+// A player answers late, and meanwhile the phone rings.
+func TestRestartSoundLooksAgain(t *testing.T) {
+	f := newFakeRestart()
+	o := f.ops()
+	o.pause = func(string) error { f.mce = "ringing"; return nil }
+	if no := restartSound(o); no != restartInCall || len(f.log) != 0 {
+		t.Errorf("%q, did %v", no, f.log)
+	}
 }
 
 // The unit outlives this service, which it restarts, and does the steps in

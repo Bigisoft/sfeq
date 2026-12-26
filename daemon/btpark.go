@@ -246,7 +246,12 @@ func mprisPlaying() []string {
 		if !strings.HasPrefix(n, mprisPrefix) {
 			continue
 		}
-		v, err := busConn.Object(n, "/org/mpris/MediaPlayer2").GetProperty("org.mpris.MediaPlayer2.Player.PlaybackStatus")
+		// one that hangs must not hold up the others, or the switch
+		var v dbus.Variant
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		err := busConn.Object(n, "/org/mpris/MediaPlayer2").CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0,
+			"org.mpris.MediaPlayer2.Player", "PlaybackStatus").Store(&v)
+		cancel()
 		if err == nil {
 			if s, ok := v.Value().(string); ok && s == "Playing" {
 				res = append(res, n)

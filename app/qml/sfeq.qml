@@ -55,7 +55,9 @@ ApplicationWindow {
     property real soundSince: 0
     property real serviceSince: 0
     property bool restartingSound: false
+    property bool restartAsked: false // no answer yet
     property var restartFrom: [0, 0]
+    property bool restartSilent: false // a device had no sound then
     property string restartRefused: "" // why the sound was not restarted
     property real stereoWidth: 0
     property real bass: 0
@@ -431,6 +433,7 @@ ApplicationWindow {
                + (d.addr && d.addr === output ? "" : "Music plays on " + here + " instead. ")
                + (d.working ? "Trying to get it back, this can take a minute."
                 : d.stuck ? "The device is fine: the phone's sound system cannot reach Bluetooth devices any more. Tap Restart sound to get it back."
+                : soundAdvice ? "The phone's sound system has run for long and may not reach Bluetooth devices any more: tap Restart sound first. If that does not help, put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on)."
                             : "Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). If that does not help, tap Restart sound. As the last resort, remove the device in the Bluetooth settings and pair it again.")
     }
 
@@ -439,23 +442,29 @@ ApplicationWindow {
 
     // only ever called by a tap on "Restart sound"
     function restartSound() {
-        if (restartingSound)
+        if (restartingSound || restartAsked)
             return
         restartRefused = ""
+        restartAsked = true
+        restartSilent = btSilent.length > 0
         var from = [soundSince, serviceSince]
         svc.typedCall("RestartSound", [{ "type": "s", "value": "app" }], function (no) {
+            restartAsked = false
             restartRefused = no
             if (no)
                 return
             restartFrom = from
             restartingSound = true
             restartLimit.restart()
-        }, function () { restartRefused = "The sound could not be restarted." })
+        }, function () { restartAsked = false; restartRefused = "The sound could not be restarted." })
     }
     // the equalizer's service is restarted too: until both run anew, and the
-    // equalizer is loaded, its answers are not the real state yet
+    // equalizer is loaded, its answers are not the real state yet. That a
+    // device is still silent it says only after about ten seconds.
     function checkRestarted() {
-        if (restartingSound && soundSince > 0 && soundSince !== restartFrom[0] && serviceSince !== restartFrom[1] && eqLoaded)
+        if (!restartingSound || soundSince <= 0 || soundSince === restartFrom[0] || serviceSince === restartFrom[1] || !eqLoaded)
+            return
+        if (!restartSilent || onBluetooth || btSilent.length > 0 || Date.now() - serviceSince >= 15000)
             restartingSound = false
     }
     Timer {

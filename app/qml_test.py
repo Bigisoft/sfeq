@@ -568,10 +568,28 @@ def test_restart_sound():
     assert a.js("restartingSound"), "the old service still answers"
     a.service(serviceSince=4000)
     assert a.js("restartingSound"), "the equalizer is not loaded yet"
-    a.service(active=True)
+    now = a.js("Date.now()")
+    a.service(active=True, btSilent=[], serviceSince=now)
+    assert a.js("restartingSound"), "the new service cannot know yet that the device is silent"
+    a.service(btSilent=[dict(buds, working=False, stuck=True)])
     assert not a.js("restartingSound") and any("The device is fine" in t for t in a.texts()), "the real state, not a success"
     a.service(btSilent=[])
     assert a.item("statusText").property("text") == "Playing on Phone speaker"
+    a.clean()
+
+    # the device plays again, or is gone
+    for change in (dict(BT), dict(serviceSince=1)):
+        a = App(btSilent=[dict(buds, working=False)], soundSince=1000, serviceSince=2000)
+        a.js("restartSound()")
+        a.service(**dict(dict(btSilent=[], soundSince=3000, serviceSince=a.js("Date.now()")), **change))
+        assert not a.js("restartingSound"), change
+        a.clean()
+
+    # no second request before the first is answered
+    a = App(btSilent=[dict(buds, working=False)])
+    a.js("restartAsked = true")
+    a.js("restartSound()")
+    assert a.calls("RestartSound") == []
     a.clean()
 
     # it never came back: not "restarting" for ever
@@ -599,9 +617,9 @@ def test_restart_advice():
     assert shown(a, "restartSound") and any("when it suits you" in t for t in a.texts())
     a.shot("restart-advice")
     a.clean()
-    # a silent device says it already
+    # a silent device says it already, and does not send the user to the case first
     a = App(soundAdvice=True, btSilent=[{"addr": BUDS, "name": "Test Earbuds", "working": False}])
-    assert len(a.js("problems")) == 1
+    assert len(a.js("problems")) == 1 and "tap Restart sound first" in a.js("problems[0].text")
     for page in ("DevicesPage.qml", "DevicePage.qml"):
         a.js("openPage('%s', { 'key': '%s' })" % (page, BUDS) if page == "DevicePage.qml" else "openPage('%s')" % page)
         wait(40)

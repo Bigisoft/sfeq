@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"log"
 	"maps"
 	"strings"
 	"time"
@@ -99,15 +100,32 @@ func notifyAdvice() error {
 }
 
 // notifyRestart shows a notification with the button "Restart sound". A tap
-// on the notification itself does nothing.
+// on the notification itself does nothing. There is one at a time.
 func notifyRestart(summary, body string) error {
-	return showNotification(summary, body, "restart", "Restart sound",
+	id, err := showNotification(soundCalls.note(), summary, body, "restart", "Restart sound",
 		remoteAction("org.sfeq", "/org/sfeq", "org.sfeq", "RestartSound", "notification"))
+	if err == nil {
+		soundCalls.setNote(id)
+	}
+	return err
+}
+
+func closeNotification(id uint32) {
+	if busConn == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := busConn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications").CallWithContext(ctx,
+		"org.freedesktop.Notifications.CloseNotification", 0, id).Err; err != nil {
+		log.Printf("notification: %v", err)
+	}
 }
 
 // notify shows a notification; action runs when it is tapped, "" for none.
 func notify(summary, body, action string) error {
-	return showNotification(summary, body, "default", "", action)
+	_, err := showNotification(0, summary, body, "default", "", action)
+	return err
 }
 
 func notificationAction(name, label, action string) ([]string, map[string]dbus.Variant) {
@@ -118,10 +136,10 @@ func notificationAction(name, label, action string) ([]string, map[string]dbus.V
 }
 
 // showNotification shows one with an action: "default" is a tap on it, any
-// other name a button with that label.
-func showNotification(summary, body, name, label, action string) error {
+// other name a button with that label. It takes the place of old, 0: of none.
+func showNotification(old uint32, summary, body, name, label, action string) (id uint32, err error) {
 	if busConn == nil {
-		return errors.New("no session bus")
+		return 0, errors.New("no session bus")
 	}
 	hints := map[string]dbus.Variant{
 		"urgency":                dbus.MakeVariant(byte(1)),
@@ -132,7 +150,8 @@ func showNotification(summary, body, name, label, action string) error {
 	maps.Copy(hints, more)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return busConn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications").CallWithContext(ctx,
-		"org.freedesktop.Notifications.Notify", 0, "Equalizer", uint32(0), "icon-lock-information",
-		summary, body, actions, hints, int32(-1)).Err
+	err = busConn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications").CallWithContext(ctx,
+		"org.freedesktop.Notifications.Notify", 0, "Equalizer", old, "icon-lock-information",
+		summary, body, actions, hints, int32(-1)).Store(&id)
+	return id, err
 }

@@ -42,8 +42,9 @@ const (
 // restartRefusal says why the sound must not be restarted now, "": it may.
 func restartRefusal(o restartOps) string {
 	// a restart takes the audio chip's driver along: a call would go silent
-	if s, err := o.callState(); err != nil {
-		log.Printf("restart sound: call state: %v", err) // the card's profile tells too
+	s, noState := o.callState()
+	if noState != nil {
+		log.Printf("restart sound: call state: %v", noState) // the cards' profiles tell too
 	} else if s != "none" {
 		return restartInCall
 	}
@@ -55,7 +56,8 @@ func restartRefusal(o restartOps) string {
 		}
 	}
 	for _, c := range parseCards(out[0]) {
-		if strings.HasPrefix(c.active, "voicecall") || c.active == "handsfree_head_unit" || c.active == "headset_head_unit" {
+		// headphones may stay in their call profile without a call
+		if strings.HasPrefix(c.active, "voicecall") || noState != nil && (c.active == "handsfree_head_unit" || c.active == "headset_head_unit") {
 			return restartInCall
 		}
 	}
@@ -91,6 +93,11 @@ func restartSound(o restartOps) string {
 	}
 	if len(paused) > 0 {
 		o.sleep(300 * time.Millisecond) // let them stop their streams
+	}
+	// a player may have taken its time
+	if no := restartRefusal(o); no != "" {
+		log.Printf("restart sound: refused: %s", no)
+		return no
 	}
 	if err := o.start(); err != nil {
 		log.Printf("restart sound: %v", err)

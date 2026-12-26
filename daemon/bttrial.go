@@ -452,7 +452,10 @@ func levelFailed(card, key, name, level, why string) {
 		delete(btc.auto, card) // one switch to it, if the device is not there yet
 	}
 	log.Printf("bluetooth music: %s failed at %s: %s; back to %s", card, level, why, back)
-	if worksElse(was, level) && addDoubt(key, doubt{level: level, back: back, chosen: was.Codec == level, isNew: isNew}) {
+	rememberRecord(key, was)
+	other := worksElse(was, level)
+	if (other || soundCalls.calls() >= soundStuckFrom) &&
+		addDoubt(key, doubt{level: level, back: back, chosen: was.Codec == level, isNew: isNew, own: !other}) {
 		return // the user is told when it is clear what failed
 	}
 	if isNew {

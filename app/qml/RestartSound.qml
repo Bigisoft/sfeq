@@ -22,7 +22,7 @@ Column {
         objectName: "restartSound"
         anchors.horizontalCenter: parent.horizontalCenter
         text: "Restart sound"
-        enabled: !root.running
+        enabled: !root.running && !(root.eq && root.eq.restartAsked)
         onClicked: root.eq.restartSound()
     }
     PageText {
