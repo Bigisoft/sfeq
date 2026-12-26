@@ -586,7 +586,11 @@ func outputStates(s settings, o outputs, batt map[string][]batteryLevel) []outpu
 	for k, n := range s.Sounds {
 		if isBtKey(k) {
 			_, there := o.bt[k]
-			bt = append(bt, outputState{Key: k, Kind: "bluetooth", Name: s.BtDevices[k].Name, Connected: there, Battery: batt[k], sound: n})
+			st := outputState{Key: k, Kind: "bluetooth", Name: s.BtDevices[k].Name, Connected: there, sound: n}
+			if there {
+				st.Battery = batt[k] // BlueZ may tell a little later that it is gone
+			}
+			bt = append(bt, st)
 		}
 	}
 	sort.Slice(bt, func(i, j int) bool {

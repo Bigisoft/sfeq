@@ -33,12 +33,12 @@ Page {
         if (eq.onBluetooth && !eq.btProtect)
             parts.push("protection off")
         // of several only what matters while listening: not the case, and just
-        // the emptiest one when a warning needs the room; its page has all
-        var known = eq.outputOf(eq.output).battery || []
+        // the emptiest one, or none, when warnings need the room; its page has all
+        var known = eq.batteries(eq.output)
         var worn = known.filter(function (b) { return b.part !== "case" })
         if (worn.length > 1 && parts.length > 1)
             worn = [{ "level": Math.min.apply(null, worn.map(function (b) { return b.level })) }]
-        if (known.length > 0)
+        if (known.length > 0 && parts.length < 3)
             parts.push("battery " + eq.batteryList(worn.length > 0 ? worn : known))
         if (parts.length < 2 && more > 0)
             parts.push("and " + more + " more")

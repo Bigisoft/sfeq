@@ -458,13 +458,18 @@ def test_battery():
     assert row(a) == "Test Speaker, Standard, battery 80%", row(a)
     a.shot("first-battery")
     a.tap(a.item("devicesRow"))
-    assert a.item("playingDevice").property("value") == "Flat, enhancer Off, Standard quality, battery 80%"
+    assert a.item("playingDevice").property("value") == "Flat, enhancer Off, battery 80%, Standard quality"
     a.shot("page-devices-battery")
     a.tap(a.item("playingDevice"))
     assert "Battery: 80%" in a.texts()
     a.shot("page-device-battery")
     a.service(outputs=with_battery(SPK, {"level": 0}))
     assert "Battery: 0%" in a.texts()
+    a.bus.setProperty("up", False)
+    a.js("refreshStatus()")
+    wait(30)
+    assert not any("attery" in t for t in a.texts()), "an old value while the service is gone"
+    a.bus.setProperty("up", True)
     a.service(outputs=OUTPUTS)     # not reported any more: nothing, not the last one
     assert not any("attery" in t for t in a.texts())
     a.pop()
@@ -478,10 +483,10 @@ def test_battery():
     for kw, want in [
         (dict(outputs=three), ", Standard, battery left 90%, right 100%"),
         (dict(outputs=three, noBtProtect=True), ", Standard, protection off, battery 90%"),
-        (dict(outputs=three, noBtProtect=True, btDevice=testing), ", High, being tested, protection off, battery 90%"),
+        (dict(outputs=three, noBtProtect=True, btDevice=testing), ", High, being tested, protection off"),
         (dict(outputs=with_battery(SPK, {"level": 20}, {"level": 10})), ", Standard, battery 20%, 10%"),
     ]:
-        a = App(**dict(BT, **kw))
+        a = App(scale=1.3 if "btDevice" in kw else 1, **dict(BT, **kw))
         v = next(i for i in a.items(a.item("devicesRow")) if i.property("text") == want)
         assert v.width() >= v.implicitWidth() and v.x() + v.width() < WIDTH, want
         a.clean()

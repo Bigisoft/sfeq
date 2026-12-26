@@ -283,16 +283,19 @@ ApplicationWindow {
     function batteryList(list) {
         return list.map(function (b) { return (b.part ? b.part + " " : "") + b.level + "%" }).join(", ")
     }
-    function batteryText(key) { return batteryList(outputOf(key).battery || []) }
+    function batteries(key) { return serviceUp && outputOf(key).battery || [] }
+    function batteryText(key) { return batteryList(batteries(key)) }
 
     // "Rock, enhancer Music, Standard quality"
     function soundText(key) {
         var o = outputOf(key)
         var t = presetNames[Math.max(0, presetIds.indexOf(o.preset))] + ", enhancer " + enhancerNames[Math.max(0, enhancerIds.indexOf(o.enhancer))]
+        var b = batteryText(key)
+        if (b)
+            t += ", battery " + b
         if (btDev && btDev.addr === key)
             t += ", " + btLevelName(btDev.codecNow) + " quality"
-        var b = batteryText(key)
-        return t + (o.kind === "bluetooth" && o.noBtProtect ? ", protection off" : "") + (b ? ", battery " + b : "")
+        return t + (o.kind === "bluetooth" && o.noBtProtect ? ", protection off" : "")
     }
 
     function pickPreset(key, id) {

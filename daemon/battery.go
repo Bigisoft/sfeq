@@ -7,6 +7,7 @@ package main
 // old value.
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"strings"
@@ -89,13 +90,29 @@ func aboutBattery(sig *dbus.Signal) bool {
 	return false
 }
 
-// checkBatteries reads them and tells the app about a change.
-func checkBatteries() {
-	objs, err := liveBluez.objects()
+// ownerGone: BlueZ stopped.
+func ownerGone(sig *dbus.Signal) bool {
+	if sig == nil || sig.Name != "org.freedesktop.DBus.NameOwnerChanged" || len(sig.Body) < 3 {
+		return false
+	}
+	owner, ok := sig.Body[2].(string)
+	return ok && owner == ""
+}
+
+// checkBatteries reads them and tells the app about a change. It has its own
+// connection, so that a slow answer never holds up the music, and never
+// starts BlueZ.
+func checkBatteries(conn *dbus.Conn) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant
+	err := conn.Object("org.bluez", "/").CallWithContext(ctx,
+		"org.freedesktop.DBus.ObjectManager.GetManagedObjects", dbus.FlagNoAutoStart).Store(&objs)
 	if err != nil {
 		objs = nil // nothing is known
 	}
 	setBatteries(readBatteries(objs))
+	return err
 }
 
 func setBatteries(m map[string][]batteryLevel) {
@@ -131,20 +148,28 @@ func watchBatteries() {
 			return
 		}
 	}
-	checkBatteries()
-	soon := time.NewTimer(time.Hour)
+	soon := time.NewTimer(0)
+	tries := 0 // after an answer that did not come
 	for {
 		select {
 		case sig, ok := <-ch:
-			if !ok {
+			switch {
+			case !ok:
 				setBatteries(nil) // nobody would tell about a change any more
 				return
-			}
-			if aboutBattery(sig) {
+			case ownerGone(sig):
+				soon.Stop()
+				setBatteries(nil)
+			case aboutBattery(sig):
+				tries = 0
 				soon.Reset(200 * time.Millisecond) // they come in groups
 			}
 		case <-soon.C:
-			checkBatteries()
+			if checkBatteries(conn) == nil {
+				tries = 0
+			} else if tries++; tries <= 3 {
+				soon.Reset(5 * time.Second)
+			}
 		}
 	}
 }

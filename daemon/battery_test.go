@@ -63,6 +63,11 @@ func TestAboutBattery(t *testing.T) {
 			t.Errorf("%s %v: %v", c.name, c.body, got)
 		}
 	}
+	gone := &dbus.Signal{Name: "org.freedesktop.DBus.NameOwnerChanged", Body: []any{"org.bluez", ":1.5", ""}}
+	came := &dbus.Signal{Name: gone.Name, Body: []any{"org.bluez", "", ":1.9"}}
+	if !ownerGone(gone) || ownerGone(came) || ownerGone(nil) {
+		t.Error("BlueZ stopped or started")
+	}
 	if aboutBattery(nil) {
 		t.Error("nil")
 	}
@@ -70,6 +75,11 @@ func TestAboutBattery(t *testing.T) {
 
 func TestBatteryInState(t *testing.T) {
 	useTempSettings(t, rock())
+	batt := map[string][]batteryLevel{soundcore: {{Level: 80}}}
+	if st := outputStates(cur, outs, batt); st[2].Battery != nil {
+		t.Error("the battery of a device that is not connected")
+	}
+	setOutputs(outputs{phone: outSpeaker, active: soundcore, bt: map[string]int{soundcore: 1}}, false)
 	st := outputStates(cur, outs, map[string][]batteryLevel{soundcore: {{Level: 80}}, buds2: {{Level: 10}}})
 	if len(st) != 3 || !reflect.DeepEqual(st[2].Battery, []batteryLevel{{Level: 80}}) || st[0].Battery != nil {
 		t.Errorf("got %+v", st)
