@@ -477,12 +477,20 @@ func TestStreamsOnABluetoothDevice(t *testing.T) {
 func TestSilenceBeforeTheFirstSong(t *testing.T) {
 	p := usePlacedSound(t)
 	defer func() { looks.sleep = func(time.Time) (sleepState, bool) { return sleepUnknown, false } }()
+	pid := "6"
 	wakes := map[string]int64{"8": 0, "9": 0, "10": 0}
-	s := &soundThreads{read: func() (string, map[string]int64, bool) { return "7", maps.Clone(wakes), true }}
+	s := &soundThreads{read: func() (string, map[string]int64, bool) { return pid, maps.Clone(wakes), pid != "" }}
 	looks.sleep = func(time.Time) (sleepState, bool) { return soundSleeps, false }
-	for i := range 12 {
-		if i == 6 {
+	for i := range 24 {
+		switch i {
+		case 6:
 			looks.sleep = s.look // nothing waits any more that would make it look
+		case 12: // the sound service restarts
+			looks.changed(false)
+			pid = ""
+		case 14:
+			looks.event("Event 'new' on client #1")
+			pid = "7"
 		}
 		p.pass(soundLook)
 		lookAtSound()

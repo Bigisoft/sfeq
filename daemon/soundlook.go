@@ -500,7 +500,10 @@ func (l *soundLooks) news() (n uint64, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.trusted {
-		_, l.trusted = l.sleep(l.now()) // see it asleep before the first song, to know that it does
+		// see it asleep before the first song, to know that it does; an answer
+		// without a service is about the one that ended
+		state, trusted := l.sleep(l.now())
+		l.trusted = state == soundSleeps && trusted
 	}
 	l.lookQuiet()
 	n = l.seen["sinks"] + l.seen["sink-inputs"]

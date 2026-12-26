@@ -420,6 +420,7 @@ func strayBtEqs(sk []sinkInfo, ins []input) map[string]string {
 
 var (
 	trialWake   atomic.Bool // something changed: look again
+	trialAfter  atomic.Bool // and once more after that
 	trialActive atomic.Bool // a trial is open
 	trialPlays  atomic.Bool // with a player playing: look regularly
 
@@ -474,13 +475,15 @@ func levelFailed(card, key, name, level, why string) {
 // which makes gaps in the music: while the adapter sends, be it too little over
 // a weak link, what played at the last look plays on. After a longer time
 // without a look it is only noted what was sent, and judged at the next one.
+// After an event (woke) there always is a next one: an output sends on for some
+// seconds in a pause, so the look at the event itself does not show the pause.
 // False: it has to be asked.
-func flowingTrials() bool {
+func flowingTrials(woke bool) bool {
 	cardsOut, err := looks.list("cards")
 	if err != nil {
 		return false
 	}
-	cards, now, plays, again := parseCards(cardsOut), time.Now(), false, false
+	cards, now, plays, again := parseCards(cardsOut), time.Now(), false, woke
 	views := map[*btTrial]trialView{}
 	for card, t := range btc.trials {
 		here := viewBtCard(card, cards, "", nil)
@@ -504,7 +507,7 @@ func flowingTrials() bool {
 	}
 	trialPlays.Store(plays)
 	if again {
-		trialWake.Store(true)
+		trialAfter.Store(true)
 	}
 	return true
 }
@@ -540,13 +543,13 @@ func trialJudged(card string, t *btTrial) {
 }
 
 // checkBtTrials takes a look at the devices on trial.
-func checkBtTrials() {
+func checkBtTrials(woke bool) {
 	btc.Lock()
 	defer btc.Unlock()
 	if len(btc.trials) == 0 {
 		return
 	}
-	if flowingTrials() {
+	if flowingTrials(woke) {
 		return
 	}
 	var out [3]string
@@ -604,8 +607,12 @@ func checkBtTrials() {
 
 // lookAtTrials looks after every change, and regularly while a player plays.
 func lookAtTrials() {
-	if trialActive.Load() && (trialWake.Swap(false) || trialPlays.Load()) {
-		checkBtTrials()
+	if !trialActive.Load() {
+		return
+	}
+	woke, after := trialWake.Swap(false), trialAfter.Swap(false)
+	if woke || after || trialPlays.Load() {
+		checkBtTrials(woke)
 	}
 }
 

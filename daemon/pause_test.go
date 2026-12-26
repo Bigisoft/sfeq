@@ -610,24 +610,35 @@ func TestATrialLongAfterTheLastLook(t *testing.T) {
 	sentBy = func(int) (int64, bool) { return sent, true }
 	btc.Lock()
 	beginTrial(pauseCard, pauseAddr, "x", "sbc_xq_453", 0, false, false)
+	trialAfter.Store(false)
+	trialPlays.Store(false)
 	tr := btc.trials[pauseCard]
 	tr.sounded, tr.last = true, time.Now().Add(-time.Minute)
 	tr.before = trialView{present: true, player: true, running: true, txOK: true, tx: 1000}
 	btc.Unlock()
 	w.asked, sent = 0, 1000+60*rate
-	lookAtTrials()
-	if w.asked != 0 || !trialWake.Load() {
-		t.Errorf("asked %d times, looks again: %v", w.asked, trialWake.Load())
+	look := func(what string, bytes int64, asked int, again bool) {
+		t.Helper()
+		tr.last, sent, w.asked = time.Now().Add(-2*time.Second), sent+bytes, 0
+		if lookAtTrials(); w.asked != asked || trialAfter.Load() != again {
+			t.Errorf("%s: asked %d times, looks again: %v", what, w.asked, trialAfter.Load())
+		}
 	}
-	tr.last, sent = time.Now().Add(-2*time.Second), sent+2*rate
-	lookAtTrials()
-	if w.asked != 0 || trialWake.Load() {
-		t.Errorf("it plays on: asked %d times, looks again: %v", w.asked, trialWake.Load())
+	if lookAtTrials(); w.asked != 0 || !trialAfter.Load() {
+		t.Errorf("asked %d times, looks again: %v", w.asked, trialAfter.Load())
 	}
-	tr.last = time.Now().Add(-2 * time.Second)
+	look("it plays on", 2*rate, 0, false)
+	look("no event", 0, 0, false)
+	// a pause: the output sends silence until it is suspended
 	trialWake.Store(true)
-	if lookAtTrials(); w.asked != 1 {
-		t.Errorf("nothing is sent any more: asked %d times", w.asked)
+	look("paused", 2*rate, 0, true)
+	look("silence is sent", 2*rate, 0, false)
+	trialWake.Store(true)
+	look("suspended", rate, 0, true)
+	w.group = ""
+	look("nothing is sent any more", 0, 1, false)
+	if tr.rest.IsZero() {
+		t.Error("the pause was missed")
 	}
 }
 
