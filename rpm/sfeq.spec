@@ -43,6 +43,7 @@ install -D -m 755 %{_sourcedir}/sfeq.so %{buildroot}/usr/lib64/ladspa/sfeq-%{plu
 ln -s sfeq-%{pluginrev}.so %{buildroot}/usr/lib64/ladspa/sfeq.so
 install -D -m 755 %{_sourcedir}/sfeq-session %{buildroot}/usr/libexec/sfeq/sfeq-session
 install -D -m 644 %{_sourcedir}/sfeq.service %{buildroot}/usr/lib/systemd/user/sfeq.service
+install -D -m 644 %{_sourcedir}/sfeq-restart-sound.service %{buildroot}/usr/lib/systemd/user/sfeq-restart-sound.service
 install -D -m 755 %{_sourcedir}/sfeq-bt-forget %{buildroot}/usr/libexec/sfeq/sfeq-bt-forget
 install -D -m 644 %{_sourcedir}/sfeq-bt-forget.path %{buildroot}/usr/lib/systemd/system/sfeq-bt-forget.path
 install -D -m 644 %{_sourcedir}/sfeq-bt-forget.service %{buildroot}/usr/lib/systemd/system/sfeq-bt-forget.service
@@ -197,6 +198,7 @@ exit 0
 /usr/lib64/ladspa/sfeq.so
 /usr/lib64/ladspa/sfeq-%{pluginrev}.so
 /usr/lib/systemd/user/sfeq.service
+/usr/lib/systemd/user/sfeq-restart-sound.service
 /etc/pulse/default_sailfish.pa.d/zz-sfeq.pa
 /etc/pulse/xpolicy.conf.d/sfeq.conf
 /etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf
