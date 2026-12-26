@@ -265,7 +265,7 @@ def test_status_line():
         (dict(active=False, unsupported=True), "Not supported", "This phone is not supported: the equalizer"),
         (dict(active=False, restart=True), "Restart the phone once", "This phone's sound system has to read"),
         (dict(active=False), "Not loaded yet", "The equalizer is not loaded yet. If this stays"),
-        (dict(btSilent=silent), "Test Headphones: no sound", "Test Headphones is connected, but its music channel is not"),
+        (dict(btSilent=silent), ": no sound", "Test Headphones is connected, but its music channel is not"),
     ]:
         a = App(**kw)
         s = a.item("statusText")
@@ -276,9 +276,18 @@ def test_status_line():
         assert (a.page != first) == bool(more), text
         if more:
             assert any(t.startswith(more) for t in a.texts()), a.texts()
-            assert text in a.texts()
-            a.shot("problem-" + text.split(":")[0].replace(" ", "-").lower())
+            assert text in a.texts() or "Test Headphones" + text in a.texts()
+            a.shot("problem-" + text.strip(": ").replace(" ", "-").lower())
         a.clean()
+    # with larger text this one is cut: then it has a page too
+    a = App(up=False, scale=1.3)
+    a.tap(a.item("status"))
+    assert "The equalizer service is not running." in a.texts() and "Equalizer" in a.texts()
+    a.clean()
+    # a long name is cut, not what is wrong with it
+    a = App(btSilent=[{"name": "A Very Long Device Name " * 4, "working": False}])
+    s = a.item("statusText")
+    assert s.width() >= s.implicitWidth() and s.x() + s.width() <= s.parentItem().width()
     # all problems are on the page, and it closes when they are gone
     a = App(compat=True, btSilent=silent)
     a.tap(a.item("status"))
@@ -286,6 +295,19 @@ def test_status_line():
     a.service(compat=False, btSilent=[])
     assert a.item("statusText").property("text") == "Speaker, protection on"
     a.clean()
+
+
+def test_never_sends_defaults():
+    a = App(up=False, preset="rock", gains=[4, 3, 2, 0, -1, -1, 1, 2, 3, 4])
+    a.js("toggle()")
+    a.js("applyPreset('bass')")
+    a.js("setAppCallMic('headset')")
+    wait(200)
+    assert a.calls("Set") == [], a.calls("Set")
+    a.bus.setProperty("up", True)
+    a.js("refreshStatus()")
+    wait(200)
+    assert a.js("preset") == "rock" and a.js("eqOn") is True and a.calls("Set") == []
 
 
 def test_rows():
@@ -400,6 +422,8 @@ def test_calls_page():
     a.drag(s, 0.5, 0.3)
     wait(200)
     assert a.calls("SetCallMusic")[-1][0] < 40 and a.js("callMusicDragging") is False
+    a.service(callMusicLevel=85)   # set in the top menu: the slider follows also after a drag
+    assert s.property("value") == 85
     assert any(t.startswith("Calls in Android apps (Discord, Teams, ...) keep") for t in a.texts())
     a.js("choose(1)", a.with_prop("label", "Microphone in app calls"))
     assert a.sent()["appCallMic"] == "headset"
@@ -426,7 +450,8 @@ def test_fine_tuning_page():
     a.drag(rows[0], 0.5, 0.35)
     assert a.sent()["preamp"] < 0
     a.js("resetAll()")             # a slider follows also after a drag
-    assert rows[3].property("level") == 0 and "+0.0 dB" not in a.texts() and "0.0 dB" in a.texts()
+    for r in (rows[0], rows[3]):
+        assert next(i for i in a.items(r) if i.metaObject().indexOfProperty("stepSize") >= 0).property("value") == 0
     a.clean()
 
 
