@@ -370,6 +370,8 @@ type autoLook struct {
 	done  bool // it was switched in this connection, or must not be
 	call  bool
 	age   time.Duration // since the card is in music mode
+
+	recovering bool // its music is being brought back, a switch up would disturb that
 }
 
 // next: the level it is going to, "" for none, and whether to switch now.
@@ -385,7 +387,8 @@ func (a autoLook) next() (to string, now bool) {
 	if codecRank(to) > codecRank(a.have) {
 		wait = btQuick
 	}
-	return to, !a.call && a.age >= wait
+	up := codecRank(to) < codecRank(a.have)
+	return to, !a.call && a.age >= wait && !(up && a.recovering)
 }
 
 // lookAgain runs checkBtCodec later, once however often it is asked; btc is
@@ -401,46 +404,58 @@ func lookAgain(d time.Duration) {
 
 // autoRun is how a device took the switches the service made by itself.
 type autoRun struct {
-	at    time.Time // the switch in the last connection, zero: none
-	drops int       // so many connections in a row ended soon after one
+	at     time.Time // the last switch
+	judged time.Time // the end of a connection the answer below is about
+	barred bool
+	drops  int // so many connections in a row broke soon after a switch
 }
 
 const (
-	autoAgain = time.Minute     // a connection that ends this soon after a switch: not again in the next one
-	autoHeld  = 5 * time.Minute // one that lasts this long after it was fine
-	autoDrops = 3               // so many that were not: no more
+	autoAgain  = time.Minute     // a connection that breaks this soon after a switch: not again in the next one
+	autoHeld   = 5 * time.Minute // one that lasts this long after it was fine
+	autoBack   = 5 * time.Minute // a device that stays away longer did not break, it was put away
+	autoDrops  = 3               // so many that broke: no more
+	autoForget = time.Hour       // for this long
 )
 
-// autoBarred is asked once per connection, at its start: the last switch may
+// autoBarred is asked when the card of a device appears: the last switch may
 // be why the device is connecting again, so it must not be switched by
-// itself. If that happens again and again, or the service had to disconnect
-// the device after a switch, it stays so until the user disconnects it or
-// chooses a level; btc is locked.
+// itself. It is one answer per connection, also when the sound service makes
+// the card anew. If the service had to disconnect the device after a switch,
+// it stays so until the user disconnects it or chooses a level; btc is
+// locked.
 func autoBarred(key string, now time.Time) bool {
 	r, last, ours := btc.autoRuns[key], liveBluez.lastDrop(key), recoverDropped(key)
-	if last.reason == dropLocal && last.at.After(r.at) && last.at.After(ours.Add(recoverHang)) {
-		delete(btc.autoRuns, key) // the user ended the last connection
-		return false
-	}
-	soon := false
 	switch {
 	case r.at.IsZero():
-	case ours.After(r.at):
-		r.drops = autoDrops
-	default:
-		end := now
-		if last.at.After(r.at) {
-			end = last.at
-		}
-		held := end.Sub(r.at)
-		soon = held < autoAgain
-		if r.drops++; held >= autoHeld {
+		return false
+	case last.reason == dropLocal && last.at.After(r.at) && last.at.After(ours.Add(recoverHang)):
+		delete(btc.autoRuns, key) // the user ended the connection
+		return false
+	case ours.After(r.at): // it hung
+		return true
+	case !last.at.After(r.at): // still connected, as far as BlueZ told
+		return now.Sub(r.at) < autoForget
+	case last.at.Equal(r.judged):
+		return r.barred
+	}
+	r.barred = false
+	if !r.judged.After(r.at) { // the connection with the switch
+		held := last.at.Sub(r.at)
+		if held < autoHeld && now.Sub(last.at) < autoBack {
+			r.drops++
+			r.barred = held < autoAgain
+		} else {
 			r.drops = 0
 		}
 	}
-	r.at = time.Time{}
+	if now.Sub(r.at) >= autoForget {
+		r.drops = 0
+	}
+	r.barred = r.barred || r.drops >= autoDrops
+	r.judged = last.at
 	setAutoRun(key, r)
-	return soon || r.drops >= autoDrops
+	return r.barred
 }
 
 func setAutoRun(key string, r autoRun) {
@@ -648,7 +663,7 @@ func checkBtCodec() {
 				lookAgain(autoLater)
 				continue
 			}
-			btc.corrected[card.name] = true
+			btc.corrected[card.name], btc.auto[card.name] = true, true
 			switchLevel(card.name, c, c.leave, "it failed on this device")
 			continue
 		}
@@ -666,7 +681,7 @@ func checkBtCodec() {
 		w, ok := levelWanted(c.key, time.Now())
 		if !ok {
 			look := autoLook{have: c.have, rec: c.rec, rates: c.rates, age: age,
-				done: btc.auto[card.name] || btc.corrected[card.name]}
+				done: btc.auto[card.name] || btc.corrected[card.name], recovering: recovering(c.key)}
 			to, now := look.next()
 			if now {
 				look.call = maybeCall()
@@ -778,7 +793,7 @@ func newBtCard(card btCard) {
 		}
 		return
 	}
-	btc.corrected[card.name] = true
+	btc.corrected[card.name], btc.auto[card.name] = true, true
 	failed := slices.Contains(rec.Failed, was)
 	if !failed {
 		autoDone(card.name, key, time.Now())
@@ -865,7 +880,8 @@ func switchLevel(card string, c btCardState, level, why string) bool {
 }
 
 // SetBtDeviceCodec is the user's choice for one Bluetooth device: sbc,
-// sbc_xq_453 or sbc_xq_552; "" takes the choice back and switches nothing.
+// sbc_xq_453 or sbc_xq_552; "" takes the choice back, and
+// after a failure the best level that passed is used then.
 // The device is switched to it now, and once at every connection at another
 // level. The levels it refused and the failure of the chosen level are
 // forgotten, so choosing is always a new try. The notification after the

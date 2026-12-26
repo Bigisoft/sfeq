@@ -428,6 +428,9 @@ func levelFailed(card, key, name, level, why string) {
 	isNew := failLevel(key, level)
 	startRecover(key, name) // it may hang now, or have lost its music channel
 	back := restLevel(btDeviceRecord(key))
+	if back != "sbc" && btc.autoRuns[key].at.IsZero() {
+		delete(btc.auto, card) // one switch to it, if the device is not there yet
+	}
 	log.Printf("bluetooth music: %s failed at %s: %s; back to %s", card, level, why, back)
 	if isNew {
 		go func() {

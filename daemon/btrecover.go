@@ -308,6 +308,13 @@ func recoverDropped(addr string) time.Time {
 	return recovery.dropped[addr]
 }
 
+// recovering: the music of the device is being brought back.
+func recovering(addr string) bool {
+	recovery.Lock()
+	defer recovery.Unlock()
+	return recovery.run[addr] != nil
+}
+
 // stopRecover: the user chose a level for the device.
 func stopRecover(addr string) {
 	recovery.Lock()
@@ -344,7 +351,7 @@ func checkRecover() {
 	if err != nil {
 		return
 	}
-	cards, call := parseCards(cardsOut), callRunning(inputs())
+	cards, call := parseCards(cardsOut), maybeCall()
 	type todo struct {
 		addr, card string
 		link       btLink
@@ -373,6 +380,7 @@ func checkRecover() {
 		switch t.act {
 		case recoverDone, recoverStop, recoverGiveUp:
 			delete(recovery.run, addr)
+			go checkBtCodec() // a switch up may have waited for this
 		}
 		if t.act == recoverGiveUp {
 			if recovery.cooled == nil {
