@@ -12,6 +12,8 @@ Page {
     readonly property var out: eq.outputOf(key)
     readonly property bool playing: key === eq.output
     readonly property bool bluetooth: out.kind === "bluetooth"
+    // connected, but no sound can go to it
+    readonly property var silent: eq.silentOf(key)
     // the quality can only be read from and set on a connected device
     readonly property bool hasQuality: eq.btDev !== null && eq.btDev.addr === key
 
@@ -22,7 +24,7 @@ Page {
         contentHeight: column.height + Theme.paddingLarge
 
         PullDownMenu {
-            visible: page.bluetooth && !page.out.connected
+            visible: page.bluetooth && !page.out.connected && !page.silent
             MenuItem {
                 text: "Forget this device's sound"
                 onClicked: Remorse.popupAction(page, "Forgetting its sound", function () {
@@ -40,8 +42,11 @@ Page {
             PageHeader { title: eq.outputName(page.key) }
 
             PageText {
+                objectName: "deviceState"
                 bottomPadding: Theme.paddingLarge
-                text: page.playing ? "Playing now. Shape its curve on the first page."
+                color: page.silent ? Theme.errorColor : Theme.secondaryHighlightColor
+                text: page.silent ? eq.btSilentText(page.silent)
+                    : page.playing ? "Playing now. Shape its curve on the first page."
                     : page.out.connected && page.bluetooth ? "Connected. Used when music plays on it."
                     : page.bluetooth ? "Used the next time it connects."
                     : page.out.kind === "wired" ? "Used the next time you plug them in."
@@ -83,10 +88,10 @@ Page {
 
             // ---- only for a Bluetooth device
             PageText {
+                objectName: "noQuality"
                 visible: page.bluetooth && !page.hasQuality
                 bottomPadding: Theme.paddingLarge
-                text: page.playing || page.out.connected ? "Its Bluetooth quality can be chosen while music plays on it."
-                                                         : "Connect it to choose its Bluetooth quality."
+                text: eq.noQualityText(page.key)
             }
             ComboBox {
                 visible: page.hasQuality

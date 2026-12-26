@@ -170,6 +170,7 @@ type btDevice struct {
 	Forget    bool     `json:"forget,omitempty"`    // BlueZ may still open a level it must not (see btforget.go)
 	Rule      int      `json:"rule,omitempty"`      // the btRule its results were judged by
 	OldProven []string `json:"oldProven,omitempty"` // levels that passed an older, shorter trial
+	Excused   string   `json:"excused,omitempty"`   // a level that failed when Standard did not start either, until it plays again
 	Fast      string   `json:"fast,omitempty"`      // its radio has the 3 Mbit/s mode: yes or no, "" unknown
 }
 

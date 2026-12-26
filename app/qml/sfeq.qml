@@ -45,7 +45,7 @@ ApplicationWindow {
     // { addr, name, codecNow, kbps, level, choice, reason, slowRadio,
     //   levels: [{ id, kbps, state }] }, the levels it can be asked for
     property var btDev: null
-    // connected devices without a music channel: { name, working }
+    // connected devices no sound can go to: { addr, name, working }
     property var btSilent: []
     property real stereoWidth: 0
     property real bass: 0
@@ -286,8 +286,16 @@ ApplicationWindow {
     function batteries(key) { return serviceUp && outputOf(key).battery || [] }
     function batteryText(key) { return batteryList(batteries(key)) }
 
+    // the entry of a device no sound can go to, null: there is none
+    function silentOf(key) {
+        var l = btSilent.filter(function (d) { return d.addr === key })
+        return l.length > 0 ? l[0] : null
+    }
+
     // "Rock, enhancer Music, Standard quality"
     function soundText(key) {
+        if (silentOf(key))
+            return "Connected, but no sound can go to it"
         var o = outputOf(key)
         var t = presetNames[Math.max(0, presetIds.indexOf(o.preset))] + ", enhancer " + enhancerNames[Math.max(0, enhancerIds.indexOf(o.enhancer))]
         var b = batteryText(key)
@@ -393,11 +401,20 @@ ApplicationWindow {
         return t
     }
 
-    // a device that is connected but has no music channel
+    // a device that is connected, but no sound can go to it
     function btSilentText(d) {
-        return (d.name || "A Bluetooth device") + " is connected, but its music channel is not: no sound can go to it. "
+        var here = onBluetooth ? outputName(output) : onSpeaker ? "the phone's speaker" : "the wired headphones"
+        return (d.name || "A Bluetooth device") + " is connected, but its music channel does not work: no sound can go to it. Music plays on " + here + " instead. "
                + (d.working ? "Trying to get it back, this can take a minute."
-                            : "Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). Only if that does not help, remove the device in the Bluetooth settings and pair it again.")
+                            : "Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). If that does not help, restart the phone. Only then remove the device in the Bluetooth settings and pair it again.")
+    }
+
+    // why the quality of a device cannot be shown
+    function noQualityText(key) {
+        return silentOf(key) ? "Its Bluetooth quality can be chosen when its music channel works again."
+             : !outputOf(key).connected ? "Connect it to choose its Bluetooth quality."
+             : btDev ? "Its Bluetooth quality can be chosen when music goes to it. Now it goes to " + (btDev.name || "another Bluetooth device") + "."
+                     : "Its Bluetooth quality is not known yet. That takes a few seconds after connecting, and does not work during a call."
     }
 
     function showBtDevLevel(id) {

@@ -279,7 +279,7 @@ def test_status_line():
         (dict(active=False, unsupported=True), "Not supported", "This phone is not supported: the equalizer"),
         (dict(active=False, restart=True), "Restart the phone once", "This phone's sound system has to read"),
         (dict(active=False), "Not loaded yet", "The equalizer is not loaded yet. If this stays"),
-        (dict(btSilent=silent), ": no sound", "Test Headphones is connected, but its music channel is not"),
+        (dict(btSilent=silent), ": no sound", "Test Headphones is connected, but its music channel does not work: no sound can go to it. Music plays on the phone's speaker instead."),
     ]:
         a = App(**kw)
         s = a.item("statusText")
@@ -494,6 +494,37 @@ def test_battery():
     a.shot("first-battery-several")
     open_device(a)
     assert "Battery: left 90%, right 100%, case 40%" in a.texts()
+    a.clean()
+
+
+def test_connected_without_sound():
+    # the earbuds are connected, but the music is on the phone's speaker
+    connected = [dict(o, connected=True) if o["key"] == BUDS else o for o in OUTPUTS]
+    a = App(btSilent=[{"addr": BUDS, "name": "Test Earbuds", "working": False}])
+    row = a.item("devicesRow")
+    assert row.property("name") + row.property("value") == "Test Earbuds, no sound"
+    assert not any("Playing on" in t for t in a.texts())
+    a.tap(row)
+    a.shot("page-devices-nosound")
+    assert a.item("playingDevice").property("title") == "Phone speaker"
+    assert a.with_prop("title", "Test Earbuds").property("value") == "Connected, but no sound can go to it"
+    a.tap(a.with_prop("title", "Test Earbuds"))
+    a.shot("page-device-nosound")
+    said = a.item("deviceState").property("text")
+    assert "Music plays on the phone's speaker instead." in said and "in their case" in said and "restart the phone" in said, said
+    assert a.item("noQuality").property("text") == "Its Bluetooth quality can be chosen when its music channel works again."
+    assert not any("Forget" in (i.property("text") or "") and i.isVisible() for i in a.items() if isinstance(i.property("text"), str))
+    # each other reason has its own words
+    for change, want in [
+        (dict(btSilent=[], outputs=connected), "Its Bluetooth quality is not known yet."),
+        (dict(BT, outputs=connected), "Its Bluetooth quality can be chosen when music goes to it. Now it goes to Test Speaker."),
+        (dict(btDevice=None, output="speaker", speaker=True, bluetooth=False, outputs=OUTPUTS), "Connect it to choose its Bluetooth quality."),
+    ]:
+        a.service(**change)
+        assert a.item("noQuality").property("text").startswith(want), (a.item("noQuality").property("text"), want)
+    # connected and paused: the quality is there
+    a.service(btDevice=dict(SPEAKER, addr=BUDS), output=BUDS, speaker=False, bluetooth=True, outputs=connected)
+    assert a.with_prop("label", "Bluetooth quality").isVisible() and not a.item("noQuality").isVisible()
     a.clean()
 
 

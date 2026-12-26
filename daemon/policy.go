@@ -7,6 +7,7 @@ package main
 import (
 	"log"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -170,19 +171,28 @@ var (
 	pausedEq = map[string]bool{} // equalizers left out after a stall, guarded by routeMu
 )
 
-// releaseFrom moves the streams playing through the given equalizer
-// sinks to the output each plays on.
-func releaseFrom(sk []sinkInfo, ins []input, names []string) {
-	want := map[string]bool{}
-	for _, n := range names {
-		want[n] = true
-	}
-	to := map[string]string{} // equalizer sink index -> its output
+// releaseTargets: equalizer sink index -> an output that exists.
+func releaseTargets(sk []sinkInfo, names []string, phone func() string) map[string]string {
+	to := map[string]string{}
 	for _, s := range sk {
-		if want[s.name] && s.master != "" {
-			to[s.idx] = s.master
+		if !slices.Contains(names, s.name) || s.master == "" {
+			continue
+		}
+		dst := s.master
+		if _, ok := findSink(sk, dst); !ok {
+			dst = phone()
+		}
+		if dst != "" {
+			to[s.idx] = dst
 		}
 	}
+	return to
+}
+
+// releaseFrom moves the streams playing through the given equalizer
+// sinks to the output each plays on, or to the phone's when that is gone.
+func releaseFrom(sk []sinkInfo, ins []input, names []string) {
+	to := releaseTargets(sk, names, phoneOutput)
 	for _, in := range ins {
 		if dst, ok := to[in.sink]; ok && !isEqStream(in) {
 			if _, err := pactl("move-sink-input", in.id, dst); err != nil {

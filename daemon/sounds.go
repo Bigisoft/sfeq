@@ -350,6 +350,11 @@ func checkOutput() {
 	rewrite := lookFails > 0 // the speaker flag may have been set without need
 	lookFails = 0
 	sk := parseSinks(out)
+	if slices.ContainsFunc(sk, func(s sinkInfo) bool { return btEqAlone(sk, s) }) {
+		if insOut, err := pactl("list", "sink-inputs"); err == nil {
+			sk = withoutSinks(sk, goneBtEqs(sk, parseInputs(insOut)))
+		}
+	}
 	var skip map[string]bool
 	if m := leftOut.Load(); m != nil {
 		skip = *m

@@ -223,7 +223,7 @@ func (api) State() (string, *dbus.Error) {
 		CallMusicLevel int  `json:"callMusicLevel"`
 		// the connected Bluetooth music device, if any
 		BtDevice *btDeviceState `json:"btDevice,omitempty"`
-		// devices that are connected but have no music channel
+		// devices that are connected but no sound can go to
 		BtSilent []btSilent `json:"btSilent,omitempty"`
 		// compatibility mode: the equalizer's own stream is not in the
 		// policy group "internal" on this phone, so no stream is routed
@@ -525,6 +525,11 @@ func route() {
 		e, bad = chooseEq(cands, ins, pausedEq)
 		use(s.idx, e, cands)
 	}
+	to := mainEq
+	if bad != "" {
+		to = "" // the phone's output itself
+	}
+	ins = leaveGoneEqs(sk, ins, to)
 	if bad != "" {
 		if setCompat(true, bad) {
 			releaseStreams()
