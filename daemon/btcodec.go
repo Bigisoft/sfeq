@@ -230,7 +230,7 @@ func a2dpCards() []btCard {
 // btCards returns those and the names of all Bluetooth cards, nil if the
 // sound service did not answer.
 func btCards() (cards []btCard, all map[string]bool) {
-	out, err := pactl("list", "cards")
+	out, err := looks.list("cards")
 	if err != nil {
 		return nil, nil
 	}

@@ -212,13 +212,11 @@ func watchdog() {
 	if !gate.on {
 		return
 	}
-	out, err := pactl("list", "sinks")
-	if err != nil {
+	sk, ins, ok := soundState()
+	if !ok {
 		return
 	}
-	sk := parseSinks(out)
-	ins := inputs()
-	bad := stalls.see(stalledEqs(sk, ins), time.Now())
+	bad := stalls.see(stalledEqs(sk, ins), looks.now())
 	if len(bad) == 0 {
 		return
 	}

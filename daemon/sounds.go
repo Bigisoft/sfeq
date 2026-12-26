@@ -328,7 +328,7 @@ var (
 func checkOutput() {
 	outMu.Lock()
 	defer outMu.Unlock()
-	out, err := pactl("list", "sinks")
+	out, err := looks.list("sinks")
 	if err != nil {
 		// once may be a busy moment; then the speaker, the safe side
 		if lookFails++; lookFails == 1 {
@@ -351,7 +351,7 @@ func checkOutput() {
 	lookFails = 0
 	sk := parseSinks(out)
 	if slices.ContainsFunc(sk, func(s sinkInfo) bool { return btEqAlone(sk, s) }) {
-		if insOut, err := pactl("list", "sink-inputs"); err == nil {
+		if insOut, err := looks.list("sink-inputs"); err == nil {
 			sk = withoutSinks(sk, goneBtEqs(sk, parseInputs(insOut)))
 		}
 	}

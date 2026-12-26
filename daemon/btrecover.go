@@ -428,21 +428,22 @@ func stopRecover(addr string) {
 	delete(recovery.before, addr)
 }
 
-func watchRecover() {
-	n := 0
-	for range time.Tick(recoverLook) {
-		recovery.Lock()
-		running := len(recovery.run) > 0
-		recovery.Unlock()
-		if n++; running || n%5 == 0 || time.Now().UnixNano() < forgetSoon.Load() {
-			checkForget()
-		}
-		if running {
-			checkRecover()
-		}
-		if n%5 == 0 {
-			checkSilent()
-		}
+var recoverRound int // only of the loop
+
+// lookAtRecovery runs every recoverLook.
+func lookAtRecovery() {
+	recovery.Lock()
+	running := len(recovery.run) > 0
+	recovery.Unlock()
+	recoverRound++
+	if running || recoverRound%5 == 0 || time.Now().UnixNano() < forgetSoon.Load() {
+		checkForget()
+	}
+	if running {
+		checkRecover()
+	}
+	if recoverRound%5 == 0 {
+		checkSilent()
 	}
 }
 
@@ -451,19 +452,19 @@ func checkRecover() {
 	if err != nil {
 		return
 	}
-	cardsOut, err := pactl("list", "cards")
+	cardsOut, err := looks.list("cards")
 	if err != nil {
 		return // hangs with the device: look again
 	}
-	sinksOut, err := pactl("list", "sinks")
+	sinksOut, err := looks.list("sinks")
 	if err != nil {
 		return
 	}
-	insOut, err := pactl("list", "sink-inputs")
+	insOut, err := looks.list("sink-inputs")
 	if err != nil {
 		return
 	}
-	modsOut, err := pactl("list", "modules")
+	modsOut, err := looks.list("modules")
 	if err != nil {
 		return
 	}

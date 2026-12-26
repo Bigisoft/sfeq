@@ -285,6 +285,13 @@ func liveParkOps() parkOps {
 	}
 }
 
+// lookingParkOps is for looks without a switch: from memory when nothing changed.
+func lookingParkOps() parkOps {
+	o := liveParkOps()
+	o.pactl = looks.pactl
+	return o
+}
+
 // switchCard runs a switch of a Bluetooth card with playback kept alive;
 // routing waits meanwhile, so it does not move the parked streams.
 func switchCard(card string, change func() error) error {

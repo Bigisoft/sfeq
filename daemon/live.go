@@ -408,7 +408,6 @@ func loadEq(name, master, desc string, slot int, id identity) error {
 		return fmt.Errorf("the plugin file is missing")
 	}
 	_, err := pactl(append([]string{"load-module"}, loadArgsFor(base, name, master, plugin, desc, slot, id)...)...)
-	sinkCacheAt = time.Time{}
 	return err
 }
 
@@ -449,8 +448,7 @@ var (
 func ensureSink() {
 	ensureMu.Lock()
 	defer ensureMu.Unlock()
-	sinkCacheAt = time.Time{}
-	out, err := pactl("list", "sinks")
+	out, err := looks.list("sinks")
 	if err != nil {
 		return
 	}

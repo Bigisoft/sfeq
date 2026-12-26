@@ -148,11 +148,11 @@ func returnDisplaced() {
 	if len(displaced) == 0 {
 		return
 	}
-	out, err := pactl("list", "sinks")
+	out, err := looks.list("sinks")
 	if err != nil {
 		return
 	}
-	insOut, err := pactl("list", "sink-inputs")
+	insOut, err := looks.list("sink-inputs")
 	if err != nil {
 		return
 	}
@@ -163,7 +163,7 @@ func returnDisplaced() {
 	if len(back) == 0 {
 		return
 	}
-	if mods, err := pactl("list", "modules"); err != nil || !strings.HasPrefix(routeTarget(mods), "bta2dp") {
+	if mods, err := looks.list("modules"); err != nil || !strings.HasPrefix(routeTarget(mods), "bta2dp") {
 		return
 	}
 	for id, to := range back {
@@ -224,7 +224,7 @@ func markNoOutput(links []btLink) bool {
 	var out [3]string
 	for i, what := range []string{"cards", "sinks", "modules"} {
 		var err error
-		if out[i], err = pactl("list", what); err != nil {
+		if out[i], err = looks.list(what); err != nil {
 			return false
 		}
 	}

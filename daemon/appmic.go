@@ -262,5 +262,5 @@ func appMicWanted() bool {
 func checkAppMic() {
 	appMicMu <- struct{}{}
 	defer func() { <-appMicMu }()
-	appMicNow.step(micOps{pactl: pactl, switchCard: switchCard}, appMicWanted(), appCall.Load())
+	appMicNow.step(micOps{pactl: looks.pactl, switchCard: switchCard}, appMicWanted(), appCall.Load())
 }

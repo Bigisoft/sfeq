@@ -70,7 +70,7 @@ var reCardBlock = regexp.MustCompile(`(?m)^\s+Name: (bluez_card\.\S+)\n(?s:.*?)^
 
 // btCallCard returns the Bluetooth card that is in call mode, if any.
 func btCallCard() string {
-	out, err := pactl("list", "cards")
+	out, err := looks.list("cards")
 	if err != nil {
 		return ""
 	}
@@ -233,16 +233,19 @@ func applyHDFlag() {
 
 // msbcLoaded: the running sound service offers mSBC.
 func msbcLoaded() bool {
-	out, err := pactl("list", "short", "modules")
+	out, err := looks.list("modules")
 	if err != nil {
 		return false
 	}
-	for _, l := range strings.Split(out, "\n") {
-		if strings.Contains(l, "module-bluez5-discover") {
-			return strings.Contains(l, "enable_msbc=true")
-		}
-	}
-	return false
+	return offersMSBC(out)
+}
+
+var reDiscover = regexp.MustCompile(`(?m)^\s+Name: module-bluez5-discover\n\s+Argument: (.*)$`)
+
+// offersMSBC reads `pactl list modules`.
+func offersMSBC(modules string) bool {
+	m := reDiscover.FindStringSubmatch(modules)
+	return m != nil && strings.Contains(m[1], "enable_msbc=true")
 }
 
 // stopHDVoice, when the service stops: audio chip back to narrowband if

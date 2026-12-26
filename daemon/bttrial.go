@@ -538,12 +538,10 @@ func checkBtTrials() {
 	trialPlays.Store(plays)
 }
 
-// watchTrials looks after every change, and regularly while a player plays.
-func watchTrials() {
-	for range time.Tick(trialLook) {
-		if trialActive.Load() && (trialWake.Swap(false) || trialPlays.Load()) {
-			checkBtTrials()
-		}
+// lookAtTrials looks after every change, and regularly while a player plays.
+func lookAtTrials() {
+	if trialActive.Load() && (trialWake.Swap(false) || trialPlays.Load()) {
+		checkBtTrials()
 	}
 }
 

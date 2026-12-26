@@ -332,7 +332,18 @@ func pactlCommand(ctx context.Context, args ...string) *exec.Cmd {
 	return cmd
 }
 
+// pactl asks the sound service directly, or changes something there; see
+// looks.list for what is only looked at.
 func pactl(args ...string) (string, error) {
+	out, err := runPactl(args...)
+	if changesSound(args) {
+		looks.changed(true)
+	}
+	return out, err
+}
+
+// runPactl: tests replace it.
+var runPactl = func(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := pactlCommand(ctx, args...)
@@ -341,27 +352,14 @@ func pactl(args ...string) (string, error) {
 	return string(out), err
 }
 
-var (
-	sinkCache   = map[string]string{} // index -> name
-	sinkCacheAt time.Time
-)
-
+// sinks: index -> name, empty when the sound service does not answer.
 func sinks() map[string]string {
-	if time.Since(sinkCacheAt) < 2*time.Second {
-		return sinkCache
-	}
-	out, err := pactl("list", "short", "sinks")
-	if err != nil {
-		return sinkCache
-	}
 	m := map[string]string{}
-	for _, l := range strings.Split(out, "\n") {
-		f := strings.Fields(l)
-		if len(f) >= 2 {
-			m[f[0]] = f[1]
+	if out, err := looks.list("sinks"); err == nil {
+		for _, s := range parseSinks(out) {
+			m[s.idx] = s.name
 		}
 	}
-	sinkCache, sinkCacheAt = m, time.Now()
 	return m
 }
 
@@ -390,7 +388,7 @@ type input struct {
 }
 
 func inputs() []input {
-	out, err := pactl("list", "sink-inputs")
+	out, err := looks.list("sink-inputs")
 	if err != nil {
 		return nil
 	}
@@ -630,6 +628,7 @@ func loadBtEq(bt, name string, slot int) (int, bool) {
 	}
 	id, ok, _ := liveIdentity()
 	if !ok {
+		sweepAgain.Store(true)
 		return 0, false
 	}
 	if slot > 0 {
@@ -650,12 +649,15 @@ func loadBtEq(bt, name string, slot int) (int, bool) {
 
 // soundState reads the sinks and streams.
 func soundState() ([]sinkInfo, []input, bool) {
-	sinkCacheAt = time.Time{}
-	out, err := pactl("list", "sinks")
+	out, err := looks.list("sinks")
 	if err != nil {
 		return nil, nil, false
 	}
-	return parseSinks(out), inputs(), true
+	insOut, err := looks.list("sink-inputs")
+	if err != nil {
+		return nil, nil, false
+	}
+	return parseSinks(out), parseInputs(insOut), true
 }
 
 // release moves every stream that plays through an equalizer to the output
@@ -772,7 +774,7 @@ func watch() {
 		soundCalls.forget()
 		followSound()
 		routeMu.Lock()
-		clearStandin(liveParkOps(), false)
+		clearStandin(lookingParkOps(), false)
 		routeMu.Unlock()
 		checkOutput()
 		checkCallMusic()
@@ -781,64 +783,99 @@ func watch() {
 		go applyHDFlag() // probe again if it failed while the sound service was down
 		go checkHDVoice()
 		go checkBtCodec()
-		sc := bufio.NewScanner(out)
-		pending := false
-		tick := time.NewTimer(time.Hour)
-		again := time.NewTimer(time.Hour) // look which Bluetooth device plays
-		lines := make(chan string)
+		lines := make(chan string, 1024)
 		go func() {
-			for sc.Scan() {
-				lines <- sc.Text()
+			for sc := bufio.NewScanner(out); sc.Scan(); {
+				l := sc.Text()
+				looks.event(l) // at once, also while the routing waits
+				if soundCalls.event(l); strings.Contains(l, " on sink") || strings.Contains(l, " on card") || strings.Contains(l, " on source #") {
+					lines <- l
+				}
 			}
 			close(lines)
 		}()
-	loop:
-		for {
-			select {
-			case l, ok := <-lines:
-				if !ok {
-					break loop
-				}
-				soundCalls.event(l)
-				adviseRestart()
-				if strings.Contains(l, "'change' on sink #") || strings.Contains(l, "on card") ||
-					strings.Contains(l, "'remove' on sink #") || strings.Contains(l, "'new' on sink #") {
-					go checkOutput()
-				}
-				if strings.Contains(l, "on card") || strings.Contains(l, "on sink") {
-					trialWake.Store(true)
-				}
-				if strings.Contains(l, "on card") || strings.Contains(l, "on sink-input") || strings.Contains(l, "'remove' on sink #") {
-					watchLost()
-				}
-				if strings.Contains(l, "on card") {
-					forgetSoon.Store(time.Now().Add(forgetEager).UnixNano())
-					go checkHDVoice()
-					go checkBtCodec()
-					go checkAppMic()
-				}
-				if strings.Contains(l, "on sink-input") && severalBt() {
-					again.Reset(300 * time.Millisecond)
-				}
-				if strings.Contains(l, "sink-input") && (strings.Contains(l, "'new'") || strings.Contains(l, "'change'")) ||
-					strings.Contains(l, "on sink #") && (strings.Contains(l, "'new'") || strings.Contains(l, "'remove'")) {
-					if !pending {
-						pending = true
-						tick.Reset(150 * time.Millisecond)
-					}
-				}
-			case <-again.C:
+		followEvents(lines)
+		_ = cmd.Wait()
+		looks.changed(false)
+		time.Sleep(2 * time.Second)
+	}
+}
+
+// eventNeeds: what an event makes necessary, and how soon. All events that
+// come until then are answered together.
+type eventNeeds struct{ output, route, card bool }
+
+const (
+	soonOutput = 50 * time.Millisecond  // the speaker's protection depends on it
+	soonRoute  = 150 * time.Millisecond // a new stream
+	soonAgain  = 300 * time.Millisecond // the least between two rounds
+)
+
+func (n *eventNeeds) add(l string) (after time.Duration) {
+	onSink, onInput, onCard := strings.Contains(l, " on sink #"), strings.Contains(l, " on sink-input #"), strings.Contains(l, " on card #")
+	isNew, gone := strings.Contains(l, "'new'"), strings.Contains(l, "'remove'")
+	if onInput && !gone || onSink && (isNew || gone) {
+		n.route, after = true, soonRoute
+	}
+	if onSink || onCard || onInput && severalBt() { // with several, which one plays
+		n.output, after = true, soonOutput
+	}
+	n.card = n.card || onCard
+	return after
+}
+
+// followEvents answers the events until they end.
+func followEvents(lines <-chan string) {
+	var needs eventNeeds
+	var last, at time.Time // of the last round, and the next one's
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	for {
+		select {
+		case l, ok := <-lines:
+			if !ok {
+				return
+			}
+			adviseRestart()
+			if strings.Contains(l, " on card") || strings.Contains(l, " on sink") {
+				trialWake.Store(true)
+			}
+			if strings.Contains(l, " on card") || strings.Contains(l, " on sink-input") || strings.Contains(l, "'remove' on sink #") {
+				watchLost()
+			}
+			if strings.Contains(l, " on card") {
+				forgetSoon.Store(time.Now().Add(forgetEager).UnixNano())
+			}
+			after := needs.add(l)
+			if after == 0 {
+				continue
+			}
+			due := time.Now().Add(after)
+			if again := last.Add(soonAgain); due.Before(again) {
+				due = again
+			}
+			if at.IsZero() || due.Before(at) {
+				at = due
+				timer.Reset(time.Until(due))
+			}
+		case <-timer.C:
+			n := needs
+			needs, at, last = eventNeeds{}, time.Time{}, time.Now()
+			if n.output {
 				go checkOutput()
-			case <-tick.C:
-				pending = false
+			}
+			if n.card {
+				go checkHDVoice()
+				go checkBtCodec()
+			}
+			if n.route {
 				checkCallMusic() // first: route() follows a call with the equalizer off
 				route()
+			}
+			if n.route || n.card {
 				go checkAppMic() // after checkCallMusic: it follows the app call
 			}
 		}
-		_ = cmd.Wait()
-		sinkCacheAt = time.Time{}
-		time.Sleep(2 * time.Second)
 	}
 }
 
@@ -911,28 +948,13 @@ func main() {
 		stopHDVoice()
 		os.Exit(0)
 	}()
-	go func() {
-		n := 0
-		for range time.Tick(5 * time.Second) {
-			watchdog()
-			checkLost()
-			// safety net in case an event was missed; the move memory keeps
-			// it from moving a stream the policy put back
-			if n++; n%6 == 0 {
-				ensureSink()
-				followSound()
-				checkOutput()
-				routeMu.Lock()
-				clearStandin(liveParkOps(), false) // could not be done while the sound service hung
-				routeMu.Unlock()
-				route()
-			}
-		}
-	}()
-	go watchTrials()
 	go liveBluez.watchDrops()
 	go watchBatteries()
 	go watchRadioFeatures()
-	go watchRecover()
+	go runJobs([]*job{
+		newJob(soundLook, lookAtSound),
+		newJob(trialLook, lookAtTrials),
+		newJob(recoverLook, lookAtRecovery),
+	}, time.Tick(jobTick))
 	watch()
 }
