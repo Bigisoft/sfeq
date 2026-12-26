@@ -11,6 +11,7 @@ mkdir -p "$inc/pulse"
 cat > "$inc/config.h" <<'E'
 #define PACKAGE "pulseaudio"
 #define PACKAGE_VERSION "17.0"
+#define HAVE_SYS_SOCKET_H 1
 #define HAVE_ATOMIC_BUILTINS 1
 #define HAVE_ATOMIC_BUILTINS_MEMORY_MODEL 1
 E

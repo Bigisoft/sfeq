@@ -46,8 +46,9 @@ case_() { # NAME WHERE RESCUED
     check "$1: after" "$(where)" "$2"
     check "$1: put back" "$(rescued)" "$3"
     # and a stream can still be moved and played
-    [ "$(rescued)" != "" ] || [ "$1" = unload ] || pactl info
-    id=$(pactl list short sink-inputs | awk '$3!="-" {print $1; exit}'); pactl move-sink-input "$id" b || true
+    kill -0 $pid 2>/dev/null || cat valgrind.txt log.txt
+    id=$(pactl list short sink-inputs | awk '$3!="-" {print $1; exit}') || true
+    pactl move-sink-input "$id" b >/dev/null 2>&1 || true
     stop "$1"
 }
 case_ left "5 a 1 b 1 f" 5

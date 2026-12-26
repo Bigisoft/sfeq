@@ -32,6 +32,7 @@
 #include <pulse/mainloop-api.h>
 #include <pulse/proplist.h>
 #include <pulse/xmalloc.h>
+#include <pulsecore/core-util.h>
 #include <pulsecore/core.h>
 #include <pulsecore/hashmap.h>
 #include <pulsecore/idxset.h>
@@ -166,10 +167,19 @@ static void rescue(struct userdata *u, struct from *f, unsigned depth) {
     if (back && (s = pa_namereg_get(c, f->sink, PA_NAMEREG_SINK)) && pa_sink_input_finish_move(i, s, false) >= 0)
         pa_log_warn("Stream %u was left without an output, it is back on %s.", f->index, f->sink);
     else if (PA_SINK_INPUT_IS_LINKED(i->state) && !i->sink) {
-        /* helping others may end the default output, and its name with it */
-        char *name = pa_xstrdup(c->default_sink ? c->default_sink->name : NULL);
+        char *name = NULL;
+        bool there = false;
+        unsigned n;
 
-        if (name && ready(u, name, depth) && PA_SINK_INPUT_IS_LINKED(i->state) && !i->sink) {
+        /* helping others may end the default output, and its name with it, and
+         * then the server has chosen another one */
+        for (n = 0; n < MAX_DEPTH && !there && c->default_sink && !(name && pa_streq(name, c->default_sink->name)); n++) {
+            pa_xfree(name);
+            name = pa_xstrdup(c->default_sink->name);
+            there = ready(u, name, depth);
+        }
+
+        if (there && PA_SINK_INPUT_IS_LINKED(i->state) && !i->sink) {
             pa_log_warn("Stream %u was left without an output and %s is gone, it goes where the server puts it.", f->index, f->sink);
             pa_sink_input_fail_move(i);
         } else if (PA_SINK_INPUT_IS_LINKED(i->state) && !i->sink) {

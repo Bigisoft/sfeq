@@ -89,9 +89,13 @@ int pa__init(pa_module *m) {
     } else if (pa_startswith(what, "default-gone")) { /* the default output is a filter, all others go */
         bool first = pa_endswith(what, "1");
 
-        n = take(c, first ? a : b, list);
+        /* the filter's streams always before its own: the server cannot do it the other way */
+        if (!first)
+            n = take(c, b, list);
         n += take(c, f, list + n);
-        n += take(c, first ? b : a, list + n);
+        n += take(c, a, list + n);
+        if (first)
+            n += take(c, b, list + n);
         pa_module_unload(a->module, true);
         pa_module_unload(b->module, true);
     } else
