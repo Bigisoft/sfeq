@@ -8,6 +8,7 @@ QtObject {
     property string fontFamily: ""
     property string fontFamilyHeading: ""
     property real textScale: 1
+    property bool light: false // a light ambience
     readonly property real paddingSmall: 11
     readonly property real paddingMedium: 21
     readonly property real paddingLarge: 42
@@ -23,11 +24,11 @@ QtObject {
     readonly property int fontSizeLarge: 60 * textScale
     readonly property int fontSizeHuge: 96 * textScale
     readonly property real iconSizeSmall: 48
-    readonly property color primaryColor: "#ffffff"
-    readonly property color secondaryColor: "#b0ffffff"
-    readonly property color highlightColor: "#ffe27a"
-    readonly property color secondaryHighlightColor: "#b0ffe27a"
+    readonly property color primaryColor: light ? "#000000" : "#ffffff"
+    readonly property color secondaryColor: light ? "#b0000000" : "#b0ffffff"
+    readonly property color highlightColor: light ? "#6b5200" : "#ffe27a"
+    readonly property color secondaryHighlightColor: light ? "#b06b5200" : "#b0ffe27a"
     readonly property color highlightBackgroundColor: "#d9b310"
-    readonly property color errorColor: "#ff4d4d"
+    readonly property color errorColor: light ? "#b3261e" : "#ff4d4d"
     function rgba(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
 }

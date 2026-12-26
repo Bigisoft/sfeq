@@ -16,7 +16,9 @@ Column {
     spacing: Theme.paddingMedium
 
     PageText {
-        text: root.running ? "Restarting the sound..." : "The music stops for a few seconds. Press play again afterwards."
+        text: root.running ? "Restarting the sound..."
+            : "Music stops for a few seconds, the phone stays on. Press play again afterwards."
+              + (root.eq && root.eq.soundDevice ? " First disconnect " + root.eq.soundDevice + ", and connect it again afterwards." : "")
     }
     Button {
         objectName: "restartSound"

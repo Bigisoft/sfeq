@@ -185,7 +185,7 @@ fi
 # erase: stop the service and move the streams that play through the
 # equalizer back to the normal output; where the policy starts music on it,
 # it passes the sound on unchanged. The equalizer sink is never unloaded live
-# and is gone after the next restart of the phone.
+# and is gone after the next start of the sound service.
 if [ "$1" -eq 0 ]; then
     /usr/libexec/sfeq/sfeq-session stop
     systemctl --global disable sfeq.service >/dev/null 2>&1 || :
@@ -214,7 +214,7 @@ if [ "$1" -ne 0 ] && [ ! -e /usr/lib64/pulse-17.0/modules/module-sfeq-guard.so ]
     done
 fi
 # erase: no Bluetooth HD voice at the next start of the sound service (the
-# running one keeps its setting until the phone restarts). The app-call
+# running one keeps its setting until then). The app-call
 # routing and the link bluez5_discover_custom.pa are package files
 # and are already gone.
 if [ "$1" -eq 0 ]; then

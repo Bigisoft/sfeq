@@ -2,6 +2,8 @@ import QtQuick 2.6
 import Sailfish.Silica 1.0
 
 Page {
+    id: page
+
     property var eq
 
     allowedOrientations: Orientation.Portrait
@@ -61,7 +63,7 @@ Page {
                 description: "Calls on Bluetooth headphones in wideband (16 kHz) instead of 8 kHz, when the headphones support it: clearer voices both ways."
                              + (eq.hdVoiceMissing ? " Not available on this phone."
                                 : eq.hdVoiceRefused ? " This phone's audio chip did not accept it: calls stay at 8 kHz."
-                                : eq.hdVoicePending ? " Restart the phone to apply the change." : "")
+                                : eq.hdVoicePending ? " Restart the sound to apply the change." : "")
                 automaticCheck: false
                 enabled: !eq.hdVoiceMissing || eq.hdVoice // off is always possible
                 checked: eq.hdVoice
@@ -72,6 +74,10 @@ Page {
                 topPadding: Theme.paddingMedium
                 font.pixelSize: Theme.fontSizeSmall
                 text: eq.callRulesText
+            }
+            RestartSound {
+                eq: page.eq
+                offered: page.eq ? page.eq.callRulesText !== "" || page.eq.hdVoicePending && !page.eq.hdVoiceMissing && !page.eq.hdVoiceRefused : false
             }
         }
         VerticalScrollDecorator {}

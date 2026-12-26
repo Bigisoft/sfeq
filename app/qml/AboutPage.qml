@@ -2,6 +2,8 @@ import QtQuick 2.6
 import Sailfish.Silica 1.0
 
 Page {
+    id: page
+
     property var eq
 
     allowedOrientations: Orientation.Portrait
@@ -20,6 +22,10 @@ Page {
                 bottomPadding: Theme.paddingLarge
                 font.pixelSize: Theme.fontSizeSmall
                 text: eq.oldPluginText
+            }
+            RestartSound {
+                eq: page.eq
+                offered: page.eq ? page.eq.oldPluginText !== "" : false
             }
 
             PageText {

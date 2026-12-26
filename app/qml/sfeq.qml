@@ -22,6 +22,9 @@ ApplicationWindow {
     property bool serviceUp: false
     property bool unsupported: false
     property bool needsRestart: false
+    // how many restarts of the sound are left until all of the installed
+    // version is in use, 0: none would change anything
+    property int soundSteps: 0
     property bool oldPlugin: false
     property string callRules: ""
     // the phone's sound system did not accept the equalizer's stream as
@@ -130,8 +133,14 @@ ApplicationWindow {
         if (!eqLoaded)
             p.push(unsupported ? { "title": "Not supported", "error": true,
                                    "text": "This phone is not supported: the equalizer could not find the phone's sound output, so your sound stays unchanged." }
+                 : needsRestart && soundSteps > 0
+                                 ? { "title": "Not loaded yet", "error": true, "restart": true,
+                                    "text": "This phone's sound system has to read the equalizer's settings first, and does that only when it starts. Restart the sound; your settings are kept and apply from then on." }
+                 // the sound was restarted and it did not help
                  : needsRestart ? { "title": "Restart the phone once", "error": true,
                                     "text": "This phone's sound system has to read the equalizer's settings first, and does that only when it starts. Restart the phone once; your settings are kept and apply from then on." }
+                 : soundSteps > 0 ? { "title": "Not loaded yet", "error": true, "restart": true,
+                                    "text": "The equalizer is not loaded yet. If this stays, restart the sound." }
                                 : { "title": "Not loaded yet", "error": true,
                                     "text": "The equalizer is not loaded yet. If this stays, it starts with the next restart of the phone." })
         else if (compat)
@@ -145,13 +154,32 @@ ApplicationWindow {
         return p
     }
 
+    // The one note on the first page after an install or an update: what is
+    // still missing comes with a restart of the sound. Not beside a problem
+    // that asks for the same.
+    readonly property bool restartNote: loaded && (serviceUp || restartingSound) && soundSteps > 0 && (eqLoaded || needsRestart)
+                                        && btSilent.length === 0 && !soundAdvice
+    readonly property string restartNoteTitle: soundSteps > 1 ? "Two steps left: restart the sound twice" : "One step left: restart the sound"
+    readonly property string restartNoteText: restartingSound ? "Restarting the sound..."
+        : soundDevice ? "Disconnect " + soundDevice + " first, and connect it again afterwards."
+                      : "Music stops for a few seconds, the phone stays on."
+    // A connected Bluetooth device, "": none. Restarting the sound may leave it
+    // without its music channel, so the service refuses then. One that is
+    // silent is what the restart is for.
+    readonly property string soundDevice: {
+        if (btSilent.length > 0)
+            return ""
+        var l = outputs.filter(function (o) { return o.kind === "bluetooth" && (o.connected || o.linked) })
+        return l.length > 0 ? outputName(l[0].key) : btDev ? btDev.name || "the Bluetooth device" : ""
+    }
+
     // parts of an update the running sound system could not take
     readonly property string oldPluginText: serviceUp && eqLoaded && oldPlugin
-        ? "The equalizer keeps working with the version from before the update; the new one starts with the next restart of the phone." : ""
+        ? "The equalizer keeps working with the version from before the update; the new one starts when the sound is restarted." : ""
     readonly property string callRulesText: !serviceUp ? ""
-        : callRules === "missing" ? "The better sound for calls in Android apps (Discord, Teams, ...) starts with the next restart of the phone. Everything else works now."
-        : callRules === "old" ? "Calls in Android apps (Discord, Teams, ...) keep the sound setup from before the update until the next restart of the phone."
-        : callRules === "unknown" ? "Calls in Android apps (Discord, Teams, ...) may use an older sound setup until the next restart of the phone." : ""
+        : callRules === "missing" ? "The better sound for calls in Android apps (Discord, Teams, ...) starts when the sound is restarted. Everything else works now."
+        : callRules === "old" ? "Calls in Android apps (Discord, Teams, ...) keep the sound setup from before the update until the sound is restarted."
+        : callRules === "unknown" ? "Calls in Android apps (Discord, Teams, ...) may use an older sound setup until the sound is restarted." : ""
 
     DBusInterface {
         id: svc
@@ -201,6 +229,7 @@ ApplicationWindow {
             eqLoaded = s.active
             unsupported = s.unsupported === true
             needsRestart = s.restart === true
+            soundSteps = s.soundSteps || 0
             oldPlugin = s.oldPlugin === true
             callRules = s.callRules || ""
             compat = s.compat === true
@@ -232,6 +261,7 @@ ApplicationWindow {
             eqLoaded = s.active
             unsupported = s.unsupported === true
             needsRestart = s.restart === true
+            soundSteps = s.soundSteps || 0
             oldPlugin = s.oldPlugin === true
             callRules = s.callRules || ""
             compat = s.compat === true
@@ -467,18 +497,21 @@ ApplicationWindow {
         svc.typedCall("RestartSound", [{ "type": "s", "value": "app" }], function (no) {
             restartAsked = false
             restartRefused = no
-            if (no)
+            if (no) {
+                refusedTimer.restart()
                 return
+            }
             restartFrom = from
             restartingSound = true
             restartLimit.restart()
-        }, function () { restartAsked = false; restartRefused = "The sound could not be restarted." })
+        }, function () { restartAsked = false; restartRefused = "The sound could not be restarted."; refusedTimer.restart() })
     }
     // the equalizer's service is restarted too: until both run anew, and the
     // equalizer is loaded, its answers are not the real state yet. That a
     // device is still silent it says only after about ten seconds.
     function checkRestarted() {
-        if (!restartingSound || soundSince <= 0 || soundSince === restartFrom[0] || serviceSince === restartFrom[1] || !eqLoaded)
+        if (!restartingSound || soundSince <= 0 || soundSince === restartFrom[0] || serviceSince === restartFrom[1]
+                || !eqLoaded && !(needsRestart && soundSteps === 0)) // it did not help: say so
             return
         if (!restartSilent || onBluetooth || btSilent.length > 0 || Date.now() - serviceSince >= 15000)
             restartingSound = false
@@ -488,6 +521,11 @@ ApplicationWindow {
         repeat: true
         running: app.restartingSound
         onTriggered: app.refreshStatus()
+    }
+    Timer {
+        id: refusedTimer
+        interval: 20000
+        onTriggered: app.restartRefused = "" // the call may be over
     }
     Timer {
         id: restartLimit

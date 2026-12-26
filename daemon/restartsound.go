@@ -3,7 +3,7 @@ package main
 // "Restart sound": what helps when the sound service gets nothing through to
 // BlueZ any more (soundrun.go), without restarting the phone. It runs only
 // when the user taps it, in the app or in a notification, never during a
-// call or a recording. The steps are a unit of their own
+// call or a recording, nor while a Bluetooth device plays. The steps are a unit of their own
 // (config/sfeq-restart-sound.service), because this service is one of the
 // things restarted.
 //
@@ -32,9 +32,12 @@ type restartOps struct {
 	play      func(name string) error
 	sleep     func(time.Duration)
 	start     func() error
+	// the name of a Bluetooth device that is connected and has sound, "": none
+	bluetooth func() string
 }
 
 const (
+	restartWithDevice  = " is connected. Disconnect it first, then connect it again afterwards."
 	restartInCall      = "Not now: there is a call. Try again after it."
 	restartInRecording = "Not now: something is recording. Try again when it has ended."
 	restartNoAnswer    = "The sound system does not answer, so it is not known whether a call or a recording is running. Try again in a moment."
@@ -79,13 +82,26 @@ func restartRefusal(o restartOps) string {
 			return restartInRecording
 		}
 	}
+	// a device that is connected may be left without its music channel. One
+	// that has none already is what the restart is for.
+	if d := o.bluetooth(); d != "" {
+		return "Not now: " + d + restartWithDevice
+	}
 	return ""
+}
+
+// logged is a refusal without the name of a device.
+func logged(no string) string {
+	if strings.HasSuffix(no, restartWithDevice) {
+		return "a Bluetooth device is connected"
+	}
+	return no
 }
 
 // restartSound starts it and returns why not, "": it is on its way.
 func restartSound(o restartOps) string {
 	if no := restartRefusal(o); no != "" {
-		log.Printf("restart sound: refused: %s", no)
+		log.Printf("restart sound: refused: %s", logged(no))
 		return no
 	}
 	log.Printf("restart sound: asked for by the user")
@@ -107,7 +123,7 @@ func restartSound(o restartOps) string {
 				}
 			}
 		}
-		log.Printf("restart sound: refused: %s", no)
+		log.Printf("restart sound: refused: %s", logged(no))
 		return no
 	}
 	if err := o.start(); err != nil {
@@ -115,6 +131,31 @@ func restartSound(o restartOps) string {
 		return restartFailed
 	}
 	return ""
+}
+
+// playingDevice is for restartOps.bluetooth.
+func playingDevice(links []btLink, silent int) string {
+	if silent > 0 {
+		return ""
+	}
+	for _, l := range links {
+		if l.connected && l.music {
+			if l.name == "" {
+				return "a Bluetooth device"
+			}
+			return l.name
+		}
+	}
+	return ""
+}
+
+func livePlayingDevice() string {
+	links, err := liveBluez.links()
+	if err != nil {
+		return ""
+	}
+	silent, _ := silentDevices()
+	return playingDevice(links, len(silent))
 }
 
 // callState asks mce, which knows of calls on the modem.
@@ -148,6 +189,7 @@ func liveRestartOps() restartOps {
 		play:      func(n string) error { return mprisCall(n, "Play") },
 		sleep:     time.Sleep,
 		start:     startRestartUnit,
+		bluetooth: livePlayingDevice,
 	}
 }
 

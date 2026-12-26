@@ -502,7 +502,7 @@ func ensureSink() {
 		if len(mains) > 0 {
 			oldPlugin.Store(true)
 		} else if !needsRestart.Swap(true) {
-			log.Printf("the sound service does not know the policy rule yet and has none of its own that fits: the equalizer starts after a restart of the phone")
+			log.Printf("the sound service does not know the policy rule yet and has none of its own that fits: the equalizer starts after a restart of the sound")
 		}
 		return
 	}

@@ -92,7 +92,7 @@ BT = {"speaker": False, "bluetooth": True, "btDevice": SPEAKER, "output": SPK}
 class App:
     """The app as started with this state of the service."""
 
-    def __init__(self, conf=None, up=True, scale=1, **state):
+    def __init__(self, conf=None, up=True, scale=1, light=False, **state):
         messages.clear()
         self.view = v = QQuickView()
         e = v.engine()
@@ -104,11 +104,11 @@ class App:
         self.bus.setProperty("conf", conf or {})
         self.bus.setProperty("up", up)
         e.rootContext().setContextProperty("bus", self.bus)
-        self.make("import Sailfish.Silica 1.0\nimport QtQuick 2.6\nItem { Component.onCompleted: { Theme.fontFamily = '%s'; Theme.fontFamilyHeading = '%s'; Theme.textScale = %s } }"
-                  % (family(opt.font), family(opt.heading), scale))
+        self.make("import Sailfish.Silica 1.0\nimport QtQuick 2.6\nItem { Component.onCompleted: { Theme.fontFamily = '%s'; Theme.fontFamilyHeading = '%s'; Theme.textScale = %s; Theme.light = %s } }"
+                  % (family(opt.font), family(opt.heading), scale, str(light).lower()))
         self.stack = self.make("import Sailfish.Silica 1.0\nPageStack { }")
         e.rootContext().setContextProperty("pageStack", self.stack)
-        v.setColor(QColor("#2b2622"))
+        v.setColor(QColor("#e9e4da" if light else "#2b2622"))
         v.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
         v.resize(WIDTH, HEIGHT)
         v.setSource(QUrl.fromLocalFile(os.path.join(opt.qml, "sfeq.qml")))
@@ -225,7 +225,8 @@ def test_first_page_fits():
         "bluetooth": dict(BT, enhancer="music", width=35, bass=40, loudness=30),
         "everything": dict(BT, conf={"/apps/sfupdate/available/sfeq": "9.9.9"}, preset="rock", gains=[12] * 10, compat=True, appCall=True, enhancer="custom",
                            btSilent=[{"name": "Test Headphones", "working": True}]),
-        "restart": dict(active=False, restart=True), "unsupported": dict(active=False, unsupported=True), "notloaded": dict(active=False),
+        "restart": dict(active=False, restart=True), "restart again": dict(active=False, restart=True, soundSteps=1), "note": dict(soundSteps=1, conf={"/apps/sfupdate/available/sfeq": "9.9.9"}), "note two": dict(soundSteps=2),
+        "note bluetooth": dict(BT, soundSteps=1, enhancer="custom", gains=[12] * 10), "unsupported": dict(active=False, unsupported=True), "notloaded": dict(active=False),
         "off": dict(enabled=False), "silent": dict(btSilent=[{"addr": BUDS, "name": "Test Headphones", "working": False}]), "warning": dict(BT, compat=True), "advice": dict(soundAdvice=True), "service": dict(up=False),
     }.items():
         a = App(**kw)
@@ -238,14 +239,14 @@ def test_first_page_fits():
 
 def test_nothing_moves():
     a = App()
-    before = [i for i in a.column().childItems() if i.objectName() != "updateNotice"]
+    before = [i for i in a.column().childItems() if i.objectName() not in ("updateNotice", "restartNote")]
     places = lambda: [(round(i.y()), round(i.height())) for i in before]
     was = places()
 
     def look(why):
         assert places() == was, "moved: " + why
     for why, change in [("problem", dict(compat=True)), ("no sound", dict(btSilent=[{"name": "Test", "working": True}])), ("sound restart", dict(soundAdvice=True)),
-                        ("call", dict(appCall=True)), ("not loaded", dict(active=False)), ("restart", dict(restart=True))]:
+                        ("call", dict(appCall=True)), ("not loaded", dict(active=False)), ("restart", dict(restart=True)), ("note", dict(soundSteps=2))]:
         a.service(**change)
         look(why)
     # a Bluetooth device brings the row for its quality, and moves only what is below
@@ -286,7 +287,9 @@ def test_status_line():
         (dict(compat=True), "Paused on this phone", "The equalizer is paused on this phone: its sound"),
         (dict(active=False, unsupported=True), "Not supported", "This phone is not supported: the equalizer"),
         (dict(active=False, restart=True), "Restart the phone once", "This phone's sound system has to read"),
-        (dict(active=False), "Not loaded yet", "The equalizer is not loaded yet. If this stays"),
+        (dict(active=False, restart=True, soundSteps=1), "Not loaded yet", "This phone's sound system has to read the equalizer's settings first, and does that only when it starts. Restart the sound;"),
+        (dict(active=False), "Not loaded yet", "The equalizer is not loaded yet. If this stays, it starts with the next restart of the phone"),
+        (dict(active=False, soundSteps=1), "Not loaded yet", "The equalizer is not loaded yet. If this stays, restart the sound."),
         (dict(btSilent=[dict(silent[0], working=True, waiting=True)]), ": no sound", "Waiting for another Bluetooth connection, then Test Headphones connects again. This can take two minutes."),
         (dict(btSilent=silent), ": no sound", "Test Headphones is connected, but its music channel does not work: no sound can go to it. Music plays on the phone's speaker instead."),
     ]:
@@ -793,6 +796,98 @@ def test_restart_advice():
     a.clean()
 
 
+def test_restart_note():
+    title, text = "One step left: restart the sound", "Music stops for a few seconds, the phone stays on."
+    # nothing left, or it would not help, or something else asks for it already
+    silent = [{"addr": BUDS, "name": "Test Earbuds", "working": False}]
+    for kw in ({}, dict(soundSteps=0, restart=True, active=False), dict(soundSteps=1, soundAdvice=True), dict(soundSteps=1, btSilent=silent),
+               dict(soundSteps=1, up=False), dict(soundSteps=1, active=False)):
+        a = App(**kw)
+        assert not shown(a, "restartNote"), kw
+        a.clean()
+    # it wins over the update, which comes back after it
+    a = App(soundSteps=1, soundSince=1000, serviceSince=2000, conf={"/apps/sfupdate/available/sfeq": "9.9.9"})
+    assert shown(a, "restartNote") and not shown(a, "updateNotice") and title in a.texts() and text in a.texts()
+    assert a.item("statusText").property("text") == "Playing on Phone speaker"
+    assert a.calls("RestartSound") == [], "only after a tap"
+    a.bus.setProperty("refusal", "The sound system does not answer, so it is not known whether a call or a recording is running. Try again in a moment.")
+    a.tap(a.item("noteButton"))
+    assert a.calls("RestartSound") == [["app"]] and shown(a, "noteRefused") and title not in a.texts() and not a.js("restartingSound")
+    print("   refused, the first page needs %d of %d" % (a.need(), HEIGHT))
+    assert a.need() <= HEIGHT
+    a.shot("note-refused")
+    a.js("refusedTimer.triggered()")
+    assert title in a.texts() and not shown(a, "noteRefused")
+    a.bus.setProperty("refusal", "")
+    a.tap(a.item("noteButton"))
+    assert a.js("restartingSound") and "Restarting the sound..." in a.texts() and not a.item("noteButton").property("enabled")
+    a.shot("note-running")
+    a.service(soundSteps=0, soundSince=3000, serviceSince=4000)
+    assert not a.js("restartingSound") and not shown(a, "restartNote") and shown(a, "updateNotice")
+    # it comes back only when it is needed again
+    a.service(soundSteps=1)
+    assert shown(a, "restartNote")
+    a.clean()
+    # a fresh install takes two
+    a = App(soundSteps=2)
+    assert "Two steps left: restart the sound twice" in a.texts() and text in a.texts()
+    a.clean()
+    # a connected device first: the service would refuse
+    for kw in (BT, dict(outputs=OUTPUTS[:3] + [dict(OUTPUTS[3], linked=True)])):
+        a = App(soundSteps=1, **kw)
+        assert shown(a, "restartNote") and not shown(a, "noteButton")
+        assert "Disconnect Test Speaker first, and connect it again afterwards." in a.texts(), a.texts()
+        a.clean()
+    a = App(soundSteps=1, **dict(BT, btDevice=dict(SPEAKER, name="A Very Long Device Name " * 5), outputs=[]))
+    assert a.need() <= HEIGHT
+    a.clean()
+    # the equalizer cannot be loaded before: header, page and note agree
+    a = App(active=False, restart=True, soundSteps=1, soundSince=1000, serviceSince=2000)
+    assert shown(a, "restartNote")
+    a.tap(a.item("status"))
+    assert shown(a, "restartSound")
+    a.shot("note-problem-page")
+    a.tap(a.item("restartSound"))
+    # it did not help: not again, but what is left
+    a.service(soundSteps=0, soundSince=3000, serviceSince=4000)
+    assert not a.js("restartingSound") and not shown(a, "restartSound") and "Restart the phone once" in a.texts()
+    a.pop()
+    assert not shown(a, "restartNote")
+    a.clean()
+
+
+def test_note_pictures():
+    more = {"/apps/sfupdate/available/sfeq": "9.9.9"}
+    for light in (False, True):
+        for name, kw in {"one": dict(soundSteps=1, conf=more), "two": dict(soundSteps=2), "device": dict(BT, soundSteps=1),
+                         "not-loaded": dict(active=False, restart=True, soundSteps=1), "done": {}}.items():
+            a = App(light=light, preset="rock", gains=[4, 3, 2, 0, -1, -1, 1, 2, 3, 4], **kw)
+            a.shot("note-%s-%s" % (name, "light" if light else "dark"))
+            a.clean()
+
+
+def test_restart_on_other_pages():
+    for page, kw in (("AboutPage.qml", dict(oldPlugin=True)), ("CallsPage.qml", dict(hdVoicePending=True)), ("CallsPage.qml", dict(callRules="old"))):
+        a = App(**kw)
+        a.js("openPage('%s')" % page)
+        wait(40)
+        assert shown(a, "restartSound") and any("sound is restarted" in t or "Restart the sound to" in t for t in a.texts() + [i.property("description") or "" for i in a.items()]), page
+        a.shot("restart-%s-%s" % (page[:-4].lower(), list(kw)[0].lower()))
+        a.service(**{list(kw)[0]: False})
+        assert not shown(a, "restartSound"), page
+        a.clean()
+    a = App(hdVoicePending=True, hdVoiceMissing=True)
+    a.js("openPage('CallsPage.qml')")
+    wait(40)
+    assert not shown(a, "restartSound")
+    # a device that plays goes first
+    a = App(oldPlugin=True, **BT)
+    a.js("openPage('AboutPage.qml')")
+    wait(40)
+    assert any("First disconnect Test Speaker" in t for t in a.texts())
+    a.clean()
+
+
 def test_device_that_is_not_connected():
     a = App()
     open_device(a, "Test Earbuds")
@@ -887,7 +982,7 @@ def test_calls_page():
     assert a.sent()["hdVoice"] is True
     a.service(appCall=False, hdVoicePending=True)
     assert not s.isVisible()
-    assert a.with_prop("text", "Bluetooth HD voice").property("description").endswith(" Restart the phone to apply the change.")
+    assert a.with_prop("text", "Bluetooth HD voice").property("description").endswith(" Restart the sound to apply the change.")
     a.service(hdVoice=True, hdVoicePending=False, hdVoiceMissing=True)
     hd = a.with_prop("text", "Bluetooth HD voice")
     assert hd.property("description").endswith(" Not available on this phone.") and hd.property("enabled")

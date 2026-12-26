@@ -78,7 +78,7 @@ var (
 	// no usable output on this device: the equalizer cannot be loaded
 	unsupported atomic.Bool
 	// the running sound service has no policy rule the equalizer can use: it
-	// starts at the next restart of the phone
+	// starts at the next restart of the sound
 	needsRestart atomic.Bool
 )
 
@@ -199,6 +199,7 @@ func (api) State() (string, *dbus.Error) {
 	silent, linked := silentDevices()
 	cm, cg := compatState()
 	rules := callRulesState()
+	steps := soundSteps(active)
 	since := int64(0)
 	if t := soundServiceStart(); !t.IsZero() {
 		since = t.UnixMilli()
@@ -227,7 +228,7 @@ func (api) State() (string, *dbus.Error) {
 		Speaker   bool          `json:"speaker"`   // the phone's loudspeaker is the output (speaker protection always applies)
 		Bluetooth bool          `json:"bluetooth"` // a Bluetooth device is the output (Bluetooth protection applies unless turned off)
 		// HD voice was switched on or off since the sound service started:
-		// takes effect after a restart of the phone
+		// takes effect after a restart of the sound
 		HDVoicePending bool `json:"hdVoicePending"`
 		// HD voice is on but the audio chip refused bt_wbs: stays narrowband
 		HDVoiceRefused bool `json:"hdVoiceRefused"`
@@ -235,8 +236,11 @@ func (api) State() (string, *dbus.Error) {
 		HDVoiceMissing bool `json:"hdVoiceMissing"`
 		// no usable output on this device: the equalizer cannot work here
 		Unsupported bool `json:"unsupported"`
-		// nothing could be loaded into the running sound service: restart the phone
+		// nothing could be loaded into the running sound service
 		Restart bool `json:"restart"`
+		// how many restarts of the sound are left until everything of the
+		// installed version is in use, 0: none would change anything (waiting.go)
+		SoundSteps int `json:"soundSteps"`
 		// an app call (Discord, ...) is running; the music level for app
 		// calls, 0..100 % of the normal music volume
 		AppCall        bool `json:"appCall"`
@@ -262,7 +266,7 @@ func (api) State() (string, *dbus.Error) {
 		ServiceSince int64 `json:"serviceSince"`
 		// a restart of the sound is advised (soundrun.go)
 		SoundAdvice bool `json:"soundAdvice"`
-	}{top, outs.active, states, active, kind == outSpeaker, isBtKey(kind), hdPending, cur.HDVoice && !flag && !msbc && hdRefused.Load(), hdNone, unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules, since, serviceSince.UnixMilli(), soundCalls.advised()}
+	}{top, outs.active, states, active, kind == outSpeaker, isBtKey(kind), hdPending, cur.HDVoice && !flag && !msbc && hdRefused.Load(), hdNone, unsupported.Load(), needsRestart.Load(), steps, appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules, since, serviceSince.UnixMilli(), soundCalls.advised()}
 	b, _ := json.Marshal(st)
 	return string(b), nil
 }

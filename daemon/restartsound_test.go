@@ -10,10 +10,11 @@ import (
 )
 
 type fakeRestart struct {
-	out map[string]string
-	mce string
-	log []string
-	err error
+	out    map[string]string
+	mce    string
+	log    []string
+	err    error
+	device string
 }
 
 func newFakeRestart() *fakeRestart {
@@ -40,11 +41,12 @@ func (f *fakeRestart) ops() restartOps {
 			}
 			return f.mce, nil
 		},
-		playing: func() []string { return []string{"a", "b"} },
-		pause:   func(n string) error { f.log = append(f.log, "pause "+n); return nil },
-		play:    func(n string) error { f.log = append(f.log, "play "+n); return nil },
-		sleep:   func(time.Duration) {},
-		start:   func() error { f.log = append(f.log, "start"); return f.err },
+		playing:   func() []string { return []string{"a", "b"} },
+		pause:     func(n string) error { f.log = append(f.log, "pause "+n); return nil },
+		play:      func(n string) error { f.log = append(f.log, "play "+n); return nil },
+		sleep:     func(time.Duration) {},
+		start:     func() error { f.log = append(f.log, "start"); return f.err },
+		bluetooth: func() string { return f.device },
 	}
 }
 
@@ -87,6 +89,7 @@ func TestRestartSoundRefused(t *testing.T) {
 		}, "recording"},
 		"only a paused one":          {func(f *fakeRestart) { f.out["list source-outputs"] = "Source Output #5\n\tCorked: yes\n" }, ""},
 		"no answer about recordings": {func(f *fakeRestart) { delete(f.out, "list source-outputs") }, "answer"},
+		"a device is connected":      {func(f *fakeRestart) { f.device = "Test Speaker" }, "Test Speaker is connected"},
 		"mce gone, all quiet":        {func(f *fakeRestart) { f.mce = "" }, ""},
 	} {
 		f := newFakeRestart()
@@ -145,5 +148,28 @@ func TestRestartSoundUnit(t *testing.T) {
 	}
 	if strings.Contains(string(b), "[Install]") {
 		t.Error("it must never start by itself")
+	}
+}
+
+// The restart is what helps a device without sound, so that one is no reason
+// against it.
+func TestPlayingDevice(t *testing.T) {
+	links := []btLink{{name: "Watch", connected: true}, {name: "Away", music: true}, {name: "Test Speaker", connected: true, music: true}}
+	for name, c := range map[string]struct {
+		links  []btLink
+		silent int
+		want   string
+	}{
+		"plays":          {links, 0, "Test Speaker"},
+		"one is silent":  {links, 1, ""},
+		"none for music": {links[:2], 0, ""},
+		"no name":        {[]btLink{{connected: true, music: true}}, 0, "a Bluetooth device"},
+	} {
+		if got := playingDevice(c.links, c.silent); got != c.want {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	if s := logged("Not now: Test Speaker" + restartWithDevice); strings.Contains(s, "Test Speaker") {
+		t.Errorf("the log has the name: %s", s)
 	}
 }

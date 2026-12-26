@@ -311,13 +311,67 @@ Page {
                 onClicked: eq.openPage("FineTuningPage.qml")
             }
 
-            // last, so it moves nothing when it comes or goes
+            // One note at a time, and last, so that it moves nothing when it
+            // comes or goes. What is installed comes before what could be.
+            Item {
+                objectName: "restartNote"
+                width: parent.width
+                height: noteColumn.height + 2 * Theme.paddingSmall
+                visible: eq.restartNote
+                Rectangle { anchors.fill: parent; color: Theme.rgba(Theme.highlightBackgroundColor, 0.25) }
+                Column {
+                    id: noteColumn
+                    x: Theme.horizontalPageMargin
+                    y: Theme.paddingSmall
+                    width: parent.width - 2 * x
+                    Label {
+                        width: parent.width
+                        visible: !refusal.visible
+                        truncationMode: TruncationMode.Fade
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: Theme.highlightColor
+                        text: eq.restartNoteTitle
+                    }
+                    Label {
+                        width: parent.width
+                        visible: !refusal.visible
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        color: Theme.primaryColor
+                        text: eq.restartNoteText
+                    }
+                    Label {
+                        id: refusal
+                        objectName: "noteRefused"
+                        width: parent.width
+                        visible: text !== ""
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        color: Theme.primaryColor
+                        text: eq.restartRefused
+                    }
+                    // with a device connected the service refuses, and its row
+                    // above takes the room
+                    Item { width: 1; height: Theme.paddingSmall; visible: noteButton.visible }
+                    Button {
+                        id: noteButton
+                        objectName: "noteButton"
+                        visible: !eq.soundDevice
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: "Restart sound"
+                        enabled: !eq.restartingSound && !eq.restartAsked
+                        onClicked: eq.restartSound()
+                    }
+                }
+            }
             BackgroundItem {
                 id: updateNotice
                 objectName: "updateNotice"
                 width: parent.width
                 height: updateLabel.height + 2 * Theme.paddingSmall
-                visible: eq.newVersion !== ""
+                visible: eq.newVersion !== "" && !eq.restartNote
                 onClicked: Qt.openUrlExternally("https://github.com/Bigisoft/sfeq/releases/latest")
                 Rectangle { anchors.fill: parent; color: Theme.rgba(Theme.highlightBackgroundColor, 0.25) }
                 Label {

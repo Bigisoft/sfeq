@@ -192,13 +192,16 @@ func startFileWorks(modules string, sk []sinkInfo) bool {
 // next start, its own stream must be left alone, and our start file must have
 // worked on this phone.
 func routeWanted(st routeState) bool {
+	return startFileWorks(st.modules, parseSinks(st.sinks)) && routeFits(st, true)
+}
+
+// routeFits is that without the start file; and without the equalizer, when it
+// is not loaded yet.
+func routeFits(st routeState, loaded bool) bool {
 	if st.want == "" || st.failed || st.compat {
 		return false
 	}
 	sk := parseSinks(st.sinks)
-	if !startFileWorks(st.modules, sk) {
-		return false
-	}
 	out := ""
 	for _, s := range sinkProps(st.sinks) {
 		if st.out.Fits(s.name, s.props) {
@@ -210,6 +213,9 @@ func routeWanted(st routeState) bool {
 		return false
 	}
 	mains := mainEqs(sk)
+	if !loaded && len(mains) == 0 {
+		return true
+	}
 	mains = slices.DeleteFunc(mains, func(s sinkInfo) bool { return s.master != out })
 	name, bad := chooseEq(mains, st.ins, nil)
 	return name != "" && bad == ""
@@ -278,15 +284,18 @@ func askRoute() {
 	failed := func(rule string) bool { return strings.TrimSpace(string(was)) == ruleSum(rule) }
 	have, err := os.ReadFile(routePaths.File)
 	there := err == nil
-	if len(mainEqs(parseSinks(out))) == 0 && !(there && failed(string(have))) {
+	want, m, err := routeWant()
+	st := routeState{want: want, out: m, sinks: out, ins: parseInputs(insOut), startsOn: argOf(startArgs(), "sink_master"),
+		failed: want != "" && failed(want), compat: compat.Load(), modules: mods}
+	_, noHelper := os.Stat(hdAskDir)
+	sk := parseSinks(out)
+	ruleLater.Store(noHelper == nil && !startFileWorks(mods, sk) && routeFits(st, false))
+	if len(mainEqs(sk)) == 0 && !(there && failed(string(have))) {
 		return // nothing is known yet
 	}
-	want, m, err := routeWant()
 	if err != nil {
 		log.Printf("no rule for where music starts: %v", err)
 	}
-	st := routeState{want: want, out: m, sinks: out, ins: parseInputs(insOut), startsOn: argOf(startArgs(), "sink_master"),
-		failed: want != "" && failed(want), compat: compat.Load(), modules: mods}
 	switch {
 	case routeWanted(st):
 		if there && string(have) == want {
