@@ -22,9 +22,12 @@ Sailfish OS has no equalizer. This adds one for everything you listen to, in Sai
 - **Everything for every day on one page without scrolling**: the curve, the presets and the enhancer modes. The enhancer's sliders, devices, calls and fine tuning (preamp and one slider per band) have their own pages; their rows show what is set. If something is wrong, the line under "Equalizer" at the top says so; tap it for the details.
 - The app cover shows the preset and a mini curve, with an on/off button.
 
-## Screenshot
+## Screenshots
 
-<img src="docs/equalizer.jpg" width="260" alt="Equalizer with the response curve, presets and sound enhancer">
+<img src="docs/first-page.png" width="240" alt="First page: the curve, the presets, the enhancer modes and the rows for devices, calls and fine tuning"> <img src="docs/devices.png" width="240" alt="Devices: every output with its own sound, battery level and Bluetooth quality"> <img src="docs/device-page.png" width="240" alt="Page of a Bluetooth device: preset, enhancer, Bluetooth quality and protection">
+
+<img src="docs/sound-enhancer.png" width="240" alt="Sound enhancer: stereo width, bass enhancement and loudness"> <img src="docs/fine-tuning.png" width="240" alt="Fine tuning: preamp and one slider for each band">
+
 ## Install
 
 1. On your Jolla phone, allow apps from outside the Jolla Store: **Settings > Security > Untrusted software** and turn it on.
