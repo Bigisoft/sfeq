@@ -215,6 +215,8 @@ func watchdog() {
 	for _, n := range bad {
 		log.Printf("watchdog: the stream of %s is stopped while music plays through it: moving the music back to the output", n)
 		pausedEq[n] = true
+		publishPaused()
+		go checkOutput()
 	}
 	releaseFrom(sk, ins, bad)
 }

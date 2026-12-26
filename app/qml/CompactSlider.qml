@@ -9,6 +9,10 @@ Item {
     property string label
     property real level: 0         // dB, as set
     signal moved(real db)
+    // what the level belongs to: a drag that began on another one ends there
+    property string owner
+    property var held: null
+    function move(db) { if (held === null || held === owner) moved(db) }
 
     width: parent ? parent.width : 0
     height: Theme.itemSizeSmall
@@ -38,8 +42,16 @@ Item {
         // a plain value binding is lost after a drag; this one also follows
         // presets, the curve, the headroom tip and Reset afterwards
         Binding on value { value: root.level; when: !slider.down }
-        onValueChanged: if (down) root.moved(value)
-        onDownChanged: if (!down && value !== root.level) root.moved(value)
+        onValueChanged: if (down) root.move(value)
+        onDownChanged: {
+            if (down) {
+                root.held = root.owner
+                return
+            }
+            if (value !== root.level)
+                root.move(value)
+            root.held = null
+        }
     }
     Label {
         id: valueText

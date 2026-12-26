@@ -71,7 +71,7 @@ func TestUpdateKeepsTheSoundEverywhere(t *testing.T) {
 
 func TestEachOutputKeepsItsOwn(t *testing.T) {
 	useTempSettings(t, rock())
-	setOutputs(outputs{phone: outSpeaker, active: soundcore, bt: map[string]int{soundcore: 1}})
+	setOutputs(outputs{phone: outSpeaker, active: soundcore, bt: map[string]int{soundcore: 1}}, false)
 	if e := (api{}).Set(`{"enabled":true,"output":"` + soundcore + `","preset":"bass","gains":[9,0,0,0,0,0,0,0,0,0]}`); e != nil {
 		t.Fatal(e)
 	}
@@ -83,7 +83,7 @@ func TestEachOutputKeepsItsOwn(t *testing.T) {
 		t.Errorf("Bluetooth file: %v", bt)
 	}
 	// an edit that arrives after the output changed belongs to the old one
-	setOutputs(outputs{phone: outSpeaker, active: outSpeaker})
+	setOutputs(outputs{phone: outSpeaker, active: outSpeaker}, false)
 	if cur.Preset != "rock" {
 		t.Errorf("the speaker plays %q", cur.Preset)
 	}
@@ -107,7 +107,7 @@ func TestEachOutputKeepsItsOwn(t *testing.T) {
 
 func TestNewDevice(t *testing.T) {
 	useTempSettings(t, rock())
-	setOutputs(outputs{phone: outSpeaker, active: buds2, bt: map[string]int{buds2: btNoEq}})
+	setOutputs(outputs{phone: outSpeaker, active: buds2, bt: map[string]int{buds2: btNoEq}}, false)
 	n := cur.Sounds[buds2]
 	if n.Preset != "rock" || n.Bass != 40 {
 		t.Errorf("starts with the sound in use: %+v", n)
@@ -121,7 +121,7 @@ func TestNewDevice(t *testing.T) {
 	if e := (api{}).ForgetSound(buds2); e == nil {
 		t.Error("forgot a connected device")
 	}
-	setOutputs(outputs{phone: outSpeaker, active: outSpeaker})
+	setOutputs(outputs{phone: outSpeaker, active: outSpeaker}, false)
 	for _, k := range []string{outSpeaker, outWired, "nothing"} {
 		if e := (api{}).ForgetSound(k); e == nil {
 			t.Errorf("forgot %s", k)
@@ -169,12 +169,12 @@ func TestSharedFileOfAnOlderEqualizer(t *testing.T) {
 	if e := (api{}).SetSound(soundcore, `{"gains":[9],"noBtProtect":false}`); e != nil {
 		t.Fatal(e)
 	}
-	setOutputs(outputs{phone: outSpeaker, active: soundcore, bt: map[string]int{soundcore: btShared}})
+	setOutputs(outputs{phone: outSpeaker, active: soundcore, bt: map[string]int{soundcore: btShared}}, false)
 	if v := readBands(t, bandsPath); v[2] != 9 || v[15] != 0 || v[16] != 1 {
 		t.Errorf("an equalizer without its own file: %v", v)
 	}
 	// nothing plays through an equalizer on it yet: the phone's
-	setOutputs(outputs{phone: outWired, active: soundcore, bt: map[string]int{soundcore: btNoEq}})
+	setOutputs(outputs{phone: outWired, active: soundcore, bt: map[string]int{soundcore: btNoEq}}, false)
 	if v := readBands(t, bandsPath); v[2] != 5 || v[15] != 0 || v[16] != 0 || v[18] != 2 {
 		t.Errorf("the phone's: %v", v)
 	}
@@ -182,7 +182,7 @@ func TestSharedFileOfAnOlderEqualizer(t *testing.T) {
 
 func TestSlotIsReadyBeforeTheEqualizer(t *testing.T) {
 	useTempSettings(t, rock())
-	setOutputs(outputs{phone: outSpeaker, active: soundcore, bt: map[string]int{soundcore: 1}})
+	setOutputs(outputs{phone: outSpeaker, active: soundcore, bt: map[string]int{soundcore: 1}}, false)
 	if e := (api{}).SetSound(soundcore, `{"gains":[9]}`); e != nil {
 		t.Fatal(e)
 	}
@@ -234,8 +234,18 @@ Sink #8
 
 func TestReadOutputs(t *testing.T) {
 	sk := parseSinks(btSinks)
-	if got, want := btOutputs(sk), (map[string]int{soundcore: 2, buds2: btNoEq}); !reflect.DeepEqual(got, want) {
+	if got, want := btOutputs(sk, nil), (map[string]int{soundcore: 2, buds2: btNoEq}); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
+	}
+	// left out after a stall: the older one that shares the file plays
+	if got := btOutputs(sk, map[string]bool{btPrefix + "00_11_22_AA_BB_CC_r12ab": true})[soundcore]; got != btShared {
+		t.Errorf("with the new one left out: %d", got)
+	}
+	// two devices in one pass
+	first := []sinkInfo{{name: "bluez_sink.00_11_22_AA_BB_CC.a2dp_sink"}, {name: "bluez_sink.00_11_22_DD_EE_FF.a2dp_sink"}}
+	a := freeSlot(first, soundcore)
+	if b := freeSlot(withLoaded(first, btPrefix+"00_11_22_AA_BB_CC", a), buds2); a != 1 || b != 2 {
+		t.Errorf("two devices got slots %d and %d", a, b)
 	}
 	if n := freeSlot(sk, soundcore); n != 2 {
 		t.Errorf("the device has slot 2 already, got %d", n)
@@ -297,7 +307,7 @@ func TestPickActive(t *testing.T) {
 
 func TestOutputsInState(t *testing.T) {
 	useTempSettings(t, rock())
-	setOutputs(outputs{phone: outWired, active: soundcore, bt: map[string]int{soundcore: 1}})
+	setOutputs(outputs{phone: outWired, active: soundcore, bt: map[string]int{soundcore: 1}}, false)
 	st := apiState(t)
 	bt := st[soundcore].(map[string]any)
 	if len(st) != 3 || bt["name"] != "SoundCore 2" || bt["kind"] != "bluetooth" || bt["connected"] != true || bt["preset"] != "rock" {
@@ -308,5 +318,20 @@ func TestOutputsInState(t *testing.T) {
 	masked = maskDiag(masked)
 	if len(names) == 0 || strings.Contains(masked, "SoundCore") || strings.Contains(masked, "BB:CC") {
 		t.Errorf("the diagnostic report would carry: %s", masked)
+	}
+}
+
+func TestSpeakerFlagWhileUnknown(t *testing.T) {
+	useTempSettings(t, rock())
+	setOutputs(outputs{phone: outWired, active: outWired}, false)
+	if err := writeSpeakerFlag(); err != nil {
+		t.Fatal(err)
+	}
+	if v := readBands(t, bandsPath); v[15] != 1 {
+		t.Errorf("not protected: %v", v)
+	}
+	setOutputs(outputs{phone: outWired, active: outWired}, true) // still wired
+	if v := readBands(t, bandsPath); v[15] != 0 {
+		t.Errorf("wired headphones stay filtered: %v", v)
 	}
 }

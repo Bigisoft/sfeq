@@ -152,6 +152,7 @@ Page {
                 width: parent.width - 2 * x
                 height: Math.round(width * 0.62)
                 gains: eq.gains
+                owner: eq.output
                 preamp: eq.preamp
                 active: eq.eqOn
                 interactive: eq.eqOn

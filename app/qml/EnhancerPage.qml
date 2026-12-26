@@ -51,8 +51,19 @@ Page {
                     // also follows presets and enhancer modes afterwards
                     Binding on value { value: eq[modelData[1]]; when: !enhSlider.down }
                     valueText: Math.round(value) + "%"
-                    onValueChanged: if (down) eq.setEnhance(index, value)
-                    onDownChanged: if (!down && value !== eq[modelData[1]]) eq.setEnhance(index, value)
+                    // a drag that began on another output ends there
+                    property var held: null
+                    function move() { if (held === null || held === eq.output) eq.setEnhance(index, value) }
+                    onValueChanged: if (down) move()
+                    onDownChanged: {
+                        if (down) {
+                            held = eq.output
+                            return
+                        }
+                        if (value !== eq[modelData[1]])
+                            move()
+                        held = null
+                    }
                 }
             }
         }

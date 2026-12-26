@@ -494,6 +494,38 @@ def test_output_changes():
     a.clean()
 
 
+def test_output_changes_during_a_drag():
+    """The finger stays down while the headphones connect."""
+    for row, find in [("fineRow", lambda a: [i for i in a.items() if i.metaObject().indexOfProperty("level") >= 0][3]),
+                      ("adjust", lambda a: a.with_prop("label", "Bass enhancement")),
+                      (None, lambda a: next(i for i in a.items() if i.metaObject().indexOfProperty("dragBand") >= 0))]:
+        a = App(preset="rock")
+        if row:
+            a.tap(a.item(row))
+        it = find(a)
+        p = it.mapToScene(it.boundingRect().topLeft())
+        at = lambda x, y: QPoint(int(p.x() + it.width() * x), int(p.y() + it.height() * y))
+        L, n = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+        QTest.mousePress(a.view, L, n, at(.5, .5))
+        QTest.mouseMove(a.view, at(.6, .3))
+        QTest.mouseMove(a.view, at(.62, .25))
+        assert a.sent()["output"] == "speaker", row
+        before = len(a.calls("Set"))
+        a.service(**dict(BT, preset="vocal", gains=[1] * 10, custom=[9] * 10, bass=10))
+        QTest.mouseMove(a.view, at(.7, .2))
+        QTest.mouseRelease(a.view, L, n, at(.7, .2))
+        wait(200)
+        assert len(a.calls("Set")) == before and a.js("preset") == "vocal" and a.js("bass") == 10, row
+        # the next one is for the new output
+        QTest.mousePress(a.view, L, n, at(.5, .5))
+        QTest.mouseMove(a.view, at(.6, .3))
+        QTest.mouseMove(a.view, at(.3, .2))
+        QTest.mouseRelease(a.view, L, n, at(.3, .2))
+        assert len(a.calls("Set")) == before + 1 or a.sent()["output"] == SPK, row
+        assert a.sent()["output"] == SPK, row
+        a.clean()
+
+
 def test_calls_page():
     a = App(appCall=True, callRules="old")
     a.tap(a.item("callsRow"))

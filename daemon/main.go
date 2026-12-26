@@ -419,6 +419,7 @@ var routeMu sync.Mutex
 func route() {
 	routeMu.Lock()
 	defer routeMu.Unlock()
+	defer publishPaused()
 	mu.Lock()
 	enabled := cur.Enabled
 	mu.Unlock()
@@ -478,8 +479,13 @@ func route() {
 		if holdBtEq(s.name) {
 			continue
 		}
-		if n := liveName(base, sk); n != "" && !pausedEq[n] && loadBtEq(s.name, n, sk) {
+		if n := liveName(base, sk); n != "" && !pausedEq[n] {
+			slot := freeSlot(sk, btKeyOf(s.name))
+			if slot, ok = loadBtEq(s.name, n, slot); !ok {
+				continue
+			}
 			loaded = true
+			sk = withLoaded(sk, n, slot) // the next device must not get its slot
 			if len(older) > 0 || waited {
 				tracker.reset() // the streams already there move over too
 			}
@@ -593,20 +599,19 @@ func holdBtEq(sink string) bool {
 var failedBt = map[string]bool{}
 
 // loadBtEq loads an equalizer instance on a Bluetooth sink, with a stream
-// name the running sound service is known to keep in the group "internal".
-func loadBtEq(bt, name string, sk []sinkInfo) bool {
+// name the running sound service is known to keep in the group "internal", and
+// tells which slot it got.
+func loadBtEq(bt, name string, slot int) (int, bool) {
 	if failedBt[bt] {
-		return false
+		return 0, false
 	}
 	id, ok, _ := liveIdentity()
 	if !ok {
-		return false
+		return 0, false
 	}
-	key := btKeyOf(bt)
-	slot := freeSlot(sk, key)
 	if slot > 0 {
 		// its sound has to be there before its first sample
-		if err := prepareSlot(slot, key); err != nil {
+		if err := prepareSlot(slot, btKeyOf(bt)); err != nil {
 			log.Printf("bands: %v", err)
 			slot = 0
 		}
@@ -614,10 +619,10 @@ func loadBtEq(bt, name string, sk []sinkInfo) bool {
 	if err := loadEq(name, bt, "Equalizer_(Bluetooth)", slot, id); err != nil {
 		log.Printf("load equalizer on %s: %v", bt, err)
 		failedBt[bt] = true
-		return false
+		return 0, false
 	}
 	log.Printf("equalizer loaded on %s (plugin %s)", bt, pluginRev)
-	return true
+	return slot, true
 }
 
 // soundState reads the sinks and streams.
@@ -829,7 +834,11 @@ func main() {
 	if err == nil {
 		err = json.Unmarshal(b, &cur)
 		if err != nil {
-			log.Printf("settings: %v", err)
+			// kept for a look: the next save writes a new one
+			log.Printf("settings: %v (kept as %s.bad)", err, filepath.Base(settingsPath))
+			if err := os.Rename(settingsPath, settingsPath+".bad"); err != nil {
+				log.Printf("settings: %v", err)
+			}
 		}
 	}
 	m, changed := migrateBtDevices(cur.BtDevices)

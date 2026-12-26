@@ -23,6 +23,7 @@ import (
 	"errors"
 	"hash/fnv"
 	"log"
+	"maps"
 	"math"
 	"os"
 	"regexp"
@@ -31,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -185,8 +187,29 @@ func slotOf(s sinkInfo) int {
 	return n
 }
 
-// btOutputs finds the connected Bluetooth devices among the sinks.
-func btOutputs(sk []sinkInfo) map[string]int {
+// withLoaded adds an equalizer that was just loaded to an older look at the
+// sinks.
+func withLoaded(sk []sinkInfo, name string, slot int) []sinkInfo {
+	s := sinkInfo{name: name}
+	if slot > 0 {
+		s.label = slotLabel + strconv.Itoa(slot)
+	}
+	return append(slices.Clone(sk), s)
+}
+
+// leftOut is a copy of pausedEq for looks that do not wait for the routing.
+var leftOut atomic.Pointer[map[string]bool]
+
+// publishPaused; routeMu is held.
+func publishPaused() {
+	m := maps.Clone(pausedEq)
+	leftOut.Store(&m)
+}
+
+// btOutputs finds the connected Bluetooth devices among the sinks. An
+// equalizer that is left out after a stall (skip) does not count: the older
+// one plays then.
+func btOutputs(sk []sinkInfo, skip map[string]bool) map[string]int {
 	res := map[string]int{}
 	for _, s := range sk {
 		k := btKeyOf(s.name)
@@ -194,7 +217,7 @@ func btOutputs(sk []sinkInfo) map[string]int {
 			continue
 		}
 		n := btNoEq
-		if strings.HasPrefix(s.name, btPrefix) {
+		if strings.HasPrefix(s.name, btPrefix) && !skip[s.name] {
 			n = slotOf(s)
 		}
 		if have, ok := res[k]; !ok || n > have {
@@ -309,6 +332,9 @@ func checkOutput() {
 	if err != nil {
 		// once may be a busy moment; then the speaker, the safe side
 		if lookFails++; lookFails == 1 {
+			if err := writeSpeakerFlag(); err != nil {
+				log.Printf("bands: %v", err)
+			}
 			time.AfterFunc(time.Second, checkOutput)
 			return
 		}
@@ -317,13 +343,18 @@ func checkOutput() {
 		mu.Unlock()
 		if len(o.bt) == 0 {
 			o.phone, o.active = outSpeaker, outSpeaker
-			setOutputs(o)
+			setOutputs(o, false)
 		}
 		return
 	}
+	rewrite := lookFails > 0 // the speaker flag may have been set without need
 	lookFails = 0
 	sk := parseSinks(out)
-	o := outputs{phone: phoneKey(out, master()), bt: btOutputs(sk)}
+	var skip map[string]bool
+	if m := leftOut.Load(); m != nil {
+		skip = *m
+	}
+	o := outputs{phone: phoneKey(out, master()), bt: btOutputs(sk, skip)}
 	var playing map[string]bool
 	if len(o.bt) > 1 {
 		playing = playingOn(sk, inputs())
@@ -336,7 +367,7 @@ func checkOutput() {
 	was := outs.active
 	mu.Unlock()
 	o.active = pickActive(o.phone, o.bt, playing, was, shown)
-	setOutputs(o)
+	setOutputs(o, rewrite)
 	if len(o.bt) > 1 && was != o.active {
 		go checkBtCodec() // the quality shown is the one of the output in use
 	}
@@ -350,11 +381,17 @@ func severalBt() bool {
 	return len(outs.bt) > 1
 }
 
-// setOutputs takes over what is connected.
-func setOutputs(o outputs) {
+// setOutputs takes over what is connected; rewrite: the plugin's files are
+// written also when nothing changed.
+func setOutputs(o outputs, rewrite bool) {
 	mu.Lock()
 	if outs.equal(o) {
 		mu.Unlock()
+		if rewrite {
+			if err := writeSounds(); err != nil {
+				log.Printf("bands: %v", err)
+			}
+		}
 		return
 	}
 	for k := range o.bt {
@@ -477,6 +514,22 @@ func writeSounds() error {
 		}
 	}
 	return err
+}
+
+// writeSpeakerFlag protects the speaker at once while it is not known whether
+// the phone plays on it: the headphones may just have been pulled out.
+func writeSpeakerFlag() error {
+	bandsMu.Lock()
+	defer bandsMu.Unlock()
+	mu.Lock()
+	s, o := cur, outs
+	mu.Unlock()
+	if len(o.bt) > 0 {
+		return nil
+	}
+	vals := bandValues(s, o.phone)
+	vals[15] = 1
+	return writeValues(bandsPath, vals)
 }
 
 // prepareSlot writes the file of a slot for an equalizer about to be loaded.

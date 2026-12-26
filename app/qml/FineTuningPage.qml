@@ -18,6 +18,7 @@ Page {
 
             CompactSlider {
                 enabled: eq.eqOn
+                owner: eq.output
                 label: "Preamp"
                 level: eq.preamp
                 onMoved: eq.setPreamp(db)
@@ -30,6 +31,7 @@ Page {
                 CompactSlider {
                     width: column.width
                     enabled: eq.eqOn
+                    owner: eq.output
                     label: eq.bandNames[index]
                     level: eq.gains[index]
                     onMoved: eq.setGain(index, db)
