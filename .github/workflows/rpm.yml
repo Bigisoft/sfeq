@@ -70,7 +70,7 @@ jobs:
           GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../src/sfeq-bt-forget ./cmd/sfeq-bt-forget
       - name: Collect files
         run: |
-          cp config/sfeq.service config/sfeq-session config/zz-sfeq.pa config/sfeq-policy.conf config/zz-sfeq-voip.conf config/bluez5_discover_custom.pa config/bt-quirks.conf config/sfeq-bt-forget.path config/sfeq-bt-forget.service config/sfeq-tmpfiles.conf topmenu/CallMusicSlider.qml topmenu/sfeq.json topmenu/sfeq-topmenu app/sfeq.desktop app/icon.png src/ && cp update/* src/
+          cp config/sfeq.service config/sfeq-restart-sound.service config/sfeq-session config/zz-sfeq.pa config/sfeq-policy.conf config/zz-sfeq-voip.conf config/bluez5_discover_custom.pa config/bt-quirks.conf config/sfeq-bt-forget.path config/sfeq-bt-forget.service config/sfeq-tmpfiles.conf topmenu/CallMusicSlider.qml topmenu/sfeq.json topmenu/sfeq-topmenu app/sfeq.desktop app/icon.png src/ && cp update/* src/
           cp app/qml/*.qml src/qml/
       - name: Build the RPM
         run: |
@@ -91,8 +91,30 @@ jobs:
             rpmbuild/RPMS/aarch64/*.rpm
             rpmbuild/RPMS/aarch64/*.rpm.sha256
 
+  # apart from the package: nothing downloaded here gets into it
+  app:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libfontconfig1 libdbus-1-3 libxkbcommon0
+      - name: Get Qt and the font the phone's is made from (pinned)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qt"
+          "$RUNNER_TEMP/qt/bin/pip" install --require-hashes --only-binary :all: -r app/test/requirements.txt
+          base=https://raw.githubusercontent.com/adobe-fonts/source-sans/ce77773581f4d454f0fa985c073bb25c721bfcf5/TTF
+          curl -sSfL -o "$RUNNER_TEMP/light.ttf" "$base/SourceSansPro-Light.ttf"
+          curl -sSfL -o "$RUNNER_TEMP/extralight.ttf" "$base/SourceSansPro-ExtraLight.ttf"
+          cd "$RUNNER_TEMP" && sha256sum -c <<'EOF'
+          ce323db75733028ec2961b442b3368117d4daf724e3217d120f1990da8533fd0  light.ttf
+          450025292706f57f7d6fda9bf8eb4926628e346f0f001aba3f9fcee846ebdfc6  extralight.ttf
+          EOF
+      - name: Use the app with stand-ins for Silica and the service
+        run: timeout 300 "$RUNNER_TEMP/qt/bin/python" app/qml_test.py --font "$RUNNER_TEMP/light.ttf" --heading "$RUNNER_TEMP/extralight.ttf"
+
   release:
-    needs: rpm
+    needs: [rpm, app]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:

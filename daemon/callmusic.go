@@ -57,10 +57,7 @@ func checkCallMusic() {
 		return
 	}
 	log.Printf("call music: app call %s", map[bool]string{true: "started", false: "ended"}[call])
-	mu.Lock()
-	s := cur
-	mu.Unlock()
-	if err := writeBands(s); err != nil {
+	if err := writeSounds(); err != nil {
 		log.Printf("bands: %v", err)
 	}
 	if busConn != nil {
@@ -74,13 +71,6 @@ func (api) SetCallMusic(p int32) *dbus.Error {
 	v := int(clamp(float64(p), 0, 100))
 	mu.Lock()
 	cur.CallMusic = &v
-	s := cur
 	mu.Unlock()
-	if err := writeBands(s); err != nil {
-		return dbus.MakeFailedError(err)
-	}
-	if err := save(); err != nil {
-		return dbus.MakeFailedError(err)
-	}
-	return nil
+	return storeSounds()
 }

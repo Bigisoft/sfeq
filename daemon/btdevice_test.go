@@ -17,13 +17,14 @@ func useTempSettings(t *testing.T, s settings) {
 	oldS, oldB := settingsPath, bandsPath
 	settingsPath, bandsPath = filepath.Join(d, "settings.json"), filepath.Join(d, "bands")
 	mu.Lock()
-	oldCur := cur
-	cur = s
+	oldCur, oldOuts := cur, outs
+	cur, outs = s, outputs{phone: outSpeaker, active: outSpeaker}
+	migrateSounds(&cur)
 	mu.Unlock()
 	t.Cleanup(func() {
 		settingsPath, bandsPath = oldS, oldB
 		mu.Lock()
-		cur = oldCur
+		cur, outs = oldCur, oldOuts
 		mu.Unlock()
 	})
 }

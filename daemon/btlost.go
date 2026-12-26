@@ -149,6 +149,8 @@ func checkLost() {
 		log.Printf("the Bluetooth output is gone: moving stream %s to %s", id, out)
 		if _, err := pactl("move-sink-input", id, out); err != nil {
 			log.Printf("move %s to %s: %v", id, out, err)
+		} else {
+			displaced[id] = "" // back when there is a Bluetooth output again
 		}
 	}
 }

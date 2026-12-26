@@ -1,0 +1,12 @@
+[Unit]
+Description=Restart the sound (only when asked for in Equalizer)
+
+[Service]
+Type=oneshot
+# One after the other; "-": a unit that this phone does not have, or that
+# does not run, is skipped. The equalizer and the sound of Android apps
+# come after the sound service they use.
+ExecStart=-/usr/bin/systemctl --user restart pulseaudio.service
+ExecStart=-/usr/bin/systemctl --user try-restart sfeq.service
+ExecStart=-/usr/bin/systemctl --user try-restart appsupportaudio-spawn.service
+TimeoutStartSec=180

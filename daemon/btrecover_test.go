@@ -137,7 +137,35 @@ func TestRecover(t *testing.T) {
 			}
 			return cardIsOff
 		}, []recoverAct{recoverCard, recoverDone}},
-		{"the card cannot be switched on: tried once", func(_ []recoverAct, _ int) recoverView { return cardIsOff }, []recoverAct{recoverCard, recoverDone}},
+		{"the card cannot be switched on: one full reconnect, then it says so", func(d []recoverAct, _ int) recoverView {
+			if has(d, recoverDisconnect) && !has(d, recoverConnect) {
+				return unlinked
+			}
+			return cardIsOff
+		}, []recoverAct{recoverCard, recoverDisconnect, recoverConnect, recoverCard, recoverGiveUp}},
+		{"the card stays off after a reconnect", func(d []recoverAct, _ int) recoverView {
+			switch {
+			case has(d, recoverConnect):
+				return cardIsOff
+			case has(d, recoverDisconnect):
+				return unlinked
+			}
+			return atXQ
+		}, []recoverAct{recoverDisconnect, recoverConnect, recoverCard, recoverGiveUp}},
+		{"it comes on after the reconnect", func(d []recoverAct, _ int) recoverView {
+			switch {
+			case has(d, recoverConnect):
+				return fine
+			case has(d, recoverDisconnect):
+				return unlinked
+			}
+			return cardIsOff
+		}, []recoverAct{recoverCard, recoverDisconnect, recoverConnect, recoverDone}},
+		{"the music plays elsewhere by choice: no success, no more tries", func(_ []recoverAct, _ int) recoverView {
+			w := fine
+			w.elsewhere = true
+			return w
+		}, []recoverAct{recoverStop}},
 	} {
 		if got, _ := playRecover(c.world); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)

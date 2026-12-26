@@ -18,10 +18,12 @@ package main
 //     headphones are pulled out, and the streams go onto the phone's
 //     output, so nothing stays parked; if the switch was refused, back
 //     onto the old sink;
-//  4. the stand-in is unloaded.
+// The stand-in stays loaded for the next switch: every sink that comes or
+// goes brings the sound service closer to where it finds no Bluetooth device
+// any more (soundrun.go), and an unused one sleeps.
 //
 // A device that hangs blocks the sound service for more than 20 seconds.
-// Every call is cut off then, so steps 3 and 4 wait until it answers again:
+// Every call is cut off then, so step 3 waits until it answers again:
 // a player left on the stand-in would play on without a sound.
 //
 // The players are not paused for the switch itself: mpris-proxy passes
@@ -48,6 +50,8 @@ type parkOps struct {
 	timeout time.Duration // how long to wait for the new sink
 	blocked time.Duration // how long to wait for a sound service that hangs
 	phone   func() string // the phone's own output
+	// a player had to leave the device's output; nil: nobody wants to know
+	displaced func(id, dev string)
 }
 
 // btSinkOf: the sink of a Bluetooth card in a sink list.
@@ -77,8 +81,11 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 	if err != nil {
 		return change()
 	}
-	var park, paused []string
+	var park, paused, players []string
 	for _, in := range parseInputs(insOut) {
+		if in.sink == bt.idx && !isEqStream(in) {
+			players = append(players, in.id)
+		}
 		switch {
 		case in.sink != bt.idx:
 		case in.corked:
@@ -91,15 +98,13 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 	if len(park) == 0 {
 		return change()
 	}
-	loaded := ""
 	if _, ok := findSink(sk, standinSink); !ok {
-		mod, err := o.pactl("load-module", "module-null-sink", "sink_name="+standinSink,
+		_, err := o.pactl("load-module", "module-null-sink", "sink_name="+standinSink,
 			"sink_properties=device.description=Equalizer_stand-in")
 		if err != nil {
 			log.Printf("bluetooth switch: no stand-in sink: %v", err)
 			return change()
 		}
-		loaded = strings.TrimSpace(mod)
 	}
 	for _, id := range park {
 		if _, err := o.pactl("move-sink-input", id, standinSink); err != nil {
@@ -142,6 +147,11 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 				log.Printf("bluetooth switch: pause %s: %v", p, err)
 			}
 		}
+		if o.displaced != nil {
+			for _, id := range players {
+				o.displaced(id, strings.TrimPrefix(card, "bluez_card."))
+			}
+		}
 		o.sleep(200 * time.Millisecond) // let the players cork their streams
 	}
 	if dst != "" {
@@ -164,18 +174,13 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 			}
 		}
 	}
-	if loaded != "" {
-		if _, err := o.pactl("unload-module", loaded); err != nil {
-			log.Printf("bluetooth switch: unload the stand-in: %v", err)
-		}
-	}
 	return cerr
 }
 
-// clearStandin takes away what a switch left behind when the service was
-// killed in the middle of it: the streams go back to the headphones, or to
-// the phone without them.
-func clearStandin(o parkOps) {
+// clearStandin takes the streams away that a switch left behind when the
+// service was killed in the middle of it: they go back to the headphones, or
+// to the phone without them. unload: the stand-in goes too.
+func clearStandin(o parkOps, unload bool) {
 	out, err := o.pactl("list", "sinks")
 	if err != nil {
 		return
@@ -199,16 +204,16 @@ func clearStandin(o parkOps) {
 	if err != nil || dst == "" {
 		return
 	}
-	log.Printf("bluetooth switch: a stand-in was left behind, moving its streams to %s", dst)
 	for _, in := range parseInputs(insOut) {
 		if in.sink == st.idx {
+			log.Printf("bluetooth switch: %s was left on the stand-in, moving it to %s", in.id, dst)
 			if _, err := o.pactl("move-sink-input", in.id, dst); err != nil {
 				log.Printf("bluetooth switch: move %s to %s: %v", in.id, dst, err)
 				return // better a silent player than one without a sink
 			}
 		}
 	}
-	if st.module != "" {
+	if unload && st.module != "" {
 		_, _ = o.pactl("unload-module", st.module)
 	}
 }
@@ -241,7 +246,12 @@ func mprisPlaying() []string {
 		if !strings.HasPrefix(n, mprisPrefix) {
 			continue
 		}
-		v, err := busConn.Object(n, "/org/mpris/MediaPlayer2").GetProperty("org.mpris.MediaPlayer2.Player.PlaybackStatus")
+		// one that hangs must not hold up the others, or the switch
+		var v dbus.Variant
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		err := busConn.Object(n, "/org/mpris/MediaPlayer2").CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0,
+			"org.mpris.MediaPlayer2.Player", "PlaybackStatus").Store(&v)
+		cancel()
 		if err == nil {
 			if s, ok := v.Value().(string); ok && s == "Playing" {
 				res = append(res, n)
@@ -270,6 +280,8 @@ func liveParkOps() parkOps {
 		timeout: 5 * time.Second,
 		blocked: 40 * time.Second,
 		phone:   phoneOutput,
+		// a switch runs with routeMu held
+		displaced: func(id, dev string) { displaced[id] = dev },
 	}
 }
 

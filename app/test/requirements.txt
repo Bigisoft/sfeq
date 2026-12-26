@@ -1,0 +1,3 @@
+# x86_64 Linux, for the "app" job in .github/workflows/rpm.yml
+pyside6-essentials==6.12.1 --hash=sha256:a00502f8690532b30eb5a40fc2b9268cb43448c668030812f29b542c09f5cec2
+shiboken6==6.12.1 --hash=sha256:d03e14ac31e1c14929ac3962120000165a14d87ffef518c6b06457786c1b6f03
