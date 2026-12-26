@@ -1,0 +1,29 @@
+module Sailfish.Silica
+ApplicationWindow 1.0 ApplicationWindow.qml
+BackgroundItem 1.0 BackgroundItem.qml
+ComboBox 1.0 ComboBox.qml
+ContextMenu 1.0 ContextMenu.qml
+CoverAction 1.0 CoverAction.qml
+CoverActionList 1.0 CoverActionList.qml
+CoverBackground 1.0 CoverBackground.qml
+Dialog 1.0 Dialog.qml
+DialogHeader 1.0 DialogHeader.qml
+FadeAnimator 1.0 FadeAnimator.qml
+Label 1.0 Label.qml
+MenuItem 1.0 MenuItem.qml
+Orientation 1.0 Orientation.qml
+Page 1.0 Page.qml
+PageHeader 1.0 PageHeader.qml
+PageStack 1.0 PageStack.qml
+PageStatus 1.0 PageStatus.qml
+PullDownMenu 1.0 PullDownMenu.qml
+singleton Remorse 1.0 Remorse.qml
+SectionHeader 1.0 SectionHeader.qml
+SilicaFlickable 1.0 SilicaFlickable.qml
+SilicaListView 1.0 SilicaListView.qml
+Slider 1.0 Slider.qml
+Switch 1.0 Switch.qml
+TextSwitch 1.0 TextSwitch.qml
+singleton Theme 1.0 Theme.qml
+TruncationMode 1.0 TruncationMode.qml
+VerticalScrollDecorator 1.0 VerticalScrollDecorator.qml
