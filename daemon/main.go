@@ -187,7 +187,8 @@ func (api) State() (string, *dbus.Error) {
 	active, msbc := sinkExists(), msbcLoaded()
 	_, err := os.Stat(hdFlag)
 	flag := err == nil
-	bt, silent := currentBtDevice(), silentDevices()
+	bt := currentBtDevice()
+	silent, linked := silentDevices()
 	cm, cg := compatState()
 	rules := callRulesState()
 	mu.Lock()
@@ -196,6 +197,10 @@ func (api) State() (string, *dbus.Error) {
 		// as set now, also before the next check
 		w, _ := levelWanted(bt.Addr, time.Now())
 		bt.show(cur.BtDevices[bt.Addr].Codec, w.level)
+	}
+	states := outputStates(cur, outs, batteryLevels())
+	for i, o := range states {
+		states[i].Linked = !o.Connected && linked[o.Key]
 	}
 	top := cur
 	top.Sounds = nil // in Outputs
@@ -236,7 +241,7 @@ func (api) State() (string, *dbus.Error) {
 		// the app call routing the sound service uses: "" the installed one,
 		// "old", "missing" (until its next start) or "unknown"
 		CallRules string `json:"callRules,omitempty"`
-	}{top, outs.active, outputStates(cur, outs, batteryLevels()), active, kind == outSpeaker, isBtKey(kind), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules}
+	}{top, outs.active, states, active, kind == outSpeaker, isBtKey(kind), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules}
 	b, _ := json.Marshal(st)
 	return string(b), nil
 }
@@ -434,6 +439,7 @@ func route() {
 		tracker.reset()
 		clear(pausedEq)
 	}
+	returnDisplaced()
 	if !gate.on {
 		return
 	}
@@ -529,7 +535,7 @@ func route() {
 	if bad != "" {
 		to = "" // the phone's output itself
 	}
-	ins = leaveGoneEqs(sk, ins, to)
+	ins = leaveGoneEqs(sk, ins, to, moveStream)
 	if bad != "" {
 		if setCompat(true, bad) {
 			releaseStreams()

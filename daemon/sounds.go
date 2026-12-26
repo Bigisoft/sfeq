@@ -575,6 +575,8 @@ type outputState struct {
 	Kind      string `json:"kind"` // speaker, wired or bluetooth
 	Name      string `json:"name"` // of a Bluetooth device, "" when not known yet
 	Connected bool   `json:"connected"`
+	// a Bluetooth device that is connected, but the music goes elsewhere
+	Linked bool `json:"linked,omitempty"`
 	// of a connected Bluetooth device, as far as it is known (battery.go)
 	Battery []batteryLevel `json:"battery,omitempty"`
 	sound

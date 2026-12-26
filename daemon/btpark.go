@@ -48,6 +48,8 @@ type parkOps struct {
 	timeout time.Duration // how long to wait for the new sink
 	blocked time.Duration // how long to wait for a sound service that hangs
 	phone   func() string // the phone's own output
+	// a player had to leave the device's output; nil: nobody wants to know
+	displaced func(id, dev string)
 }
 
 // btSinkOf: the sink of a Bluetooth card in a sink list.
@@ -77,8 +79,11 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 	if err != nil {
 		return change()
 	}
-	var park, paused []string
+	var park, paused, players []string
 	for _, in := range parseInputs(insOut) {
+		if in.sink == bt.idx && !isEqStream(in) {
+			players = append(players, in.id)
+		}
 		switch {
 		case in.sink != bt.idx:
 		case in.corked:
@@ -140,6 +145,11 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 		for _, p := range o.playing() {
 			if err := o.pause(p); err != nil {
 				log.Printf("bluetooth switch: pause %s: %v", p, err)
+			}
+		}
+		if o.displaced != nil {
+			for _, id := range players {
+				o.displaced(id, strings.TrimPrefix(card, "bluez_card."))
 			}
 		}
 		o.sleep(200 * time.Millisecond) // let the players cork their streams
@@ -270,6 +280,8 @@ func liveParkOps() parkOps {
 		timeout: 5 * time.Second,
 		blocked: 40 * time.Second,
 		phone:   phoneOutput,
+		// a switch runs with routeMu held
+		displaced: func(id, dev string) { displaced[id] = dev },
 	}
 }
 

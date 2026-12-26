@@ -73,26 +73,154 @@ func TestReleaseToAnOutputThatExists(t *testing.T) {
 }
 
 func TestNoOutputForADevice(t *testing.T) {
-	off := []cardInfo{{name: earbudsCard, active: "off", profiles: []string{"a2dp_sink", "off"}}}
-	on := []cardInfo{{name: earbudsCard, active: "a2dp_sink", profiles: []string{"a2dp_sink", "off"}}}
-	speaker := "Sink #1\n\tName: sink.primary_output\n\tActive Port: output-speaker\n"
-	wired := "Sink #1\n\tName: sink.primary_output\n\tActive Port: output-wired_headphone\n"
-	other := speaker + "Sink #8\n\tName: bluez_sink.00_11_22_DD_EE_FF.a2dp_sink\n"
+	card := func(active string) []cardInfo {
+		return []cardInfo{{name: earbudsCard, active: active, profiles: []string{"a2dp_sink", "off"}}}
+	}
+	const own, other = "bluez_sink.00_11_22_AA_BB_EE.a2dp_sink", "bluez_sink.00_11_22_DD_EE_FF.a2dp_sink"
 	for _, c := range []struct {
 		name  string
 		cards []cardInfo
-		sinks string
+		sink  string
+		to    string
 		want  cardOut
 	}{
-		{"its card is off, the music is on the speaker", off, speaker, cardNone},
-		{"the sound service does not know it", nil, speaker, cardNone},
-		{"wired headphones are in use", off, wired, cardElsewhere},
-		{"another Bluetooth device is in use", off, other, cardElsewhere},
-		{"music mode", on, speaker, cardFine},
+		{"its card is off although media goes there", card("off"), "", "bta2dp", cardNone},
+		{"its card is off, the music is on the speaker", card("off"), "", "ihf", cardNone},
+		{"the sound service does not know it", nil, "", "bta2dp", cardNone},
+		{"in music mode, but without an output", card("a2dp_sink"), "", "bta2dp", cardNone},
+		{"wired headphones are in use", card("off"), "", "headphone", cardElsewhere},
+		{"another Bluetooth device is in use", card("off"), other, "bta2dp", cardElsewhere},
+		{"a call on the speaker", card("off"), "", "ihfforcall", cardCall},
+		{"an app call on the earpiece", card("off"), "", "earpieceforalien", cardCall},
+		{"a call on the device", card("handsfree_head_unit"), "", "bthfpforcall", cardCall},
+		{"music mode", card("a2dp_sink"), own, "bta2dp", cardFine},
+		{"music for Android apps", card("a2dp_sink"), own, "bta2dpforalien", cardFine},
 	} {
-		if got := cardOutput(earbudsCard, c.cards, c.sinks, "sink.primary_output"); got != c.want {
-			t.Errorf("%s: %v", c.name, got)
+		sk := []sinkInfo{{idx: "1", name: "sink.primary_output"}}
+		if c.sink != "" {
+			sk = append(sk, sinkInfo{idx: "2", name: c.sink})
 		}
+		if got := cardOutput(earbudsCard, c.cards, sk, c.to); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestPlayersLeaveAndComeBack(t *testing.T) {
+	defer func() { clear(displaced); tracker.reset() }()
+	sk, ins := goneScene("0", false)
+	var moves []string
+	after := leaveGoneEqs(sk, ins, "sink.sfeq", func(id, to string) error { moves = append(moves, id+" "+to); return nil })
+	if !slices.Equal(moves, []string{"60 sink.sfeq"}) || after[0].sink != "3" || after[1].sink != "0" {
+		t.Fatalf("only the player, to the phone's equalizer: %v %+v", moves, after)
+	}
+	back := func(sk []sinkInfo, ins []input) (map[string]string, []string) {
+		return displacedBack(sk, ins, displaced, "sink.deep_buffer")
+	}
+	if b, f := back(sk, after); len(b)+len(f) != 0 {
+		t.Errorf("the output is still gone: %v %v", b, f)
+	}
+	sk, _ = goneScene("0", true)
+	if b, _ := back(sk, after); b["60"] != "bluez_sink.00_11_22_AA_BB_EE.a2dp_sink" {
+		t.Errorf("the output is back: %v", b)
+	}
+	other := []sinkInfo{{idx: "3", name: "sink.sfeq"}, {idx: "20", name: "bluez_sink.00_11_22_DD_EE_FF.a2dp_sink"}}
+	if b, _ := back(other, after); len(b) != 0 {
+		t.Errorf("another device: %v", b)
+	}
+	if _, f := back(sk, parseInputs("Sink Input #60\n\tSink: 17\n")); !slices.Equal(f, []string{"60"}) {
+		t.Errorf("the policy moved it already: %v", f)
+	}
+	if _, f := back(sk, nil); !slices.Equal(f, []string{"60"}) {
+		t.Errorf("it ended: %v", f)
+	}
+}
+
+func TestOldLookDoesNotWarnAtOnce(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	l := []btLink{{addr: earbuds, connected: true}}
+	n := noMusic{}
+	n.look(l, t0) // a short gap, then nobody looks
+	n.refresh(t0, t0.Add(time.Minute))
+	if got := n.look(l, t0.Add(time.Minute)); len(got) != 0 {
+		t.Errorf("it may have been fine in between: %v", got)
+	}
+	n.look(l, t0.Add(72*time.Second))
+	n.refresh(t0.Add(72*time.Second), t0.Add(200*time.Second))
+	if got := n.look(l, t0.Add(200*time.Second)); len(got) != 1 {
+		t.Errorf("it was silent for good: say so at once: %v", got)
+	}
+}
+
+func TestWhenStandardDidNotStartEither(t *testing.T) {
+	off := cardIsOff
+	off.standard = true
+	stuck := fine
+	stuck.standard, stuck.waits = true, true
+	at453 := cardIsOff // not Standard: it proves nothing
+	run := func(v recoverView, after recoverView) (bool, recoverAct) {
+		t0, r := time.Unix(1000, 0), newRecover("Buds", time.Unix(1000, 0))
+		w := v
+		for s := 0; s < 300; s += 2 {
+			switch a := r.next(w, t0.Add(time.Duration(s)*time.Second)); a {
+			case recoverDisconnect:
+				w = unlinked
+			case recoverConnect:
+				w = after
+			case recoverDone, recoverStop, recoverGiveUp:
+				return r.std, a
+			}
+		}
+		return r.std, ""
+	}
+	for _, c := range []struct {
+		name     string
+		v, after recoverView
+		std      bool
+		end      recoverAct
+	}{
+		{"it never starts", off, off, true, recoverGiveUp},
+		{"a reconnect helps", off, fine, true, recoverDone},
+		{"a player waits and nothing starts", stuck, stuck, true, recoverGiveUp},
+		{"it was never at Standard", at453, at453, false, recoverGiveUp},
+		{"no music channel at all", lost, lost, false, recoverGiveUp},
+		{"it works", fine, fine, false, recoverDone},
+	} {
+		if std, end := run(c.v, c.after); std != c.std || end != c.end {
+			t.Errorf("%s: %v %q, want %v %q", c.name, std, end, c.std, c.end)
+		}
+	}
+}
+
+func TestTwoLevelsInDoubt(t *testing.T) {
+	settingsPath = t.TempDir() + "/settings.json"
+	old := cur
+	defer func() { cur = old; stopRecover(earbuds) }()
+	const top, high = "sbc_xq_552", "sbc_xq_453"
+	setup := func() []doubt {
+		cur = settings{BtDevices: map[string]btDevice{earbuds: {Codec: top, Proven: []string{high, top}}}}
+		stopRecover(earbuds)
+		if addDoubt(earbuds, doubt{level: top}) {
+			t.Fatal("no recovery runs: tell at once")
+		}
+		startRecover(earbuds, "Buds")
+		failLevel(earbuds, top)
+		failLevel(earbuds, high)
+		addDoubt(earbuds, doubt{level: top, back: high, chosen: true, isNew: true})
+		addDoubt(earbuds, doubt{level: high, back: "sbc", isNew: true})
+		return recovery.doubts[earbuds]
+	}
+	if tell := judgeDoubts(earbuds, setup(), true); tell != nil {
+		t.Errorf("nothing to tell: %+v", tell)
+	}
+	if d := btDeviceRecord(earbuds); len(d.Failed) != 0 || len(d.Proven) != 2 || d.Codec != top {
+		t.Errorf("both as before: %+v", d)
+	}
+	if tell := judgeDoubts(earbuds, setup(), false); tell == nil || tell.back != "sbc" {
+		t.Errorf("where it is now: %+v", tell)
+	}
+	if d := btDeviceRecord(earbuds); len(d.Failed) != 2 {
+		t.Errorf("both failed: %+v", d)
 	}
 }
 

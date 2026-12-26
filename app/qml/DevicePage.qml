@@ -24,7 +24,7 @@ Page {
         contentHeight: column.height + Theme.paddingLarge
 
         PullDownMenu {
-            visible: page.bluetooth && !page.out.connected && !page.silent
+            visible: page.bluetooth && !page.out.connected && !page.out.linked && !page.silent
             MenuItem {
                 text: "Forget this device's sound"
                 onClicked: Remorse.popupAction(page, "Forgetting its sound", function () {
@@ -48,6 +48,7 @@ Page {
                 text: page.silent ? eq.btSilentText(page.silent)
                     : page.playing ? "Playing now. Shape its curve on the first page."
                     : page.out.connected && page.bluetooth ? "Connected. Used when music plays on it."
+                    : page.out.linked ? "Connected, but now music goes to: " + eq.outputName(eq.output) + "."
                     : page.bluetooth ? "Used the next time it connects."
                     : page.out.kind === "wired" ? "Used the next time you plug them in."
                                                 : "Used when nothing else is connected."

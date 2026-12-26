@@ -67,10 +67,11 @@ func playersOn(on map[string]bool, ins []input) []string {
 	return ids
 }
 
-// leaveGoneEqs moves the players off such equalizers and returns the other
-// streams; routeMu is held.
-func leaveGoneEqs(sk []sinkInfo, ins []input, to string) []input {
-	ids := playersOn(goneBtEqs(sk, ins), ins)
+// leaveGoneEqs moves the players off such equalizers and returns the streams
+// as they are then; routeMu is held.
+func leaveGoneEqs(sk []sinkInfo, ins []input, to string, move func(id, to string) error) []input {
+	gone := goneBtEqs(sk, ins)
+	ids := playersOn(gone, ins)
 	if len(ids) == 0 {
 		return ins
 	}
@@ -79,13 +80,99 @@ func leaveGoneEqs(sk []sinkInfo, ins []input, to string) []input {
 			return ins
 		}
 	}
-	for _, id := range ids {
-		log.Printf("the Bluetooth output is gone: moving stream %s to %s", id, to)
-		if _, err := pactl("move-sink-input", id, to); err != nil {
-			log.Printf("move %s to %s: %v", id, to, err)
+	dst, _ := findSink(sk, to)
+	name := map[string]string{}
+	for _, s := range sk {
+		name[s.idx] = s.name
+	}
+	res := slices.Clone(ins)
+	for i, in := range res {
+		if !slices.Contains(ids, in.id) {
+			continue
+		}
+		log.Printf("the Bluetooth output is gone: moving stream %s to %s", in.id, to)
+		if err := move(in.id, to); err != nil {
+			log.Printf("move %s to %s: %v", in.id, to, err)
+			continue
+		}
+		displaced[in.id] = strings.TrimPrefix(btEqBase(name[in.sink]), btPrefix)
+		tracker.moved(in.id, name[in.sink], to)
+		res[i].sink = dst.idx
+	}
+	return res
+}
+
+func moveStream(id, to string) error {
+	_, err := pactl("move-sink-input", id, to)
+	return err
+}
+
+// ---------- the way back ----------
+
+// displaced: the players that were moved to the phone because their
+// Bluetooth output was gone, and the device as in its sink's name ("": not
+// known). The policy still sends media to that device, so it moves nothing
+// when the output comes back; guarded by routeMu.
+var displaced = map[string]string{}
+
+// displacedBack says which of them go back to which output, and which to
+// forget: they ended, or somebody moved them since.
+func displacedBack(sk []sinkInfo, ins []input, from map[string]string, phone string) (back map[string]string, forget []string) {
+	back = map[string]string{}
+	name := map[string]string{}
+	for _, s := range sk {
+		name[s.idx] = s.name
+	}
+	for id, dev := range from {
+		i := slices.IndexFunc(ins, func(in input) bool { return in.id == id })
+		if i < 0 {
+			forget = append(forget, id)
+			continue
+		}
+		if on := name[ins[i].sink]; on != phone && !isMainEq(on) {
+			forget = append(forget, id)
+			continue
+		}
+		if b := slices.IndexFunc(sk, func(s sinkInfo) bool {
+			return strings.HasPrefix(s.name, "bluez_sink."+dev) && (dev == "" || strings.HasPrefix(s.name, "bluez_sink."+dev+"."))
+		}); b >= 0 {
+			back[id] = sk[b].name
 		}
 	}
-	return slices.DeleteFunc(slices.Clone(ins), func(in input) bool { return slices.Contains(ids, in.id) })
+	return back, forget
+}
+
+// returnDisplaced moves them back, as long as the policy sends media to
+// Bluetooth. Routing then gives them the equalizer there; routeMu is held.
+func returnDisplaced() {
+	if len(displaced) == 0 {
+		return
+	}
+	out, err := pactl("list", "sinks")
+	if err != nil {
+		return
+	}
+	insOut, err := pactl("list", "sink-inputs")
+	if err != nil {
+		return
+	}
+	back, forget := displacedBack(parseSinks(out), parseInputs(insOut), displaced, phoneOutput())
+	for _, id := range forget {
+		delete(displaced, id)
+	}
+	if len(back) == 0 {
+		return
+	}
+	if mods, err := pactl("list", "modules"); err != nil || !strings.HasPrefix(routeTarget(mods), "bta2dp") {
+		return
+	}
+	for id, to := range back {
+		log.Printf("the Bluetooth output is back: moving stream %s to %s", id, to)
+		if err := moveStream(id, to); err != nil {
+			log.Printf("move %s to %s: %v", id, to, err)
+		}
+		delete(displaced, id) // once
+	}
 }
 
 // ---------- a connected device without an output ----------
@@ -98,40 +185,52 @@ const (
 	cardFine      cardOut = iota
 	cardNone              // it has no output for it
 	cardElsewhere         // it plays elsewhere, and turned this one off for that
+	cardCall              // the same for a call
 )
 
-func cardOutput(card string, cards []cardInfo, sinksOut, master string) cardOut {
+// cardOutput goes by where the policy sends media (target): it turns a
+// Bluetooth card off for calls, wired headphones and the like. With "ihf"
+// (the speaker) and a connected device there is no reason to.
+func cardOutput(card string, cards []cardInfo, sk []sinkInfo, target string) cardOut {
 	i := slices.IndexFunc(cards, func(c cardInfo) bool { return c.name == card })
 	switch {
-	case i >= 0 && cards[i].active != "off":
+	case i >= 0 && (cards[i].active == "handsfree_head_unit" || cards[i].active == "headset_head_unit"),
+		strings.HasSuffix(target, "forcall"), strings.HasSuffix(target, "foralien") && !strings.HasPrefix(target, "bta2dp"):
+		return cardCall
+	}
+	if _, ok := btSinkOf(sk, card); ok {
 		return cardFine
-	case strings.Contains(sinksOut, "Name: bluez_sink."), phoneKey(sinksOut, master) == outWired:
+	}
+	if slices.ContainsFunc(sk, func(s sinkInfo) bool { return strings.HasPrefix(s.name, "bluez_sink.") }) {
 		return cardElsewhere
 	}
-	return cardNone
+	if target == "" || target == "ihf" || strings.HasPrefix(target, "bta2dp") {
+		return cardNone
+	}
+	return cardElsewhere
 }
 
 func cardOf(addr string) string { return "bluez_card." + strings.ReplaceAll(addr, ":", "_") }
 
 // markNoOutput marks the devices that have a music channel the sound
-// service cannot use. A call turns the music off too: that is no fault.
-func markNoOutput(links []btLink) {
+// service cannot use. False: it did not answer, so nothing is known.
+func markNoOutput(links []btLink) bool {
 	mu.Lock()
 	playing := len(outs.bt) > 0
 	mu.Unlock()
 	if playing || !slices.ContainsFunc(links, func(l btLink) bool { return l.connected && l.music }) {
-		return
+		return true
 	}
-	cardsOut, err := pactl("list", "cards")
-	if err != nil {
-		return
+	var out [3]string
+	for i, what := range []string{"cards", "sinks", "modules"} {
+		var err error
+		if out[i], err = pactl("list", what); err != nil {
+			return false
+		}
 	}
-	sinksOut, err := pactl("list", "sinks")
-	if err != nil || maybeCall() {
-		return
-	}
-	cards := parseCards(cardsOut)
+	cards, sk, target := parseCards(out[0]), parseSinks(out[1]), routeTarget(out[2])
 	for i, l := range links {
-		links[i].noOut = l.music && cardOutput(cardOf(l.addr), cards, sinksOut, master()) == cardNone
+		links[i].noOut = l.music && cardOutput(cardOf(l.addr), cards, sk, target) == cardNone
 	}
+	return true
 }

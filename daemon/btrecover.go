@@ -138,7 +138,7 @@ const (
 	recoverDisconnect recoverAct = "disconnect it"
 	recoverConnect    recoverAct = "connect it again"
 	recoverCard       recoverAct = "switch its card to music"
-	recoverDone       recoverAct = "done"
+	recoverDone       recoverAct = "ready" // whether it plays shows when something does
 	recoverStop       recoverAct = "stop"
 	recoverGiveUp     recoverAct = "give up"
 )
@@ -158,6 +158,8 @@ type recoverView struct {
 	music, high               bool
 	cardOff                   bool // the music channel is there, but the sound service has no output for it
 	elsewhere                 bool // the same, because the music plays elsewhere by choice
+	waits                     bool // a player plays to it, but the transport does not start
+	standard                  bool // the music channel is there, at Standard
 	call                      bool
 	forgetting                bool // BlueZ is still to forget the failed level
 }
@@ -170,6 +172,7 @@ type btRecover struct {
 	good   time.Time // since when all is well, zero: it is not
 	off    time.Time // since when only the output is missing, zero: it is not
 	cardOn bool      // switching the card on was tried in this connection
+	std    bool      // Standard did not start either
 }
 
 func newRecover(name string, now time.Time) *btRecover { return &btRecover{name: name, since: now} }
@@ -188,8 +191,15 @@ func (r *btRecover) next(v recoverView, now time.Time) recoverAct {
 	if v.connected && r.stage >= 3 {
 		r.ours = false
 	}
-	step := func(a recoverAct) recoverAct { r.stage++; r.since = now; return a }
-	if v.connected && v.music && !v.high && v.cardOff {
+	step := func(a recoverAct) recoverAct {
+		r.stage++
+		r.since = now
+		if a == recoverDisconnect {
+			r.cardOn, r.off = false, time.Time{}
+		}
+		return a
+	}
+	if v.connected && v.music && !v.high && (v.cardOff || v.waits) {
 		// not back: no sound can go to it
 		r.good = time.Time{}
 		if r.off.IsZero() {
@@ -202,8 +212,10 @@ func (r *btRecover) next(v recoverView, now time.Time) recoverAct {
 			return recoverCard
 		case !r.cardOn || held < recoverHolds:
 			return recoverWait
-		case r.stage < 2: // one full reconnect
-			r.stage, r.ours, r.cardOn, r.off = 1, true, false, time.Time{}
+		}
+		r.std = r.std || v.standard
+		if r.stage < 2 { // one full reconnect
+			r.stage, r.ours = 1, true
 			return step(recoverDisconnect)
 		}
 		return recoverGiveUp
@@ -262,6 +274,16 @@ func (r *btRecover) next(v recoverView, now time.Time) recoverAct {
 // sound service cannot use, by address.
 type noMusic map[string]time.Time
 
+// refresh forgets what was seen only for a moment when nobody has looked for
+// a while: it may have been fine in between.
+func (n noMusic) refresh(looked, now time.Time) {
+	for a, since := range n {
+		if now.Sub(looked) > 3*recoverFirst && looked.Sub(since) < 2*recoverFirst {
+			delete(n, a)
+		}
+	}
+}
+
 // look returns the addresses of the devices that have been without one for
 // a while (it may take some seconds after connecting).
 func (n noMusic) look(links []btLink, now time.Time) []string {
@@ -307,8 +329,10 @@ var recovery struct {
 	run     map[string]*btRecover // by address
 	cooled  map[string]time.Time  // no new try before that
 	quiet   noMusic
+	looked  time.Time            // when quiet was last looked at
+	silent  []btSilent           // what it said then
 	dropped map[string]time.Time // when the service disconnected a device
-	doubts  map[string]doubt     // failures to judge when the recovery ends
+	doubts  map[string][]doubt   // failures to judge when the recovery ends
 }
 
 // doubt is the failure of a level that worked on the device before. If
@@ -327,23 +351,24 @@ func addDoubt(addr string, d doubt) bool {
 		return false
 	}
 	if recovery.doubts == nil {
-		recovery.doubts = map[string]doubt{}
+		recovery.doubts = map[string][]doubt{}
 	}
-	recovery.doubts[addr] = d
+	recovery.doubts[addr] = append(recovery.doubts[addr], d)
 	return true
 }
 
-// judge ends a doubt. innocent: the device was connected at Standard and
-// that did not start either.
-func (d doubt) judge(addr, name string, innocent bool) {
-	if innocent {
-		log.Printf("bluetooth music: %s: Standard does not start either, so %s is not to blame", cardOf(addr), d.level)
-		excuseLevel(addr, d.level, d.chosen)
-	} else if d.isNew {
-		if err := notifyFailed(name, d.back); err != nil {
-			log.Printf("bluetooth music: notification: %v", err)
+// judgeDoubts ends them and says what to tell the user about, nil: nothing.
+// innocent: the device was at Standard and that did not start either.
+func judgeDoubts(addr string, l []doubt, innocent bool) (tell *doubt) {
+	for i, d := range l {
+		if innocent {
+			log.Printf("bluetooth music: %s: Standard did not start either, so %s is not to blame", cardOf(addr), d.level)
+			excuseLevel(addr, d.level, d.chosen)
+		} else if d.isNew {
+			tell = &l[i]
 		}
 	}
+	return tell
 }
 
 // startRecover: a level failed on this device, bring its music back.
@@ -410,7 +435,16 @@ func checkRecover() {
 	if err != nil {
 		return
 	}
-	cards, call := parseCards(cardsOut), maybeCall()
+	insOut, err := pactl("list", "sink-inputs")
+	if err != nil {
+		return
+	}
+	modsOut, err := pactl("list", "modules")
+	if err != nil {
+		return
+	}
+	cards, ins := parseCards(cardsOut), parseInputs(insOut)
+	sk, target, call := parseSinks(sinksOut), routeTarget(modsOut), callRunning(ins)
 	type todo struct {
 		addr, card string
 		link       btLink
@@ -424,20 +458,28 @@ func checkRecover() {
 		for _, l := range links {
 			if l.addr == addr {
 				t.link = l
+				v.standard = l.music && !l.high
 				v.known, v.powered, v.connected, v.music, v.high = true, l.powered, l.connected, l.music, l.mustLeave(btDeviceRecord(addr))
 			}
 		}
-		where := cardOutput(t.card, cards, sinksOut, master())
-		v.cardOff, v.elsewhere = where == cardNone, where == cardElsewhere
+		where, play := cardOutput(t.card, cards, sk, target), viewBtCard(t.card, cards, sinksOut, ins)
+		v.cardOff, v.elsewhere, v.waits = where == cardNone, where == cardElsewhere, play.player && !play.running
+		v.call = v.call || where == cardCall
 		if t.act = r.next(v, time.Now()); t.act == recoverWait {
 			continue
 		}
 		switch t.act {
 		case recoverDone, recoverStop, recoverGiveUp:
 			delete(recovery.run, addr)
-			if d, ok := recovery.doubts[addr]; ok {
+			if l := recovery.doubts[addr]; len(l) > 0 {
 				delete(recovery.doubts, addr)
-				go d.judge(addr, r.name, t.act == recoverGiveUp && v.connected && !v.high)
+				go func(name string, innocent bool) {
+					if d := judgeDoubts(addr, l, innocent); d != nil {
+						if err := notifyFailed(name, d.back); err != nil {
+							log.Printf("bluetooth music: notification: %v", err)
+						}
+					}
+				}(r.name, r.std)
 			}
 			go checkBtCodec() // a switch up may have waited for this
 		}
@@ -490,17 +532,29 @@ type btSilent struct {
 	Working bool   `json:"working"` // the service is getting it back
 }
 
-func silentDevices() []btSilent {
+// silentDevices lists them, and all connected ones by address.
+func silentDevices() ([]btSilent, map[string]bool) {
 	links, err := liveBluez.links()
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	markNoOutput(links)
+	linked := map[string]bool{}
+	for _, l := range links {
+		if l.connected {
+			linked[l.addr] = true
+		}
+	}
+	known := markNoOutput(links)
 	recovery.Lock()
 	defer recovery.Unlock()
+	if !known { // the sound service is busy: as it was, for those still there
+		return slices.DeleteFunc(slices.Clone(recovery.silent), func(s btSilent) bool { return !linked[s.Addr] }), linked
+	}
 	if recovery.quiet == nil {
 		recovery.quiet = noMusic{}
 	}
+	recovery.quiet.refresh(recovery.looked, time.Now())
+	recovery.looked = time.Now()
 	var res []btSilent
 	for _, a := range recovery.quiet.look(links, time.Now()) {
 		for _, l := range links {
@@ -509,5 +563,6 @@ func silentDevices() []btSilent {
 			}
 		}
 	}
-	return res
+	recovery.silent = res
+	return res, linked
 }

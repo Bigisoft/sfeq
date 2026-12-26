@@ -404,14 +404,16 @@ ApplicationWindow {
     // a device that is connected, but no sound can go to it
     function btSilentText(d) {
         var here = onBluetooth ? outputName(output) : onSpeaker ? "the phone's speaker" : "the wired headphones"
-        return (d.name || "A Bluetooth device") + " is connected, but its music channel does not work: no sound can go to it. Music plays on " + here + " instead. "
+        return (d.name || "A Bluetooth device") + " is connected, but its music channel does not work: no sound can go to it. "
+               + (d.addr && d.addr === output ? "" : "Music plays on " + here + " instead. ")
                + (d.working ? "Trying to get it back, this can take a minute."
-                            : "Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). If that does not help, restart the phone. Only then remove the device in the Bluetooth settings and pair it again.")
+                            : "Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). If that does not help, restart the phone. As the last resort, remove the device in the Bluetooth settings and pair it again.")
     }
 
     // why the quality of a device cannot be shown
     function noQualityText(key) {
         return silentOf(key) ? "Its Bluetooth quality can be chosen when its music channel works again."
+             : outputOf(key).linked ? "Its Bluetooth quality can be chosen when music goes to it."
              : !outputOf(key).connected ? "Connect it to choose its Bluetooth quality."
              : btDev ? "Its Bluetooth quality can be chosen when music goes to it. Now it goes to " + (btDev.name || "another Bluetooth device") + "."
                      : "Its Bluetooth quality is not known yet. That takes a few seconds after connecting, and does not work during a call."

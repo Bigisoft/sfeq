@@ -516,6 +516,7 @@ def test_connected_without_sound():
     assert not any("Forget" in (i.property("text") or "") and i.isVisible() for i in a.items() if isinstance(i.property("text"), str))
     # each other reason has its own words
     for change, want in [
+        (dict(btSilent=[], outputs=[dict(o, linked=True) if o["key"] == BUDS else o for o in OUTPUTS]), "Its Bluetooth quality can be chosen when music goes to it."),
         (dict(btSilent=[], outputs=connected), "Its Bluetooth quality is not known yet."),
         (dict(BT, outputs=connected), "Its Bluetooth quality can be chosen when music goes to it. Now it goes to Test Speaker."),
         (dict(btDevice=None, output="speaker", speaker=True, bluetooth=False, outputs=OUTPUTS), "Connect it to choose its Bluetooth quality."),
