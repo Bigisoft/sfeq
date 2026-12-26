@@ -23,6 +23,7 @@ import (
 
 const (
 	forgetAnswer = 15 * time.Second // the helper has answered by then
+	forgetPoke   = 4 * time.Second  // a request it may have missed is touched
 	forgetAgain  = 10 * time.Second // after "not now"
 	forgetEager  = 20 * time.Second // after a card came or went
 	forgetRetry  = 10 * time.Minute // after no answer
@@ -89,6 +90,9 @@ func (f *forgetter) step(l btLink, now time.Time) forgetNews {
 			return forgetRefused
 		}
 		if now.Sub(a.at) < forgetAnswer {
+			if now.Sub(a.at) >= forgetPoke {
+				touchRequest(req)
+			}
 			return forgetWait
 		}
 		_ = os.Remove(req)
@@ -108,6 +112,12 @@ func (f *forgetter) step(l btLink, now time.Time) forgetNews {
 	}
 	f.asked[l.addr] = forgetAsk{at: now, open: true, answers: before}
 	return forgetWait
+}
+
+// touchRequest: one that came just when the helper ended started nothing.
+func touchRequest(path string) {
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
 }
 
 func forgetIsOff() bool { return time.Now().UnixNano() < forgetOff.Load() }

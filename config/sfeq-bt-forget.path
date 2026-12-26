@@ -1,8 +1,10 @@
 [Unit]
-Description=Requests to forget the last format of a Bluetooth device
+Description=Requests of the equalizer to its root helper
 
 [Path]
-DirectoryNotEmpty=/run/sfeq/forget
+# not DirectoryNotEmpty: something the helper may not remove would start it
+# over and over
+PathChanged=/run/sfeq/forget
 
 [Install]
 WantedBy=multi-user.target
