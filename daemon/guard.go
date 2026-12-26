@@ -34,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -59,12 +60,12 @@ type guardState struct {
 	Rev      string    `json:"rev"`
 	Server   string    `json:"server"`
 	Boot     string    `json:"boot"`
-	Run      time.Time `json:"run"`              // start of the sound service it was loaded into
-	Loaded   time.Time `json:"loaded"`           // when
-	Restarts int       `json:"restarts"`         // how often systemd had started it again by itself, -1: not known
-	OK       bool      `json:"ok"`             // it was there
+	Run      time.Time `json:"run"`      // start of the sound service it was loaded into
+	Loaded   time.Time `json:"loaded"`   // when
+	Restarts int       `json:"restarts"` // how often systemd had started it again by itself, -1: not known
+	OK       bool      `json:"ok"`       // it was there
 	Tries    int       `json:"tries"`
-	Ends     int       `json:"ends,omitempty"` // runs in a row that ended by themselves
+	Ends     int       `json:"ends,omitempty"`   // runs in a row that ended by themselves
 	Unsure   int       `json:"unsure,omitempty"` // ends soon after loading, but not by themselves as far as is known
 	Bad      bool      `json:"bad,omitempty"`
 }
@@ -79,6 +80,15 @@ type guardOps struct {
 	write    func(guardState) error
 	now      func() time.Time
 	rev      string // of the installed module, "": there is none
+	again    func() // it may work out in a while
+}
+
+// later: say, and try again.
+func (o guardOps) later(say string) string {
+	if o.again != nil {
+		o.again()
+	}
+	return say
 }
 
 // guardLoaded: is it there, and which one, from `pactl list modules`.
@@ -112,7 +122,7 @@ func (s guardState) ended(run time.Time, restarts int, restartsErr error) (soon,
 func keepGuard(o guardOps, want bool) string {
 	mods, err := o.pactl("list", "modules")
 	if err != nil {
-		return ""
+		return o.later("")
 	}
 	have, loaded := guardLoaded(mods)
 	unload := func() error {
@@ -149,7 +159,7 @@ func keepGuard(o guardOps, want bool) string {
 	}
 	sum, err := o.server()
 	if err != nil {
-		return fmt.Sprintf("not loaded, the running sound service cannot be told: %v", err)
+		return o.later(fmt.Sprintf("not loaded, the running sound service cannot be told: %v", err))
 	}
 	pkg := guardServers[sum]
 	if pkg == "" {
@@ -157,7 +167,7 @@ func keepGuard(o guardOps, want bool) string {
 	}
 	run := o.run()
 	if run.IsZero() {
-		return "not loaded, the start of the sound service is not known"
+		return o.later("not loaded, the start of the sound service is not known")
 	}
 	restarts, rerr := o.restarts()
 	if rerr != nil {
@@ -201,10 +211,10 @@ func keepGuard(o guardOps, want bool) string {
 		return fmt.Sprintf("not loaded, that cannot be noted: %v", err)
 	}
 	if again, err := o.server(); err != nil || again != sum || !o.run().Equal(run) {
-		return "not loaded, the sound service is just starting anew"
+		return o.later("not loaded, the sound service is just starting anew")
 	}
 	if _, err := o.pactl("load-module", guardModule, "rev="+o.rev); err != nil {
-		return fmt.Sprintf("the sound service does not take it: %v", err)
+		return o.later(fmt.Sprintf("the sound service does not take it: %v", err))
 	}
 	next.OK = true
 	if err := o.write(next); err != nil {
@@ -216,9 +226,10 @@ func keepGuard(o guardOps, want bool) string {
 // ---------- live ----------
 
 var (
-	guardMu   sync.Mutex
-	guardSaid string
-	guardPath = filepath.Join(dir, "guard.json")
+	guardMu    sync.Mutex
+	guardSaid  string
+	guardAgain atomic.Bool // the regular look tries again
+	guardPath  = filepath.Join(dir, "guard.json")
 	// replaced in tests
 	checkGuard = func() { go guardNow(func() bool { return !compat.Load() }) }
 )
@@ -226,6 +237,7 @@ var (
 func guardNow(want func() bool) {
 	guardMu.Lock()
 	defer guardMu.Unlock()
+	guardAgain.Store(false)
 	if s := keepGuard(liveGuardOps(), want()); s != "" && s != guardSaid {
 		guardSaid = s
 		log.Printf("guard: %s", s)
@@ -261,8 +273,9 @@ func liveGuardOps() guardOps {
 			}
 			return os.Rename(tmp, guardPath)
 		},
-		now: time.Now,
-		rev: rev,
+		now:   time.Now,
+		rev:   rev,
+		again: func() { guardAgain.Store(true) },
 	}
 }
 

@@ -344,6 +344,9 @@ func pactlCommand(ctx context.Context, args ...string) *exec.Cmd {
 // pactl asks the sound service directly, or changes something there; see
 // looks.list for what is only looked at.
 func pactl(args ...string) (string, error) {
+	if len(args) == 2 && args[0] == "list" {
+		return askApart(args[1])
+	}
 	out, err := runPactl(args...)
 	if changesSound(args) {
 		looks.changed(true)
@@ -358,8 +361,10 @@ func runPactl(args ...string) (string, error) {
 	if f := fakePactl.Load(); f != nil {
 		return (*f)(args...)
 	}
-	if touchesStreams(args) && !routeGuard() {
-		return "", errNoRouteOutput
+	if touchesStreams(args) {
+		if err := routeGuard(); err != nil {
+			return "", err
+		}
 	}
 	return execPactl(args...)
 }
@@ -880,6 +885,7 @@ func watch() {
 		go applyHDFlag() // probe again if it failed while the sound service was down
 		go checkHDVoice()
 		go checkBtCodec()
+		sweepAgain.Store(true) // look once more with the events, else the first song is asked for at once
 		lines := make(chan soundEvent, 1024)
 		go func() {
 			for sc := bufio.NewScanner(out); sc.Scan(); {

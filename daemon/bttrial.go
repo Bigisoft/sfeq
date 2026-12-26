@@ -479,8 +479,7 @@ func checkBtTrials() {
 	for i, what := range []string{"cards", "sinks", "sink-inputs"} {
 		var err error
 		if out[i], err = pactl("list", what); errors.Is(err, errNoRouteOutput) {
-			trialWake.Store(true) // nothing is known of the music now, and nothing hangs
-			return
+			trialWake.Store(true) // nothing hangs, but no music plays there
 		} else if err != nil {
 			// the sound service is busy or gone: no verdict, look again
 			for _, t := range btc.trials {

@@ -46,8 +46,12 @@ func callDuck(s settings) float32 {
 
 // checkCallMusic runs after every stream change.
 func checkCallMusic() {
+	out, err := looks.list("sink-inputs")
+	if err != nil {
+		return // as before, until it can be told
+	}
 	call := false
-	for _, in := range inputs() {
+	for _, in := range parseInputs(out) {
 		if in.props["policy.group"] == "aliencall" {
 			call = true
 			break

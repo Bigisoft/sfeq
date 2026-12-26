@@ -368,7 +368,7 @@ func TestSongAfterSong(t *testing.T) {
 		}
 		lookAtSound()
 	}
-	if s := p.took(); s != "" {
+	if s := p.took(); s != "sink-inputs sink-inputs" { // once in 2 minutes
 		t.Errorf("asked: %q", s)
 	}
 	p.settle()
@@ -389,7 +389,7 @@ func TestSongAfterSong(t *testing.T) {
 }
 
 func TestWhatMakesANewStreamCountAtOnce(t *testing.T) {
-	for _, l := range []string{"'new' on source-output #4", "'change' on module #12", "'change' on card #0", "'new' on sink #9", "'remove' on sink #9", "'change' on sink #0"} {
+	for _, l := range []string{"'new' on source-output #4", "'change' on module #12", "'change' on card #0", "'new' on sink #9", "'remove' on sink #9"} {
 		t.Run(l+" after it", func(t *testing.T) {
 			p := usePlacedSound(t)
 			p.starts("20", "aliencall")

@@ -33,6 +33,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"strings"
 	"time"
@@ -117,7 +118,7 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 	answer := func(args ...string) (string, error) {
 		for {
 			out, err := o.pactl(args...)
-			if err == nil || !time.Now().Before(hangs) {
+			if err == nil || errors.Is(err, errNoRouteOutput) || !time.Now().Before(hangs) {
 				return out, err
 			}
 			o.sleep(250 * time.Millisecond)

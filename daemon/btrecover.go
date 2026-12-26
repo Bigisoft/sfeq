@@ -21,6 +21,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"slices"
 	"strings"
@@ -478,7 +479,7 @@ func checkRecover() {
 		return
 	}
 	insOut, err := looks.list("sink-inputs")
-	if err != nil {
+	if err != nil && !errors.Is(err, errNoRouteOutput) { // then no music plays there
 		return
 	}
 	modsOut, err := looks.list("modules")
@@ -506,6 +507,12 @@ func checkRecover() {
 			}
 		}
 		where, play := cardOutput(t.card, cards, sk, target), viewBtCard(t.card, cards, sinksOut, ins)
+		if play.player && !play.running { // the state in a kept answer can be old
+			looks.stale("sinks")
+			if out, err := looks.list("sinks"); err == nil {
+				play = viewBtCard(t.card, cards, out, ins)
+			}
+		}
 		v.cardOff, v.elsewhere, v.waits = where == cardNone, where == cardElsewhere, play.player && !play.running
 		v.call = v.call || where == cardCall
 		if t.act = r.next(v, time.Now()); t.act == recoverWait {

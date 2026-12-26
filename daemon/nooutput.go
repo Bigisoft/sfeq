@@ -9,10 +9,10 @@ package main
 // service ends as soon as such a stream is listed, moved or set: it reads the
 // output of the stream, and there is none.
 //
-// The sound server module puts such streams back (guard.go), but it is only
-// for the sound services it was compared with. So nothing here touches the
-// streams either while the route the policy last chose
-// has no output. The route is in the policy module's properties and the
+// The sound server module puts such streams back before anybody is answered
+// (guard.go), but it is only for the sound services it was compared with.
+// Without it nothing here touches the streams while the route the policy last
+// chose has no output. The route is in the policy module's properties and the
 // outputs are in `pactl list sinks`; neither question touches a stream.
 
 import (
@@ -59,20 +59,23 @@ func routeHasOutput(route string, rules []eqroute.Match, sinks []namedProps) boo
 
 var noOutputSaid atomic.Bool
 
-// musicHasOutput asks the sound service; true also when it does not answer.
-func musicHasOutput() bool {
+// musicHasOutput asks the sound service: nil when the streams may be touched.
+func musicHasOutput() error {
 	mods, err := looks.list("modules")
 	if err != nil {
-		return true
+		return err // it hangs, perhaps with the very change that fails
+	}
+	if _, ok := guardLoaded(mods); ok {
+		return nil
 	}
 	route := routeTarget(mods)
 	rules := eqroute.Phone.Outputs(route)
 	if len(rules) == 0 {
-		return true
+		return nil
 	}
 	sinksOut, err := looks.list("sinks")
 	if err != nil {
-		return true
+		return err
 	}
 	ok := routeHasOutput(route, rules, sinkProps(sinksOut))
 	if !ok && !noOutputSaid.Swap(true) {
@@ -80,11 +83,14 @@ func musicHasOutput() bool {
 	} else if ok && noOutputSaid.Swap(false) {
 		log.Printf("the music has an output again")
 	}
-	return ok
+	if !ok {
+		return errNoRouteOutput
+	}
+	return nil
 }
 
 // routeGuard is musicHasOutput; set at the start, as it asks through the same
 // door it guards.
-var routeGuard func() bool
+var routeGuard func() error
 
 func init() { routeGuard = musicHasOutput }

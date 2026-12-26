@@ -75,8 +75,11 @@ func TestTheCheckAsksForTheOutputsItself(t *testing.T) {
 	oldExec, oldGuard, oldApart := execPactl, routeGuard, apart
 	t.Cleanup(func() { execPactl, routeGuard, apart = oldExec, oldGuard, oldApart; looks.reset(time.Now) })
 	apart = 40 * time.Millisecond
-	routeGuard = func() bool { _, err := looks.list("sinks"); return err == nil }
+	routeGuard = func() error { _, err := looks.list("sinks"); return err }
 	execPactl = func(a ...string) (string, error) {
+		if what := a[len(a)-1]; what != "sinks" && what != "sink-inputs" {
+			return "", nil
+		}
 		mu.Lock()
 		running++
 		together, close = together || running > 1, close || time.Since(last) < apart
@@ -113,5 +116,76 @@ func TestTheCheckAsksForTheOutputsItself(t *testing.T) {
 		if together || close {
 			t.Errorf("events %v: together %v, too close %v: %q", live, together, close, asked)
 		}
+	}
+}
+
+// noOutputPhone: the route is Bluetooth music and there is no such output.
+func noOutputPhone(t *testing.T, modules string) *[]string {
+	var asked []string
+	sinks := "Sink #0\n\tState: SUSPENDED\n\tName: sink.deep_buffer\n\tDriver: x\n" +
+		"Sink #1\n\tState: RUNNING\n\tName: sink.null\n\tDriver: module-null-sink.c\n"
+	usePactl(t, func(a ...string) (string, error) {
+		if touchesStreams(a) {
+			asked = append(asked, strings.Join(a, " "))
+			return "", errNoRouteOutput
+		}
+		switch a[len(a)-1] {
+		case "sinks":
+			return sinks, nil
+		case "modules":
+			return modules, nil
+		}
+		return "", nil
+	})
+	looks.reset(time.Now)
+	t.Cleanup(func() { looks.reset(time.Now) })
+	return &asked
+}
+
+func TestNoRouteOutputIsNoCall(t *testing.T) {
+	noOutputPhone(t, "")
+	if maybeCall() {
+		t.Error("counts as a call")
+	}
+	was := appCall.Swap(true)
+	defer appCall.Store(was)
+	checkCallMusic()
+	if !appCall.Load() {
+		t.Error("an app call counts as ended")
+	}
+}
+
+func TestStrandedMusicIsPausedWithoutItsStreams(t *testing.T) {
+	noOutputPhone(t, "")
+	lostNow = lostOutput{}
+	defer func() { lostNow = lostOutput{} }()
+	watchLost()
+	checkLost()
+	if lostNow.since.IsZero() {
+		t.Fatal("not seen")
+	}
+	lostNow.since = lostNow.since.Add(-lostWait)
+	checkLost()
+	if lostNow.paused.IsZero() {
+		t.Error("not paused")
+	}
+	lostNow.paused = lostNow.paused.Add(-lostWait)
+	checkLost() // and no stream is moved: there is none it could name
+}
+
+func TestTheGuardMakesTheStreamsSafe(t *testing.T) {
+	noOutputPhone(t, "Module #3\n\tName: "+guardModule+"\n\tArgument: rev=ab\n")
+	if err := musicHasOutput(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestNoAnswerLeavesTheStreamsAlone(t *testing.T) {
+	hangs := errors.New("hangs")
+	usePactl(t, func(...string) (string, error) { return "", hangs })
+	looks.reset(time.Now)
+	defer looks.reset(time.Now)
+	if err := musicHasOutput(); !errors.Is(err, hangs) {
+		t.Errorf("%v", err)
 	}
 }

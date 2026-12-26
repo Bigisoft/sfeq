@@ -39,6 +39,7 @@ import (
 
 const (
 	looksKeep   = 5 * time.Minute
+	looksWait   = 2 * time.Minute  // a stream that changed waits at most
 	looksLong   = 30 * time.Minute // while music starts where it should
 	looksMore   = time.Minute      // for who looks in between, so that not all are asked for together
 	looksSettle = 3 * time.Second  // a new stream is what it stays
@@ -64,6 +65,7 @@ type soundLooks struct {
 	mics   map[string]bool        // what records: with a call, where a voice starts matters at once
 	later  bool                   // a stream changed, that counts when it is quiet
 	quiet  time.Time              // when that is
+	since  time.Time              // the first of them, they do not wait for ever
 	busy   time.Time              // until then a stream that changes counts at once
 	after  func(time.Duration, func())
 	ask    func(what string) (string, error)
@@ -115,7 +117,8 @@ func (l *soundLooks) waitQuiet(d time.Duration) {
 	l.after(d, func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		if left := l.quiet.Sub(l.now()); l.later && left > 0 {
+		left := min(l.quiet.Sub(l.now()), l.since.Add(looksWait).Sub(l.now()))
+		if l.later && left > 0 {
 			l.waitQuiet(left)
 			return
 		}
@@ -167,8 +170,10 @@ func askApart(what string) (string, error) {
 	}
 	check := touchesStreams([]string{"list", what})
 	for tries := 0; ; tries++ {
-		if check && !routeGuard() {
-			return "", errNoRouteOutput
+		if check {
+			if err := routeGuard(); err != nil {
+				return "", err
+			}
 		}
 		began := time.Now()
 		apartMu.Lock()
@@ -295,7 +300,7 @@ func (l *soundLooks) event(line string) soundEvent {
 	case k == "sink-inputs" && !gone && l.right && len(l.mics) == 0 && !l.now().Before(l.busy):
 		e.when, l.quiet = evWait, l.now().Add(looksQuiet)
 		if !l.later {
-			l.later = true
+			l.later, l.since = true, l.now()
 			l.waitQuiet(looksQuiet)
 		}
 		return e
@@ -304,6 +309,7 @@ func (l *soundLooks) event(line string) soundEvent {
 			// the policy may still sort it into another group, without an event
 			l.after(looksSettle, func() { l.stale("sink-inputs") })
 		}
+	case k == "sinks" && !isNew && !gone: // it woke up, or its port is another one; another route changes the policy module too
 	case k != "source-outputs" || isNew:
 		l.busy = l.now().Add(looksBusy)
 		if l.later {
@@ -322,10 +328,10 @@ type soundEvent struct {
 }
 
 const (
-	evSoon   = iota // as its kind does
-	evQuiet         // it changes nothing that is read here
-	evWait          // a stream that can wait: the regular look sees it
-	evNow           // the streams that waited cannot any more
+	evSoon  = iota // as its kind does
+	evQuiet        // it changes nothing that is read here
+	evWait         // a stream that can wait: the regular look sees it
+	evNow          // the streams that waited cannot any more
 )
 
 // a line of "Ports:", not one of the formats after it
@@ -351,7 +357,7 @@ func block(out, head string) (from, to int, ok bool) {
 }
 
 // dullSink: only its state or volume can have changed, as it has no two ports to
-// choose from, and nobody reads those from the kept answer. l.mu is held.
+// choose from. Who needs the state asks anew (stale). l.mu is held.
 func (l *soundLooks) dullSink(idx string) bool {
 	h, ok := l.have["sinks"]
 	if !ok {
@@ -403,7 +409,7 @@ func (l *soundLooks) news() (n uint64, ok bool) {
 			oldest = k
 		}
 	}
-	if oldest != "" && !l.now().Before(l.quiet) { // one in each round, not all together
+	if oldest != "" && (!l.now().Before(l.quiet) || l.now().Sub(l.have[oldest].at) >= old+looksMore) { // one in each round, not all together
 		delete(l.have, oldest)
 		ok = false
 	}
@@ -457,7 +463,7 @@ func lookAtSound() {
 	suspects := len(stalls.since) > 0
 	routeMu.Unlock()
 	watch, sweep := round.next(news, ok && sinkExists(), suspects)
-	if sweep = sweep || round.n%6 == 0 && sweepAgain.Load(); sweep {
+	if sweep = sweep || round.n%6 == 0 && (sweepAgain.Load() || guardAgain.Load()); sweep {
 		sweepAgain.Store(false)
 	}
 	if watch {
@@ -472,7 +478,11 @@ func lookAtSound() {
 		routeMu.Lock()
 		clearStandin(lookingParkOps(), false) // could not be done while the sound service hung
 		routeMu.Unlock()
+		checkCallMusic() // for the streams that waited
 		route()
+		if guardAgain.Load() {
+			checkGuard()
+		}
 	}
 }
 
