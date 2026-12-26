@@ -76,9 +76,22 @@ const pauseWait = 1500 * time.Millisecond
 
 // standinAsleep: the stand-in is, or may be, suspended by a switch. At the start
 // too, as one may have been cut short by a crash.
-var standinAsleep atomic.Bool
+// eqAsleep: the same of the equalizer of a device.
+var standinAsleep, eqAsleep atomic.Bool
 
-func init() { standinAsleep.Store(true) }
+func init() { standinAsleep.Store(true); eqAsleep.Store(true) }
+
+func wakeEqs(o parkOps, sk []sinkInfo) {
+	if !eqAsleep.Load() {
+		return
+	}
+	for _, s := range sk {
+		if strings.HasPrefix(s.name, btPrefix) && !o.pactlOK("suspend-sink", s.name, "0") {
+			return
+		}
+	}
+	eqAsleep.Store(false)
+}
 
 // wakeStandin asks only then: a call that changes something makes the regular
 // look go on (soundlook.go).
@@ -251,7 +264,7 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 		dst = o.phone()
 		log.Printf("bluetooth switch: %s did not come back, pausing its music and moving it to %s", card, dst)
 		var stopped, playing []string
-		if plays || !elsewhere { // what plays on another output plays on
+		if plays || !elsewhere { // music only on another output plays on
 			playing = o.playing()
 		}
 		for _, p := range playing {
@@ -287,6 +300,7 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 	}
 	// whatever is still there
 	if out, err := answer("list", "sinks"); err == nil && dst != "" {
+		adopt(parseSinks(out)) // its event may have come late
 		if st, ok := findSink(parseSinks(out), standinSink); ok {
 			if insOut, err := answer("list", "sink-inputs"); err == nil {
 				ins := parseInputs(insOut)
@@ -304,9 +318,12 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 				for _, eq := range stalledEqs(sk, ins) {
 					if s, ok := findSink(sk, eq); ok && s.master == bt.name {
 						log.Printf("bluetooth switch: waking %s", eq)
+						eqAsleep.Store(true) // until it is known to be awake
 						_, _ = o.pactl("suspend-sink", eq, "1")
 						if _, err := answer("suspend-sink", eq, "0"); err != nil {
 							log.Printf("bluetooth switch: wake %s: %v", eq, err)
+						} else {
+							eqAsleep.Store(false)
 						}
 					}
 				}
@@ -325,6 +342,7 @@ func clearStandin(o parkOps, unload bool) {
 		return
 	}
 	sk := parseSinks(out)
+	wakeEqs(o, sk)
 	st, ok := findSink(sk, standinSink)
 	if !ok {
 		return
@@ -445,7 +463,7 @@ func parkAndSwitch(card string, idle bool, change func() error) error {
 	mu.Lock()
 	active := outs.active
 	mu.Unlock()
-	if mods, err := looks.list("modules"); err != nil || !strings.HasPrefix(routeTarget(mods), "bta2dp") || active != cardAddr(card) {
+	if mods, err := looks.list("modules"); err != nil || !strings.HasPrefix(routeTarget(mods), "bta2dp") || isBtKey(active) && active != cardAddr(card) {
 		o.born = nil // music goes elsewhere
 	}
 	o.paused = func(players []string) { holdMusic(cardAddr(card), players) }

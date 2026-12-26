@@ -233,6 +233,18 @@ func levelWanted(key string, now time.Time) (wantedLevel, bool) {
 	return w, ok
 }
 
+// anyWanted: a choice waits, for whatever device.
+func anyWanted(now time.Time) bool {
+	wanted.Lock()
+	defer wanted.Unlock()
+	for _, w := range wanted.m {
+		if now.Sub(w.at) <= btWantFor {
+			return true
+		}
+	}
+	return false
+}
+
 // levelDone: this choice was carried out, or cannot be; a newer one stays.
 func levelDone(key string, w wantedLevel) {
 	wanted.Lock()
@@ -662,6 +674,9 @@ func checkBtCodec() {
 		c, err := readBtCard(card)
 		if c.key == "" {
 			unread = true
+			if _, ok := levelWanted(cardAddr(card.name), time.Now()); ok {
+				lookAgain(btRetry)
+			}
 			continue // unknown codec or not ready: leave it alone
 		}
 		if err == nil {
@@ -679,6 +694,9 @@ func checkBtCodec() {
 			saveBtDevice(c.key, func(d *btDevice) { d.Fast = f })
 			c.rec.Fast = f
 		}
+		pendingSince.Lock()
+		pendingLong := pendingSince.long(c.key, c.info.transport == "pending", time.Now())
+		pendingSince.Unlock()
 		shown := live == nil
 		if shown {
 			live = &btDeviceState{Addr: c.key, Name: c.name, CodecNow: c.have, Reason: c.why, Levels: c.levels,
@@ -791,12 +809,13 @@ func checkBtCodec() {
 		case connectedLeft(c.key) > 0:
 			lookAgain(connectedLeft(c.key) + 100*time.Millisecond)
 			continue
-		case c.info.transport == "pending" && !pendingLong(c.key):
+		case c.info.transport == "pending" && !pendingLong:
 			lookAgain(btPending)
 			continue
 		case w.level != "sbc" && c.rates[w.level] == 0:
 			if err != nil {
-				continue // BlueZ did not answer: ask again at the next look
+				lookAgain(btRetry)
+				continue // BlueZ did not answer
 			}
 			log.Printf("bluetooth music: %s cannot use %s", card.name, w.level)
 			saveBtDevice(c.key, func(d *btDevice) { d.Codec = "" })
@@ -836,6 +855,9 @@ func checkBtCodec() {
 			}
 		}
 	}
+	if all == nil && anyWanted(time.Now()) {
+		lookAgain(btRetry)
+	}
 	if unread = unread || all == nil; !unread {
 		btc.unread = 0
 	} else if btc.unread++; !waits && levelWaits.Load() && btc.unread <= 5 {
@@ -859,14 +881,6 @@ func checkBtCodec() {
 // ---------- waiting for a pause ----------
 
 const btPending = 2 * time.Second // how long the music channel takes to start
-
-// pendingLong: the device's channel is pending for so long that it hangs, or
-// that the device keeps it so; noted from the first look on.
-func pendingLong(addr string) bool {
-	pendingSince.Lock()
-	defer pendingSince.Unlock()
-	return pendingSince.long(addr, true, time.Now())
-}
 
 var (
 	levelWaits atomic.Bool // a switch up waits for a pause
@@ -917,8 +931,8 @@ func calmIn(addr string, age, still time.Duration, events bool) time.Duration {
 // BlueZ is asked first, so the sound service is asked nothing while music
 // plays.
 func deviceRests(card, transport string) bool {
-	if transport == "active" || transport == "pending" {
-		return false
+	if transport == "active" || transport == "pending" || looks.waits() {
+		return false // when nothing plays, the regular look tells (soundlook.go)
 	}
 	out, err := looks.list("cards")
 	if err != nil {
@@ -932,7 +946,11 @@ func deviceRests(card, transport string) bool {
 	if err != nil {
 		return false
 	}
-	v := viewBtCard(card, parseCards(out), sinksOut, parseInputs(insOut))
+	ins := parseInputs(insOut)
+	if slices.ContainsFunc(ins, func(in input) bool { return !in.corked && !isEqStream(in) && eqGroups[in.props["policy.group"]] }) {
+		return false // also on another output: a switch would disturb it
+	}
+	v := viewBtCard(card, parseCards(out), sinksOut, ins)
 	return v.present && !v.call && !v.player
 }
 

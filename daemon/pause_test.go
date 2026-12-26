@@ -121,6 +121,7 @@ func (w *pauseWorld) quiet(d time.Duration) {
 	w.at = w.at.Add(d)
 	w.asked = 0
 	w.Unlock()
+	looks.news() // the regular look
 	checkBtCodec()
 }
 
@@ -176,6 +177,32 @@ func TestUpWaitsForAPause(t *testing.T) {
 	}
 	w.quiet(time.Hour)
 	w.want("once", "", "sbc_xq_453")
+}
+
+// The same as on a phone: the pause is a change of an old stream, which waits
+// until the sound sleeps, and then the switch is made.
+func TestThePauseIsSeenWhenTheSoundSleeps(t *testing.T) {
+	w := newPauseWorld(t)
+	state := soundPlays
+	looks.sleep = func(time.Time) (sleepState, bool) { return state, true }
+	defer func() { looks.sleep = func(time.Time) (sleepState, bool) { return sleepUnknown, false } }()
+	inputs() // the kept answer: it plays
+	w.quiet(time.Hour)
+	w.pause()
+	w.quiet(btPause)
+	w.want("not known to be a pause yet", "sbc_xq_453")
+	state = soundSleeps
+	levelTimer.Lock()
+	levelTimer.t = nil
+	levelTimer.Unlock()
+	lookAtSound()
+	levelTimer.Lock()
+	if levelTimer.t == nil {
+		t.Error("nobody looks")
+	}
+	levelTimer.Unlock()
+	w.quiet(time.Second)
+	w.want("a pause", "", "sbc_xq_453")
 }
 
 func TestUpNotRightAfterConnecting(t *testing.T) {
@@ -482,20 +509,91 @@ func TestNoAnswerDoesNotEndTheWait(t *testing.T) {
 
 func TestATapWhilePendingForLong(t *testing.T) {
 	w := newPauseWorld(t)
-	w.Lock()
-	w.transport = "pending"
-	w.Unlock()
+	set := func(s string) { w.Lock(); w.transport = s; w.Unlock() }
+	set("pending")
 	defer func() { pendingSince.m = nil }()
 	wantLevel(pauseAddr, "sbc_xq_453", time.Now())
 	w.quiet(0)
 	if w.switches != nil {
 		t.Error("at once")
 	}
-	p := pendingSince.m[pauseAddr]
-	p.first = p.first.Add(-pendingFor)
-	pendingSince.m[pauseAddr] = p
+	older := func() {
+		p := pendingSince.m[pauseAddr]
+		p.first = p.first.Add(-pendingFor)
+		pendingSince.m[pauseAddr] = p
+	}
+	older()
+	set("active")
+	w.quiet(0) // it started, and the choice is carried out
+	w.want("it started", "", "sbc_xq_453")
+	w.Lock()
+	w.have, w.switches = "sbc", nil
+	w.Unlock()
+	set("pending")
+	btc.Lock()
+	btc.auto, btc.switched = map[string]bool{}, map[string]string{}
+	btc.seen = map[string]time.Time{pauseCard: time.Now().Add(-time.Minute)}
+	btc.Unlock()
+	wantLevel(pauseAddr, "sbc_xq_453", time.Now())
+	w.quiet(0)
+	if w.switches != nil {
+		t.Error("another start counts from its beginning")
+	}
+	older()
 	w.quiet(0)
 	w.want("it stays pending", "", "sbc_xq_453")
+}
+
+// A choice is not lost when the sound service does not answer just then.
+func TestATapWithoutAnAnswer(t *testing.T) {
+	w := newPauseWorld(t)
+	for _, what := range []string{"get-codec", "cards"} {
+		btc.Lock()
+		btc.again = time.Time{}
+		btc.Unlock()
+		wantLevel(pauseAddr, "sbc_xq_453", time.Now())
+		usePactl(t, func(a ...string) (string, error) {
+			if a[len(a)-1] == what {
+				return "", errors.New("no answer")
+			}
+			return w.pactl(a...)
+		})
+		looks.stale("cards")
+		w.quiet(0)
+		btc.Lock()
+		if !btc.again.After(time.Now()) {
+			t.Errorf("no answer to %s: nobody looks again", what)
+		}
+		btc.Unlock()
+	}
+}
+
+// While the adapter sends what the level needs, nobody is asked.
+func TestATrialThatFlows(t *testing.T) {
+	now := time.Unix(1000, 0)
+	tr := newTrial(pauseAddr, "x", "sbc_xq_453", true, now)
+	play := trialView{present: true, player: true, running: true, txOK: true, tx: 1000}
+	tr.see(play, now)
+	rate := levelKbps["sbc_xq_453"] * 1000 / 8 // bytes a second
+	for name, c := range map[string]struct {
+		tx   int64
+		gap  time.Duration
+		want bool
+	}{
+		"flows":            {1000 + 2*rate, 2 * time.Second, true},
+		"too little":       {1000 + rate, 2 * time.Second, false},
+		"nothing":          {1000, 2 * time.Second, false},
+		"looked long ago":  {1000 + 20*rate, 20 * time.Second, false},
+		"at the same time": {1000 + rate, 0, false},
+	} {
+		if v, ok := tr.flowing(c.tx, now.Add(c.gap)); ok != c.want || ok && v.tx != c.tx {
+			t.Errorf("%s: %v %+v", name, ok, v)
+		}
+	}
+	tr.see(trialView{present: true, txOK: true}, now)
+	if _, ok := tr.flowing(1000+2*rate, now.Add(2*time.Second)); ok {
+		t.Error("nothing played")
+	}
 }
 
 func TestWhenHeldMusicGoesOn(t *testing.T) {

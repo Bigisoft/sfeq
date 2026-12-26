@@ -231,6 +231,15 @@ func watchdog() {
 	if len(bad) == 0 {
 		return
 	}
+	// both looks may have been at the same kept answer: ask before acting
+	looks.stale("sink-inputs")
+	if sk, ins, ok = soundState(); !ok {
+		return
+	}
+	still := stalledEqs(sk, ins)
+	if bad = slices.DeleteFunc(bad, func(n string) bool { return !slices.Contains(still, n) }); len(bad) == 0 {
+		return
+	}
 	for _, n := range bad {
 		log.Printf("watchdog: the stream of %s is stopped while music plays through it: moving the music back to the output", n)
 		pausedEq[n] = true

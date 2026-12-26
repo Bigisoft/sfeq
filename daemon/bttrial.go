@@ -468,11 +468,77 @@ func levelFailed(card, key, name, level, why string) {
 	}
 }
 
+// flowingTrials takes that look without asking for the outputs and streams,
+// which makes gaps in the music: where the adapter sends what the level needs,
+// what played at the last look plays on. False: it has to be asked.
+func flowingTrials() bool {
+	cardsOut, err := looks.list("cards")
+	if err != nil {
+		return false
+	}
+	cards, now, plays := parseCards(cardsOut), time.Now(), false
+	views := map[*btTrial]trialView{}
+	for card, t := range btc.trials {
+		here := viewBtCard(card, cards, "", nil)
+		if !here.present || here.call || t.adapter < 0 {
+			return false
+		}
+		tx, ok := adapterSent(t.adapter)
+		v, flows := t.flowing(tx, now)
+		if !ok || !flows {
+			return false
+		}
+		views[t] = v
+	}
+	for card, t := range btc.trials {
+		if t.see(views[t], now) == trialPassed {
+			trialJudged(card, t)
+			continue
+		}
+		plays = plays || t.watch(views[t], now)
+	}
+	trialPlays.Store(plays)
+	return true
+}
+
+// flowing: the last look, with the adapter's counter of now.
+func (t *btTrial) flowing(tx int64, now time.Time) (trialView, bool) {
+	v := t.before
+	gap := now.Sub(t.last)
+	if !v.present || v.call || !v.player || !v.running || !v.txOK || gap <= 0 || gap > trialGap ||
+		(tx-v.tx)*8/max(gap.Milliseconds(), 1) < levelKbps[t.level]*3/5 {
+		return v, false
+	}
+	v.tx = tx
+	return v, true
+}
+
+// trialJudged: the level passed in this connection; btc is locked.
+func trialJudged(card string, t *btTrial) {
+	endTrial(card)
+	if btc.judged == nil {
+		btc.judged = map[string]string{}
+	}
+	btc.judged[card] = t.level
+	if t.proven {
+		if btDeviceRecord(t.key).Excused == t.level {
+			saveBtDevice(t.key, func(d *btDevice) { d.Excused = "" })
+		}
+		return
+	}
+	passLevel(t.key, t.level)
+	go checkBtCodec() // for the app
+	log.Printf("bluetooth music: %s plays well at %s (%d kbit/s sent) and answered a pause", card, t.level, t.lastKbps)
+}
+
 // checkBtTrials takes a look at the devices on trial.
 func checkBtTrials() {
 	btc.Lock()
 	defer btc.Unlock()
 	if len(btc.trials) == 0 {
+		return
+	}
+	if flowingTrials() {
 		return
 	}
 	var out [3]string
@@ -514,20 +580,7 @@ func checkBtTrials() {
 		}
 		switch t.see(v, now) {
 		case trialPassed:
-			endTrial(card)
-			if btc.judged == nil {
-				btc.judged = map[string]string{}
-			}
-			btc.judged[card] = t.level
-			if t.proven {
-				if btDeviceRecord(t.key).Excused == t.level {
-					saveBtDevice(t.key, func(d *btDevice) { d.Excused = "" })
-				}
-				continue
-			}
-			passLevel(t.key, t.level)
-			go checkBtCodec() // for the app
-			log.Printf("bluetooth music: %s plays well at %s (%d kbit/s sent) and answered a pause", card, t.level, t.lastKbps)
+			trialJudged(card, t)
 		case trialFailed:
 			levelFailed(card, t.key, t.name, t.level, fmt.Sprintf("%s (sound for %d s, last rate %d kbit/s)", t.why, int(t.flowed.Seconds()), t.lastKbps))
 			go checkBtCodec()

@@ -766,7 +766,7 @@ func release() {
 // and so does the music on the one where the policy starts it (placed.go):
 // that one passes it on unchanged.
 func releaseStreams() {
-	out, err := pactl("list", "sinks")
+	out, err := looks.list("sinks")
 	if err != nil {
 		return
 	}
@@ -932,7 +932,7 @@ func (n *eventNeeds) add(e soundEvent) (after time.Duration) {
 	case evQuiet, evWait:
 		return 0
 	case evNow: // that music counts now
-		n.route, after = true, soonRoute
+		n.route, n.output, after = true, true, soonRoute
 	}
 	onSink, onInput, onCard := strings.Contains(l, " on sink #"), strings.Contains(l, " on sink-input #"), strings.Contains(l, " on card #")
 	isNew, gone := strings.Contains(l, "'new'"), strings.Contains(l, "'remove'")

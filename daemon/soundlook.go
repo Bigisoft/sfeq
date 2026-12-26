@@ -179,6 +179,13 @@ func (l *soundLooks) kept() (sinks, inputs string, ok bool) {
 	return s.out, i.out, l.live && sok && iok
 }
 
+// waits: a stream changed, and what it is now is not known yet.
+func (l *soundLooks) waits() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.later
+}
+
 // births counts the streams that appeared.
 func (l *soundLooks) births() uint64 {
 	l.mu.Lock()
@@ -356,7 +363,7 @@ func (l *soundLooks) event(line string) soundEvent {
 			delete(l.young, eventIndex(line))
 		} else if l.now().Sub(l.young[eventIndex(line)]) >= looksBusy {
 			// of several Bluetooth devices, which one plays matters at once
-			calm = calm && strings.Count(l.have["sinks"].out, "\tName: bluez_sink.") < 2
+			calm = calm && strings.Count(l.good["sinks"], "\tName: bluez_sink.") < 2
 		} else {
 			calm = calm && l.right
 		}
@@ -548,7 +555,11 @@ var (
 
 // lookAtSound runs every soundLook.
 func lookAtSound() {
+	waited := looks.waits()
 	news, ok := looks.news()
+	if waited && !looks.waits() && levelWaits.Load() {
+		levelLook(0) // a pause
+	}
 	routeMu.Lock()
 	suspects := len(stalls.since) > 0
 	routeMu.Unlock()
@@ -560,6 +571,7 @@ func lookAtSound() {
 		watchdog()
 	}
 	checkLost()
+	resumeHeld()
 	if sweep {
 		// the move memory keeps it from moving a stream the policy put back
 		ensureSink()

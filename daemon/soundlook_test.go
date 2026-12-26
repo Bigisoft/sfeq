@@ -474,28 +474,94 @@ func TestStreamsOnABluetoothDevice(t *testing.T) {
 
 func TestSoundThreads(t *testing.T) {
 	now, pid := time.Unix(1000, 0), "7"
-	wakes, ok := map[string]int64{"8": 100, "9": 5}, true
+	wakes, ok := map[string]int64{"8": 100, "9": 5, "10": 0}, true
 	s := &soundThreads{read: func() (string, map[string]int64, bool) { return pid, maps.Clone(wakes), ok }}
-	look := func(why string, after time.Duration, more int64, want sleepState, trusted bool) {
+	// all threads wake up, and the output that plays more often
+	look := func(why string, after time.Duration, all, more int64, want sleepState, trusted bool) {
 		t.Helper()
-		now, wakes["8"] = now.Add(after), wakes["8"]+more
+		now = now.Add(after)
+		for k := range wakes {
+			wakes[k] += all
+		}
+		wakes["8"] += more
 		if st, tr := s.look(now); st != want || tr != trusted {
 			t.Errorf("%s: %v %v, want %v %v", why, st, tr, want, trusted)
 		}
 	}
-	look("the first look", 0, 0, soundPlays, false)
-	look("too soon to tell", sleepLeast/2, 0, soundPlays, false)
-	look("music", 5*time.Second, 120, soundPlays, false)
-	look("an output without a device", 5*time.Second, 3, soundSleeps, true)
-	look("a song began just now", 5*time.Second, 10, soundPlays, true)
-	look("the last look is long ago", sleepMost+time.Second, 0, soundPlays, true)
-	look("asleep", 5*time.Second, 0, soundSleeps, true)
-	wakes["10"] = 0
-	look("a new thread", 5*time.Second, 0, soundPlays, true)
-	pid = "11"
-	look("another sound service", 5*time.Second, 0, soundPlays, false)
+	look("the first look", 0, 0, 0, soundPlays, false)
+	look("too soon to tell", time.Second, 0, 0, soundPlays, false)
+	look("music", 5*time.Second, 0, 120, soundPlays, false)
+	look("music, and it is woken", 5*time.Second, 30, 120, soundPlays, false)
+	look("the phone tries to sleep", 5*time.Second, 70, 1, soundSleeps, true)
+	look("nothing at all", 5*time.Second, 0, 0, soundSleeps, true)
+	look("an output without a device", 5*time.Second, 0, 3, soundSleeps, true)
+	look("a song began a moment ago", 5*time.Second, 6, 12, soundPlays, true)
+	look("asleep", 5*time.Second, 0, 0, soundSleeps, true)
+	look("a song began since, asked again soon", time.Second, 0, 25, soundPlays, true)
+	look("the last look is long ago", sleepMost+time.Second, 0, 0, soundPlays, true)
+	look("asleep again", 5*time.Second, 0, 0, soundSleeps, true)
+	wakes["11"] = 0
+	look("a new thread", 5*time.Second, 0, 0, soundPlays, true)
+	pid = "12"
+	look("another sound service", 5*time.Second, 0, 0, soundPlays, false)
+	delete(wakes, "11")
+	delete(wakes, "10")
+	look("none to compare with", 5*time.Second, 0, 0, sleepUnknown, false)
 	ok = false
-	look("it cannot be read", 5*time.Second, 0, sleepUnknown, false)
+	look("it cannot be read", 5*time.Second, 0, 0, sleepUnknown, false)
+}
+
+// Read on a Jolla phone: the outputs' threads each second, and how much more
+// often the one that played woke up; silence, a song of 45 s, its end.
+func TestSoundThreadsOfAPhone(t *testing.T) {
+	all := []int64{14, 8, 6, 10, 2, 10, 2, 2, 0, 14, 12, 14, 2}
+	over := []int64{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 43, 27, 25, 24, 25, 28, 23, 26, 24, 23, 26, 24, 26, 24, 24, 24, 25, 24, 23, 27, 23, 27, 37, 25, 27, 23, 28, 25, 54, 28, 27, 25, 24, 35, 31, 33, 31, 25, 26, 24, 25, 23, 24, 25, 31, 38, 6, 0, 0, 0, 0, 0, 0, 0}
+	for start := range 5 { // whenever the regular look comes
+		w := map[string]int64{"deep": 0, "primary": 0, "null": 0}
+		s := &soundThreads{read: func() (string, map[string]int64, bool) { return "7", maps.Clone(w), true }}
+		for sec, o := range over {
+			for k := range w {
+				if sec < len(all) {
+					w[k] += all[sec]
+				}
+			}
+			w["deep"] += o
+			if sec%5 != start {
+				continue
+			}
+			got, _ := s.look(time.Unix(int64(1000+sec), 0))
+			if want := map[bool]sleepState{true: soundPlays, false: soundSleeps}[sec-start == 0 || sec >= 12 && sec < 58+5]; got != want && !(sec >= 58 && got == soundSleeps) {
+				t.Errorf("look at second %d: %v, want %v", sec, got, want)
+			}
+		}
+	}
+}
+
+// The equalizer goes on before the second look, whose answer is a kept one.
+func TestAnEqualizerThatGoesOnIsLeftAlone(t *testing.T) {
+	f := useFakeSound(t)
+	f.Lock()
+	f.eqCorked = true
+	f.Unlock()
+	looks.stale("sink-inputs")
+	f.rounds(1)
+	f.Lock()
+	f.eqCorked = false
+	f.Unlock()
+	f.rounds(4)
+	if a := f.actions(); a != "" {
+		t.Errorf("did %q", a)
+	}
+}
+
+func TestSwitchingOffAsksNothing(t *testing.T) {
+	p := usePlacedSound(t)
+	routeMu.Lock()
+	releaseStreams()
+	routeMu.Unlock()
+	if s := p.took(); s != "" {
+		t.Errorf("asked: %q", s)
+	}
 }
 
 func TestReadSoundThreads(t *testing.T) {
@@ -515,6 +581,8 @@ func TestReadSoundThreads(t *testing.T) {
 	put("pid", "7\n")
 	put("7/task/7/status", "Name:\tpulseaudio\nvoluntary_ctxt_switches:\t99999\nnonvoluntary_ctxt_switches:\t3\n")
 	put("7/task/8/status", "Name:\tdroid-sink\nvoluntary_ctxt_switches:\t1234\nnonvoluntary_ctxt_switches:\t77\n")
+	// on the Jolla one more with the program's name, that never rests
+	put("7/task/9/status", "Name:\tpulseaudio\nvoluntary_ctxt_switches:\t55555\nnonvoluntary_ctxt_switches:\t3\n")
 	pid, w, ok := readSoundThreads(d, d)
 	if !ok || pid != "7" || len(w) != 1 || w["8"] != 1234 {
 		t.Errorf("%q %v %v", pid, w, ok)

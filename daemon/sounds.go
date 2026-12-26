@@ -423,6 +423,9 @@ func setOutputs(o outputs, rewrite bool) {
 		log.Printf("output in use: %s", kind)
 	}
 	outputChanged()
+	if moved {
+		go resumeHeld()
+	}
 }
 
 // knowOutput gives a Bluetooth device that is new the sound in use now. It
