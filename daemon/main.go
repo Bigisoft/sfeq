@@ -737,7 +737,7 @@ func release() {
 	findStalled()
 	releaseStreams()
 	passThrough()
-	guardNow(false)
+	guardNow(func() bool { return false })
 }
 
 // releaseStreams moves every stream that plays through an equalizer to

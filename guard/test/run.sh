@@ -40,11 +40,13 @@ stop() {
 case_() { # NAME WHERE RESCUED
     server guard
     check "$1: before" "$(where)" "5 a 1 b 1 f"
+    case $1 in default-gone*) pactl set-default-sink f ;; esac
     pactl load-module module-guard-cases "$1" >/dev/null || true
     sleep 1
     check "$1: after" "$(where)" "$2"
     check "$1: put back" "$(rescued)" "$3"
     # and a stream can still be moved and played
+    [ "$(rescued)" != "" ] || [ "$1" = unload ] || pactl info
     id=$(pactl list short sink-inputs | awk '$3!="-" {print $1; exit}'); pactl move-sink-input "$id" b || true
     stop "$1"
 }
@@ -55,6 +57,8 @@ case_ output-gone "6 a 1 f" 1
 case_ stream-gone "4 a 1 b 1 f" 4
 case_ filter "5 a 1 b 1 f" 6
 case_ filter-gone "5 a 1 b" 5
+case_ default-gone1 "6 auto_null" 7
+case_ default-gone2 "6 auto_null" 7
 case_ unload "5 a 1 b 1 f" ""
 case_ twice "6 b 1 f" 6
 

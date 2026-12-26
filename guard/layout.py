@@ -14,7 +14,7 @@ FIELDS = {
     "pa_module": ["core", "argument", "proplist", "userdata", None],
     "pa_core": ["state", "mainloop", "sink_inputs", "default_sink", "hooks", None],
     "pa_sink": ["name", "input_to_master", None],
-    "pa_sink_input": ["index", "sink", "state", None],
+    "pa_sink_input": ["index", "sink", "state", "moving", None],
     "pa_hook": [None],
     "pa_object": ["_ref", "type_id", "free", "check_type", None],
 }

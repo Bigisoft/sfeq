@@ -76,6 +76,17 @@ static void from_free(void *p) {
     pa_xfree(f);
 }
 
+static void defer_cb(pa_mainloop_api *a, pa_defer_event *e, void *userdata);
+
+/* The newest of these events runs first, and it has to run before those of the
+ * clients: what they ask for next may be about such a stream. */
+static void look_first(struct userdata *u) {
+    pa_mainloop_api *a = u->module->core->mainloop;
+
+    a->defer_free(u->defer);
+    u->defer = a->defer_new(a, defer_cb, u);
+}
+
 static pa_hook_result_t start_cb(pa_core *c, pa_sink_input *i, void *userdata) {
     struct userdata *u = userdata;
     struct from *f;
@@ -83,12 +94,13 @@ static pa_hook_result_t start_cb(pa_core *c, pa_sink_input *i, void *userdata) {
     if (!i->sink)
         return PA_HOOK_OK;
 
+    if (pa_hashmap_isempty(u->from))
+        look_first(u);
     pa_hashmap_remove_and_free(u->from, PA_UINT32_TO_PTR(i->index));
     f = pa_xnew(struct from, 1);
     f->index = i->index;
     f->sink = pa_xstrdup(i->sink->name);
     pa_hashmap_put(u->from, PA_UINT32_TO_PTR(f->index), f);
-    c->mainloop->defer_enable(u->defer, 1);
     return PA_HOOK_OK;
 }
 
@@ -154,13 +166,19 @@ static void rescue(struct userdata *u, struct from *f, unsigned depth) {
     if (back && (s = pa_namereg_get(c, f->sink, PA_NAMEREG_SINK)) && pa_sink_input_finish_move(i, s, false) >= 0)
         pa_log_warn("Stream %u was left without an output, it is back on %s.", f->index, f->sink);
     else if (PA_SINK_INPUT_IS_LINKED(i->state) && !i->sink) {
-        if (c->default_sink && ready(u, c->default_sink->name, depth) && PA_SINK_INPUT_IS_LINKED(i->state) && !i->sink) {
+        /* helping others may end the default output, and its name with it */
+        char *name = pa_xstrdup(c->default_sink ? c->default_sink->name : NULL);
+
+        if (name && ready(u, name, depth) && PA_SINK_INPUT_IS_LINKED(i->state) && !i->sink) {
             pa_log_warn("Stream %u was left without an output and %s is gone, it goes where the server puts it.", f->index, f->sink);
             pa_sink_input_fail_move(i);
         } else if (PA_SINK_INPUT_IS_LINKED(i->state) && !i->sink) {
             pa_log_warn("Stream %u was left without an output and there is none for it: ending it.", f->index);
+            if (i->moving) /* a filter lets go of its output's queue, which may be gone */
+                i->moving(i, NULL);
             pa_sink_input_kill(i);
         }
+        pa_xfree(name);
     }
     pa_sink_input_unref(i);
 
@@ -189,9 +207,9 @@ static void defer_cb(pa_mainloop_api *a, pa_defer_event *e, void *userdata) {
     struct userdata *u = userdata;
 
     a->defer_enable(e, 0);
-    look(u);
+    look(u); /* what is taken off meanwhile may have made another event of it */
     if (!pa_hashmap_isempty(u->from))
-        a->defer_enable(e, 1);
+        a->defer_enable(u->defer, 1);
 }
 
 int pa__init(pa_module *m) {
@@ -225,8 +243,7 @@ void pa__done(pa_module *m) {
     if (!(u = m->userdata))
         return;
 
-    /* what was just taken off is still looked after; not when the server ends
-     * and everything goes */
+    /* what was just taken off is still looked after */
     if (m->core->state == PA_CORE_RUNNING)
         look(u);
 

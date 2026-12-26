@@ -176,6 +176,64 @@ func TestGuardAfterManyRestarts(t *testing.T) {
 	g.took(t, true)
 }
 
+// Its work is done when a change of output fails, which can be hours after it
+// was loaded.
+func TestGuardWithASoundServiceThatEndsAgainAndAgain(t *testing.T) {
+	g := newFakeGuard()
+	g.took(t, true, loadGuard)
+	for i := 1; i < guardEnds; i++ {
+		g.again(5*time.Hour, true)
+		g.took(t, true, loadGuard)
+	}
+	g.again(5*time.Hour, false) // a restart for the user: it held
+	g.took(t, true, loadGuard)
+	for i := 1; i < guardEnds; i++ {
+		g.again(5*time.Hour, true)
+		g.took(t, true, loadGuard)
+	}
+	g.again(5*time.Hour, true)
+	g.took(t, true)
+}
+
+// One that is not confirmed is tried again in the same run, a few times.
+func TestGuardIsTriedAgain(t *testing.T) {
+	g := newFakeGuard()
+	g.loadErr = errors.New("timeout")
+	g.took(t, true, loadGuard)
+	g.loadErr = nil
+	g.took(t, true, loadGuard)
+	g.mods = "" // by hand
+	g.took(t, true)
+
+	g = newFakeGuard()
+	g.loadErr = errors.New("timeout")
+	for range guardTries {
+		g.took(t, true, loadGuard)
+	}
+	g.took(t, true)
+
+	// it was loaded, only the answer was late
+	g = newFakeGuard()
+	g.loadErr = errors.New("timeout")
+	g.took(t, true, loadGuard)
+	g.loadErr, g.mods = nil, "Module #40\n\tName: module-sfeq-guard\n\tArgument: rev=aaaa1111\n"
+	g.took(t, true)
+	g.mods = ""
+	g.took(t, true)
+}
+
+func TestGuardNotIntoAServerThatJustChanged(t *testing.T) {
+	g := newFakeGuard()
+	n := 0
+	g.server = func() (string, error) {
+		if n++; n > 1 {
+			return "another", nil
+		}
+		return g.sum, nil
+	}
+	g.took(t, true)
+}
+
 // It is noted before it is loaded: one that ends the sound service while it is
 // being loaded is not loaded a second time.
 func TestGuardThatEndsTheSoundServiceAtOnce(t *testing.T) {

@@ -46,6 +46,8 @@ const (
 	guardModule = "module-sfeq-guard"
 	guardFile   = "/usr/lib64/pulse-17.0/modules/" + guardModule + ".so"
 	guardSoon   = 10 * time.Minute // an end of the sound service so soon after loading counts against it
+	guardEnds   = 3                // so many runs in a row that ended by themselves do too, however long they were
+	guardTries  = 3                // of loading it in one run, when that is not confirmed
 	guardUnsure = 5                // so many in a row that seem to be for the user do too
 )
 
@@ -59,7 +61,10 @@ type guardState struct {
 	Boot     string    `json:"boot"`
 	Run      time.Time `json:"run"`              // start of the sound service it was loaded into
 	Loaded   time.Time `json:"loaded"`           // when
-	Restarts int       `json:"restarts"`         // how often systemd had started it again by itself
+	Restarts int       `json:"restarts"`         // how often systemd had started it again by itself, -1: not known
+	OK       bool      `json:"ok"`             // it was there
+	Tries    int       `json:"tries"`
+	Ends     int       `json:"ends,omitempty"` // runs in a row that ended by themselves
 	Unsure   int       `json:"unsure,omitempty"` // ends soon after loading, but not by themselves as far as is known
 	Bad      bool      `json:"bad,omitempty"`
 }
@@ -90,12 +95,16 @@ func guardLoaded(modules string) (rev string, ok bool) {
 	return "", false
 }
 
-// endedSoon: the sound service it was loaded into ended soon after, and
+// ended: whether the sound service it was loaded into ended soon after, and
 // whether by itself. A restart for the user makes systemd count from 0, which
 // can also hide an end before it, so those are not trusted without limit.
-func (s guardState) endedSoon(run time.Time, restarts int, restartsErr error) (soon, itself bool) {
-	soon = run.After(s.Run) && run.Sub(s.Loaded) < guardSoon
-	return soon, soon && (restartsErr != nil || restarts > s.Restarts)
+// What is not known counts against it only when it was soon.
+func (s guardState) ended(run time.Time, restarts int, restartsErr error) (soon, itself bool) {
+	soon = run.Sub(s.Loaded) < guardSoon
+	if restartsErr != nil || s.Restarts < 0 {
+		return soon, soon
+	}
+	return soon, restarts > s.Restarts
 }
 
 // keepGuard loads or unloads it. It returns what there is to say, "" if
@@ -124,6 +133,10 @@ func keepGuard(o guardOps, want bool) string {
 		return "unloaded"
 	}
 	if loaded && have == o.rev {
+		if st, ok := o.read(); ok && !st.OK { // the answer had not come in time
+			st.OK = true
+			_ = o.write(st)
+		}
 		return ""
 	}
 	if loaded { // from before an update
@@ -147,38 +160,55 @@ func keepGuard(o guardOps, want bool) string {
 		return "not loaded, the start of the sound service is not known"
 	}
 	restarts, rerr := o.restarts()
-	unsure := 0
+	if rerr != nil {
+		restarts = -1
+	}
+	next := guardState{Rev: o.rev, Server: sum, Boot: o.boot(), Run: run, Restarts: restarts}
 	st, known := o.read()
 	if known && st.Rev == o.rev && st.Server == sum {
 		if st.Bad {
-			return "not loaded, the sound service ended soon after the last time"
+			return "not loaded, the sound service ended too often or too soon with it"
 		}
 		if st.Boot == o.boot() {
-			if st.Run.Equal(run) {
-				return "" // unloaded by hand
+			soon, itself := false, false
+			switch {
+			case st.Run.IsZero(): // the service unloaded it
+			case st.Run.Equal(run):
+				if st.OK || st.Tries >= guardTries {
+					return "" // unloaded by hand, or it is not taken
+				}
+				next.Tries, next.Ends, next.Unsure = st.Tries, st.Ends, st.Unsure
+			default:
+				soon, itself = st.ended(run, restarts, rerr)
+				if itself {
+					next.Ends = st.Ends + 1
+				} else if soon {
+					next.Ends, next.Unsure = st.Ends, st.Unsure+1
+				}
 			}
-			soon, itself := st.endedSoon(run, restarts, rerr)
-			if st.Run.IsZero() {
-				soon, itself = false, false
-			}
-			if soon {
-				unsure = st.Unsure + 1
-			}
-			if itself || unsure >= guardUnsure {
+			if soon && itself || next.Ends >= guardEnds || next.Unsure >= guardUnsure {
 				st.Bad = true
 				if err := o.write(st); err != nil {
 					log.Printf("guard: %v", err)
 				}
-				return "not loaded, the sound service ended soon after the last time"
+				return "not loaded, the sound service ended too often or too soon with it"
 			}
 		}
 	}
 	// noted before: it may end the sound service at once
-	if err := o.write(guardState{Rev: o.rev, Server: sum, Boot: o.boot(), Run: run, Loaded: o.now(), Restarts: restarts, Unsure: unsure}); err != nil {
+	next.Loaded, next.Tries = o.now(), next.Tries+1
+	if err := o.write(next); err != nil {
 		return fmt.Sprintf("not loaded, that cannot be noted: %v", err)
+	}
+	if again, err := o.server(); err != nil || again != sum || !o.run().Equal(run) {
+		return "not loaded, the sound service is just starting anew"
 	}
 	if _, err := o.pactl("load-module", guardModule, "rev="+o.rev); err != nil {
 		return fmt.Sprintf("the sound service does not take it: %v", err)
+	}
+	next.OK = true
+	if err := o.write(next); err != nil {
+		log.Printf("guard: %v", err)
 	}
 	return "loaded, for pulseaudio " + pkg
 }
@@ -190,13 +220,13 @@ var (
 	guardSaid string
 	guardPath = filepath.Join(dir, "guard.json")
 	// replaced in tests
-	checkGuard = func() { go guardNow(!compat.Load()) }
+	checkGuard = func() { go guardNow(func() bool { return !compat.Load() }) }
 )
 
-func guardNow(want bool) {
+func guardNow(want func() bool) {
 	guardMu.Lock()
 	defer guardMu.Unlock()
-	if s := keepGuard(liveGuardOps(), want); s != "" && s != guardSaid {
+	if s := keepGuard(liveGuardOps(), want()); s != "" && s != guardSaid {
 		guardSaid = s
 		log.Printf("guard: %s", s)
 	}

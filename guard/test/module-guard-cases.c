@@ -86,6 +86,14 @@ int pa__init(pa_module *m) {
         for (k = 0; k < n; k++)
             pa_assert_se(pa_sink_input_finish_move(list[k], b, false) >= 0);
         n = take(c, b, list);
+    } else if (pa_startswith(what, "default-gone")) { /* the default output is a filter, all others go */
+        bool first = pa_endswith(what, "1");
+
+        n = take(c, first ? a : b, list);
+        n += take(c, f, list + n);
+        n += take(c, first ? b : a, list + n);
+        pa_module_unload(a->module, true);
+        pa_module_unload(b->module, true);
     } else
         return -1;
     pa_log("case %s: %u streams", what, n);

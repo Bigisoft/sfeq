@@ -25,6 +25,7 @@ pa_sink size: 1424
 pa_sink_input.index: at 40, size 4
 pa_sink_input.sink: at 96, size 8
 pa_sink_input.state: at 56, size 4
+pa_sink_input.moving: at 1232, size 8
 pa_sink_input size: 1592
 pa_hook size: 24
 pa_object._ref: at 0, size 4

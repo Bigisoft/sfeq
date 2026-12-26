@@ -207,7 +207,10 @@ if [ "$1" -ne 0 ] && [ ! -e /usr/lib64/pulse-17.0/modules/module-sfeq-guard.so ]
     for d in /run/user/[0-9]*; do
         [ -S "$d/pulse/native" ] || continue
         u=$(getent passwd "${d##*/}" | cut -d: -f1)
-        [ -z "$u" ] || runuser -u "$u" -- env XDG_RUNTIME_DIR="$d" pactl unload-module module-sfeq-guard </dev/null >/dev/null 2>&1 || :
+        h=$(getent passwd "${d##*/}" | cut -d: -f6)
+        [ -n "$u" ] && [ -n "$h" ] || continue
+        runuser -u "$u" -- env HOME="$h" XDG_RUNTIME_DIR="$d" pactl unload-module module-sfeq-guard </dev/null >/dev/null 2>&1 || :
+        runuser -u "$u" -- rm -f "$h/.config/sfeq/guard.json" </dev/null >/dev/null 2>&1 || :
     done
 fi
 # erase: no Bluetooth HD voice at the next start of the sound service (the
