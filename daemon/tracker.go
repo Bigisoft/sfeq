@@ -107,5 +107,6 @@ func resetRouting() {
 	routeMu.Lock()
 	tracker.reset()
 	clear(pausedEq)
+	publishPaused()
 	routeMu.Unlock()
 }
