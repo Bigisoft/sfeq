@@ -1,0 +1,472 @@
+#!/usr/bin/env python3
+"""Loads the app with stand-ins for Silica and the service (test/imports) and
+uses it: what each page shows, what each control sends, that nothing on the
+first page moves, and that it fits the Jolla Phone 2026 without scrolling.
+
+qml_test.py --font LIGHT.ttf --heading EXTRALIGHT.ttf [--shots DIR]
+
+Needs PySide6 and the phone's font: its own from /usr/share/fonts/sail-sans-pro
+or Source Sans Pro 2.045, which it is made from and which measures the same.
+The sizes of the stand-ins come from a screenshot: the fit is an estimate, good
+to about 20 of the 2272 pixels.
+"""
+import argparse
+import json
+import os
+import sys
+import traceback
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+from PySide6.QtCore import QEventLoop, QPoint, QTimer, QUrl, Qt, qInstallMessageHandler
+from PySide6.QtGui import QFontDatabase, QGuiApplication, QImage, QPainter, QPen, QColor
+from PySide6.QtQml import QQmlComponent, QQmlExpression, qmlContext
+from PySide6.QtQuick import QQuickImageProvider, QQuickView
+from PySide6.QtTest import QTest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+WIDTH, HEIGHT = 1032, 2272
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--font", required=True)
+ap.add_argument("--heading", required=True)
+ap.add_argument("--shots")
+ap.add_argument("--qml", default=os.path.join(HERE, "qml"))
+opt = ap.parse_args()
+
+messages = []
+qInstallMessageHandler(lambda kind, ctx, text: messages.append(text))
+gui = QGuiApplication([])
+
+
+class Icons(QQuickImageProvider):
+    """image://theme/<name>?<colour>: a ring in that colour, an arrow for "right"."""
+
+    def __init__(self):
+        super().__init__(QQuickImageProvider.ImageType.Image)
+
+    def requestImage(self, name, size, want):
+        n = max(want.width(), 16)
+        im = QImage(n, n, QImage.Format.Format_ARGB32)
+        im.fill(0)
+        p = QPainter(im)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(name.partition("?")[2] or "white"), max(1, n / 14)))
+        if "right" in name:
+            p.drawPolyline([QPoint(int(n * .4), int(n * .25)), QPoint(int(n * .65), n // 2), QPoint(int(n * .4), int(n * .75))])
+        else:
+            p.drawEllipse(n // 5, n // 5, n * 3 // 5, n * 3 // 5)
+        p.end()
+        return im
+
+
+def family(path):
+    return QFontDatabase.applicationFontFamilies(QFontDatabase.addApplicationFont(path))[0]
+
+
+def wait(ms):
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec()
+
+
+STATE = {"enabled": True, "preamp": 0, "gains": [0] * 10, "preset": "flat", "active": True, "speaker": True,
+         "bluetooth": False, "enhancer": "off", "width": 0, "bass": 0, "loudness": 0, "callMusicLevel": 60}
+LEVELS = [{"id": "sbc", "kbps": 328, "state": ""}, {"id": "sbc_xq_453", "kbps": 453, "state": "maybe"}]
+SPEAKER = {"addr": "02:00:00:00:00:01", "name": "Test Speaker", "codecNow": "sbc", "kbps": 328, "level": "sbc",
+           "choice": "", "reason": "", "slowRadio": False, "levels": LEVELS}
+BT = {"speaker": False, "bluetooth": True, "btDevice": SPEAKER}
+
+
+class App:
+    """The app as started with this state of the service."""
+
+    def __init__(self, conf=None, up=True, scale=1, **state):
+        messages.clear()
+        self.view = v = QQuickView()
+        e = v.engine()
+        e.addImportPath(os.path.join(HERE, "test", "imports"))
+        e.addImageProvider("theme", Icons())
+        self.keep = []
+        self.bus = self.make("import QtQuick 2.6\nQtObject { property var state; property var conf; property bool up; property var calls: [] }")
+        self.bus.setProperty("state", {**STATE, **state})
+        self.bus.setProperty("conf", conf or {})
+        self.bus.setProperty("up", up)
+        e.rootContext().setContextProperty("bus", self.bus)
+        self.make("import Sailfish.Silica 1.0\nimport QtQuick 2.6\nItem { Component.onCompleted: { Theme.fontFamily = '%s'; Theme.fontFamilyHeading = '%s'; Theme.textScale = %s } }"
+                  % (family(opt.font), family(opt.heading), scale))
+        self.stack = self.make("import Sailfish.Silica 1.0\nPageStack { }")
+        e.rootContext().setContextProperty("pageStack", self.stack)
+        v.setColor(QColor("#2b2622"))
+        v.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
+        v.resize(WIDTH, HEIGHT)
+        v.setSource(QUrl.fromLocalFile(os.path.join(opt.qml, "sfeq.qml")))
+        assert v.rootObject(), [x.toString() for x in v.errors()]
+        v.show()
+        wait(80)
+
+    def make(self, text):
+        c = QQmlComponent(self.view.engine())
+        c.setData(text.encode(), QUrl("file:///test.qml"))
+        o = c.create()
+        assert o, c.errorString()
+        self.keep += [c, o]
+        return o
+
+    def js(self, text, obj=None):
+        obj = obj or self.view.rootObject()
+        x = QQmlExpression(qmlContext(obj), obj, text)
+        r = x.evaluate()
+        assert not x.hasError(), x.error().toString()
+        r = r[0] if isinstance(r, tuple) else r
+        return r.toVariant() if hasattr(r, "toVariant") else r
+
+    def service(self, **change):
+        """The service's state changes and the app looks again."""
+        self.bus.setProperty("state", {**self.state(), **change})
+        self.js("refreshStatus()")
+        wait(30)
+
+    def state(self):
+        s = self.bus.property("state")
+        return s.toVariant() if hasattr(s, "toVariant") else s
+
+    def calls(self, method):
+        c = self.bus.property("calls")
+        c = c.toVariant() if hasattr(c, "toVariant") else c
+        return [x[1:] for x in c if x[0] == method]
+
+    def sent(self):
+        wait(120)
+        return json.loads(self.calls("Set")[-1][0])
+
+    @property
+    def page(self):
+        return self.js("pageStack.currentPage")
+
+    def items(self, root=None):
+        for c in (root or self.page).childItems():
+            yield c
+            yield from self.items(c)
+
+    def item(self, name):
+        return next(i for i in self.items() if i.objectName() == name)
+
+    def with_prop(self, prop, value):
+        return next(i for i in self.items() if i.property(prop) == value and i.metaObject().indexOfProperty(prop) >= 0)
+
+    def texts(self):
+        return [i.property("text") for i in self.items()
+                if i.metaObject().indexOfProperty("lineCount") >= 0 and i.isVisible() and i.opacity() > 0]
+
+    def tap(self, item, dx=0.5):
+        p = item.mapToScene(item.boundingRect().topLeft())
+        q = QPoint(int(p.x() + item.width() * dx), int(p.y() + item.height() / 2))
+        assert 0 <= q.x() < WIDTH and 0 <= q.y() < HEIGHT, "not on the screen: %s" % q
+        QTest.mouseClick(self.view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, q)
+        wait(40)
+
+    def drag(self, item, a, b):
+        p = item.mapToScene(item.boundingRect().topLeft())
+        at = lambda d: QPoint(int(p.x() + item.width() * d), int(p.y() + item.height() / 2))
+        n = Qt.KeyboardModifier.NoModifier
+        QTest.mousePress(self.view, Qt.MouseButton.LeftButton, n, at(a))
+        QTest.mouseMove(self.view, at((a + b) / 2))
+        QTest.mouseMove(self.view, at(b))
+        QTest.mouseRelease(self.view, Qt.MouseButton.LeftButton, n, at(b))
+        wait(40)
+
+    def menu(self, text):
+        m = self.item("pullDownMenu")
+        next(i for i in m.childItems() if i.property("text") == text).clicked.emit()
+        wait(40)
+
+    def pop(self):
+        self.js("pageStack.pop()")
+        wait(40)
+
+    def flick(self):
+        return next(i for i in self.items() if i.metaObject().indexOfProperty("contentHeight") >= 0)
+
+    def need(self):
+        return self.flick().property("contentHeight")
+
+    def column(self):
+        return next(i for i in self.items(self.flick()) if i.metaObject().className().startswith("QQuickColumn"))
+
+    def shot(self, name):
+        if opt.shots:
+            os.makedirs(opt.shots, exist_ok=True)
+            wait(60)
+            self.view.grabWindow().scaledToWidth(516, Qt.TransformationMode.SmoothTransformation).save(os.path.join(opt.shots, name + ".png"))
+
+    def clean(self):
+        bad = [m for m in messages if ".qml" in m and "deprecated" not in m]
+        assert not bad, "\n".join(bad)
+
+
+# ---- the tests
+
+def test_first_page_fits():
+    worst = {}
+    for name, kw in {
+        "speaker": {},
+        "bluetooth": dict(BT, enhancer="music", width=35, bass=40, loudness=30),
+        "everything": dict(BT, conf={"/apps/sfupdate/available/sfeq": "9.9.9"}, preset="rock", gains=[12] * 10, compat=True, appCall=True, enhancer="custom",
+                           btSilent=[{"name": "Test Headphones", "working": True}]),
+        "restart": dict(active=False, restart=True), "unsupported": dict(active=False, unsupported=True), "notloaded": dict(active=False),
+        "off": dict(enabled=False), "silent": dict(btSilent=[{"name": "Test Headphones", "working": False}]), "service": dict(up=False),
+    }.items():
+        a = App(**kw)
+        worst[name] = a.need()
+        a.shot("first-" + name)
+        a.clean()
+    print("   first page needs %s of %d" % ({k: round(v) for k, v in worst.items()}, HEIGHT))
+    assert max(worst.values()) <= HEIGHT - 40, worst      # what the stand-ins may be off
+
+
+def test_nothing_moves():
+    a = App()
+    before = [i for i in a.column().childItems() if i.objectName() != "updateNotice"]
+    places = lambda: [(round(i.y()), round(i.height())) for i in before]
+    was = places()
+
+    def look(why):
+        assert places() == was, "moved: " + why
+    for why, change in [("problem", dict(compat=True)), ("no sound", dict(btSilent=[{"name": "Test", "working": True}])), ("bluetooth", BT),
+                        ("call", dict(appCall=True)), ("not loaded", dict(active=False)), ("restart", dict(restart=True))]:
+        a.service(**change)
+        look(why)
+    a.js("applyPreset('bass')")
+    wait(300)
+    assert any("Strong boosts" in t for t in a.texts())
+    look("clipping hint")
+    for e in ("music", "movie", "voice", "custom", "off"):
+        a.js("applyEnhancer('%s')" % e)
+        look("enhancer " + e)
+    a.js("toggle()")
+    look("off")
+    a.bus.setProperty("conf", {"/apps/sfupdate/available/sfeq": "9.9.9"})
+    wait(30)
+    assert any("Version 9.9.9" in t for t in a.texts())
+    look("update note")
+    a.bus.setProperty("up", False)
+    a.js("refreshStatus()")
+    look("service gone")
+    a.clean()
+
+
+def test_status_line():
+    silent = [{"name": "Test Headphones", "working": True}]
+    for kw, text, more in [
+        ({}, "Speaker, protection on", None), (BT, "Bluetooth, protection on", None), (dict(BT, noBtProtect=True), "Bluetooth, protection off", None),
+        (dict(speaker=False), "Headphones", None), (dict(up=False), "The equalizer service is not running.", None),
+        (dict(compat=True), "Paused on this phone", "The equalizer is paused on this phone: its sound"),
+        (dict(active=False, unsupported=True), "Not supported", "This phone is not supported: the equalizer"),
+        (dict(active=False, restart=True), "Restart the phone once", "This phone's sound system has to read"),
+        (dict(active=False), "Not loaded yet", "The equalizer is not loaded yet. If this stays"),
+        (dict(btSilent=silent), "Test Headphones: no sound", "Test Headphones is connected, but its music channel is not"),
+    ]:
+        a = App(**kw)
+        s = a.item("statusText")
+        assert s.property("text") == text and s.isVisible(), (s.property("text"), text)
+        assert s.width() >= s.implicitWidth(), "cut: " + text
+        first = a.page
+        a.tap(a.item("status"))
+        assert (a.page != first) == bool(more), text
+        if more:
+            assert any(t.startswith(more) for t in a.texts()), a.texts()
+            assert text in a.texts()
+            a.shot("problem-" + text.split(":")[0].replace(" ", "-").lower())
+        a.clean()
+    # all problems are on the page, and it closes when they are gone
+    a = App(compat=True, btSilent=silent)
+    a.tap(a.item("status"))
+    assert "Test Headphones: no sound" in a.texts() and "Paused on this phone" in a.texts()
+    a.service(compat=False, btSilent=[])
+    assert a.item("statusText").property("text") == "Speaker, protection on"
+    a.clean()
+
+
+def test_rows():
+    row = lambda a, n: a.item(n).property("name") + a.item(n).property("value")
+    dev = lambda **k: dict(BT, btDevice=dict(SPEAKER, **k))
+    testing = [dict(LEVELS[0]), dict(LEVELS[1], state="testing")]
+    for kw, want in [
+        ({}, "No device connected"), (BT, "Test Speaker, Standard"), (dev(codecNow="sbc_xq_453", level="sbc_xq_453"), "Test Speaker, High"),
+        (dev(codecNow="sbc_xq_453", level="sbc_xq_453", levels=testing), "Test Speaker, High, being tested"),
+        (dict(BT, noBtProtect=True), "Test Speaker, Standard, protection off"),
+        (dict(btSilent=[{"name": "Test Headphones"}]), "Test Headphones, no sound"),
+        (dict(btSilent=[{"name": ""}]), "A Bluetooth device, no sound"), (dict(speaker=False, bluetooth=True), "A Bluetooth device"),
+    ]:
+        assert row(App(**kw), "bluetoothRow") == want, (row(App(**kw), "bluetoothRow"), want)
+    # a long name is cut, not what comes after it
+    a = App(**dict(dev(name="A Very Long Device Name " * 4), noBtProtect=True))
+    ends = [i for i in a.items(a.item("bluetoothRow")) if i.property("text") == ", Standard, protection off"]
+    assert ends[0].width() >= ends[0].implicitWidth() and ends[0].x() + ends[0].width() < WIDTH
+    assert row(App(), "callsRow") == "HD voice off"
+    assert row(App(hdVoice=True), "callsRow") == "HD voice on"
+    assert row(App(appCall=True), "callsRow") == "Music during call 60%"
+    assert row(App(), "fineRow") == "Preamp +0.0 dB"
+    assert row(App(preamp=-6), "fineRow") == "Preamp -6.0 dB"
+
+
+def test_first_page_controls():
+    a = App()
+    a.tap(a.with_prop("text", "Bass boost"))
+    assert a.sent()["preset"] == "bass" and a.sent()["gains"][:3] == [6, 5, 4]
+    wait(100)
+    a.tap(a.item("headroom"))
+    assert a.sent()["preamp"] == -6
+    a.tap(a.item("headroom"))      # gone: a tap there does nothing
+    assert a.sent()["preamp"] == -6 and not any("Strong boosts" in t for t in a.texts() if a.item("headroom").opacity() > 0)
+    a.tap(a.with_prop("text", "Movie"))
+    assert [a.sent()[k] for k in ("enhancer", "width", "bass", "loudness")] == ["movie", 60, 50, 50]
+    a.menu("Reset everything")
+    assert [a.sent()[k] for k in ("preset", "enhancer", "preamp", "width")] == ["flat", "off", 0, 0]
+    a.menu("Turn off")
+    assert a.sent()["enabled"] is False
+    a.menu("Turn on")
+    assert a.sent()["enabled"] is True
+    for name, title in [("adjust", "Sound enhancer"), ("bluetoothRow", "Bluetooth"), ("callsRow", "Calls"), ("fineRow", "Fine tuning")]:
+        a.tap(a.item(name))
+        assert a.texts()[0] == title, a.texts()
+        a.pop()
+    a.menu("About and updates")
+    assert a.texts()[0] == "About"
+    a.clean()
+
+
+def test_enhancer_page():
+    a = App(enhancer="music", width=35, bass=40, loudness=30)
+    a.tap(a.item("adjust"))
+    a.shot("page-enhancer")
+    assert a.need() <= HEIGHT
+    assert "Wider stereo, fuller bass and a little extra loudness." in a.texts()
+    s = a.with_prop("label", "Bass enhancement")
+    assert s.property("value") == 40
+    a.drag(s, 0.4, 0.8)
+    r = a.sent()
+    assert r["enhancer"] == "custom" and r["bass"] > 60 and r["width"] == 35
+    assert "Your own mix of the three settings below." in a.texts()
+    a.tap(a.with_prop("text", "Voice"))
+    assert [i.property("value") for i in a.items() if i.property("stepSize") == 5] == [0, 0, 60]
+    a.clean()
+
+
+def test_bluetooth_page():
+    a = App(**BT)
+    a.tap(a.item("bluetoothRow"))
+    a.shot("page-bluetooth")
+    box = a.with_prop("label", "Quality for Test Speaker")
+    assert box.property("value") == "Standard, 328 kbit/s" and box.property("description") == "Playing now: Standard, 328 kbit/s."
+    assert not a.calls("SetBtDeviceCodec"), "opening the page must not switch"
+    a.js("choose(1)", box)
+    assert "Try it" in [i.property("acceptText") for i in a.items()] and not a.calls("SetBtDeviceCodec")
+    a.js("pageStack.currentPage.rejected()")
+    a.pop()
+    assert box.property("currentIndex") == 0 and not a.calls("SetBtDeviceCodec")
+    a.js("choose(1)", box)
+    a.js("pageStack.currentPage.accepted()")
+    a.pop()
+    assert a.calls("SetBtDeviceCodec") == [["02:00:00:00:00:01", "sbc_xq_453"]]
+    a.tap(a.with_prop("text", "Bluetooth protection"))
+    assert a.sent()["noBtProtect"] is True
+    a.clean()
+    # opened while High plays: shown, not switched
+    a = App(**dict(BT, btDevice=dict(SPEAKER, codecNow="sbc_xq_453", level="sbc_xq_453")))
+    a.tap(a.item("bluetoothRow"))
+    assert a.with_prop("label", "Quality for Test Speaker").property("currentIndex") == 1
+    a.service(btDevice=None, bluetooth=False, btSilent=[{"name": "Test Headphones", "working": True}])
+    assert not a.calls("SetBtDeviceCodec")
+    assert any(t.startswith("Test Headphones is connected, but") for t in a.texts())
+    assert any(t.startswith("Bluetooth music quality: every device") for t in a.texts())
+    a.shot("page-bluetooth-nosound")
+    a.clean()
+    # came back at Standard although High was chosen: a tap on it keeps it
+    a = App(**dict(BT, btDevice=dict(SPEAKER, choice="sbc_xq_453", reason="reconnected")))
+    a.tap(a.item("bluetoothRow"))
+    a.js("choose(0)", a.with_prop("label", "Quality for Test Speaker"))
+    assert a.calls("SetBtDeviceCodec") == [["02:00:00:00:00:01", "sbc"]]
+
+
+def test_calls_page():
+    a = App(appCall=True, callRules="old")
+    a.tap(a.item("callsRow"))
+    a.shot("page-calls")
+    s = a.item("callMusic")
+    assert "Music during call, % of its normal volume (the volume keys set the voices)" in a.texts()
+    assert s.isVisible() and s.property("value") == 60
+    a.drag(s, 0.5, 0.3)
+    wait(200)
+    assert a.calls("SetCallMusic")[-1][0] < 40 and a.js("callMusicDragging") is False
+    assert any(t.startswith("Calls in Android apps (Discord, Teams, ...) keep") for t in a.texts())
+    a.js("choose(1)", a.with_prop("label", "Microphone in app calls"))
+    assert a.sent()["appCallMic"] == "headset"
+    a.tap(a.with_prop("text", "Bluetooth HD voice"))
+    assert a.sent()["hdVoice"] is True
+    a.service(appCall=False, hdVoicePending=True)
+    assert not s.isVisible()
+    assert a.with_prop("text", "Bluetooth HD voice").property("description").endswith(" Restart the phone to apply the change.")
+    a.clean()
+
+
+def test_fine_tuning_page():
+    a = App(preset="rock", gains=[4, 3, 2, 0, -1, -1, 1, 2, 3, 4])
+    a.tap(a.item("fineRow"))
+    a.shot("page-fine")
+    print("   fine tuning needs %d of %d" % (a.need(), HEIGHT))
+    assert a.need() <= HEIGHT
+    rows = [i for i in a.items() if i.metaObject().indexOfProperty("level") >= 0]
+    assert [r.property("label") for r in rows][:2] == ["Preamp", "31 Hz"] and len(rows) == 11
+    assert [r.property("level") for r in rows[1:]] == [4, 3, 2, 0, -1, -1, 1, 2, 3, 4]
+    a.drag(rows[3], 0.5, 0.7)
+    r = a.sent()
+    assert r["preset"] == "custom" and r["gains"][2] > 2 and r["gains"][:2] == [4, 3] and r["custom"] == r["gains"]
+    a.drag(rows[0], 0.5, 0.35)
+    assert a.sent()["preamp"] < 0
+    a.js("resetAll()")             # a slider follows also after a drag
+    assert rows[3].property("level") == 0 and "+0.0 dB" not in a.texts() and "0.0 dB" in a.texts()
+    a.clean()
+
+
+def test_about_page():
+    a = App(oldPlugin=True)
+    assert a.item("statusText").property("text") == "Speaker, protection on"
+    a.menu("About and updates")
+    a.shot("page-about")
+    for t in ("The equalizer keeps working with the version from before", "Works for Sailfish and Android apps", "Speaker protection: always on",
+              "Keeps the phone's speaker from being damaged"):
+        assert any(x.startswith(t) for x in a.texts()), t
+    sw = a.with_prop("text", "Check for updates")
+    assert sw.property("checked") is True
+    a.tap(sw)
+    assert a.js("checksValue.value") is False and sw.property("checked") is False
+    a.clean()
+
+
+def test_larger_text():
+    a = App(scale=1.3, **BT)
+    print("   first page at 130 %% text needs %d of %d" % (a.need(), HEIGHT))
+    a.shot("first-large-text")
+    a.clean()
+
+
+def test_cover():
+    a = App(preset="rock")
+    c = a.js("cover.createObject(pageStack)")
+    assert "Rock" in [i.property("text") for i in a.items(c)]
+    a.clean()
+
+
+failed = 0
+for name, fn in list(globals().items()):
+    if name.startswith("test_"):
+        try:
+            fn()
+            print("ok  ", name, flush=True)
+        except Exception as e:
+            failed += 1
+            print("FAIL", name, type(e).__name__, e, "line", traceback.extract_tb(e.__traceback__)[1].lineno, flush=True)
+sys.stdout.flush()
+os._exit(1 if failed else 0)
