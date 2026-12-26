@@ -265,6 +265,9 @@ func phoneKey(out, master string) string {
 		}
 		if m := reActivePort.FindStringSubmatch(blk); m != nil {
 			p := strings.ToLower(m[1])
+			if strings.Contains(p, "speaker") {
+				return outSpeaker // also "speaker and headphones": the speaker plays
+			}
 			for _, w := range []string{"head", "wired", "usb", "line"} {
 				if strings.Contains(p, w) {
 					return outWired

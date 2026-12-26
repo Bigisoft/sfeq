@@ -266,6 +266,9 @@ func TestReadOutputs(t *testing.T) {
 	if k := phoneKey(strings.ReplaceAll(btSinks, "wired_headset", "speaker"), ""); k != outSpeaker {
 		t.Errorf("port: %s", k)
 	}
+	if k := phoneKey(strings.ReplaceAll(btSinks, "wired_headset", "speaker+wired_headphone"), ""); k != outSpeaker {
+		t.Errorf("the speaker plays too: %s", k)
+	}
 	if k := phoneKey("", "sink.x"); k != outSpeaker {
 		t.Errorf("unknown counts as speaker: %s", k)
 	}
