@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestRadioFeatures(t *testing.T) {
 	r := radioLinks{}
@@ -24,5 +27,47 @@ func TestRadioFeatures(t *testing.T) {
 		if _, _, ok := r.event(p); ok {
 			t.Errorf("% x accepted", p)
 		}
+	}
+}
+
+func TestRadioListensAgainAfterARestartOfBluetooth(t *testing.T) {
+	stop := make(chan bool)
+	heard := make(chan int, 10)
+	adapter := make(chan int, 1)
+	adapter <- 0
+	now := 0
+	done := make(chan bool)
+	go func() {
+		defer close(done)
+		keepListening(func() []int {
+			select {
+			case now = <-adapter:
+			default:
+			}
+			if now < 0 {
+				return nil
+			}
+			return []int{now}
+		}, func(a int) { heard <- a; <-stop }, func(time.Duration) { time.Sleep(time.Millisecond) })
+	}()
+	if a := <-heard; a != 0 {
+		t.Fatal(a)
+	}
+	adapter <- 1
+	stop <- true // the adapter went away
+	select {
+	case a := <-heard:
+		if a != 1 {
+			t.Errorf("adapter %d", a)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("it never listens again")
+	}
+	adapter <- -1
+	stop <- true
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("without Bluetooth it must not look for ever")
 	}
 }

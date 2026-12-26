@@ -52,22 +52,46 @@ func radioFast(addr string) string {
 	return radios.fast[addr]
 }
 
-// watchRadioFeatures listens on every adapter BlueZ has.
+// watchRadioFeatures listens on every adapter there is. Bluetooth may start
+// late, and an adapter that goes (a restart of Bluetooth) ends the listening:
+// then it looks for a while for the one that comes back.
 func watchRadioFeatures() {
-	open := map[int]bool{}
-	for n := 0; n < 30 && len(open) == 0; n++ {
-		if objs, err := liveBluez.objects(); err == nil {
-			for p, ifs := range objs {
-				if _, ok := ifs["org.bluez.Adapter1"]; !ok {
-					continue
-				}
-				if a := adapterOf(string(p)); a >= 0 && !open[a] {
-					open[a] = true
-					go listenRadio(a, radioLinks{})
-				}
+	keepListening(radioAdapters, func(a int) { listenRadio(a, radioLinks{}) }, time.Sleep)
+}
+
+func radioAdapters() (res []int) {
+	objs, err := liveBluez.objects()
+	if err != nil {
+		return nil
+	}
+	for p, ifs := range objs {
+		if _, ok := ifs["org.bluez.Adapter1"]; ok {
+			if a := adapterOf(string(p)); a >= 0 {
+				res = append(res, a)
 			}
 		}
-		time.Sleep(10 * time.Second)
+	}
+	return res
+}
+
+const radioTries = 30 // every ten seconds
+
+func keepListening(find func() []int, listen func(adapter int), sleep func(time.Duration)) {
+	open, ended := map[int]bool{}, make(chan int)
+	for {
+		for n := 0; n < radioTries && len(open) == 0; n++ {
+			for _, a := range find() {
+				if !open[a] {
+					open[a] = true
+					go func() { listen(a); ended <- a }()
+				}
+			}
+			sleep(10 * time.Second)
+		}
+		if len(open) == 0 {
+			return // no Bluetooth, or its events cannot be read here
+		}
+		delete(open, <-ended)
 	}
 }
 

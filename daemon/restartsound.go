@@ -28,6 +28,7 @@ type restartOps struct {
 	callState func() (string, error) // of the phone's modem, "none" without a call
 	playing   func() []string
 	pause     func(name string) error
+	play      func(name string) error
 	sleep     func(time.Duration)
 	start     func() error
 }
@@ -96,6 +97,13 @@ func restartSound(o restartOps) string {
 	}
 	// a player may have taken its time
 	if no := restartRefusal(o); no != "" {
+		if no != restartInCall {
+			for _, p := range paused {
+				if err := o.play(p); err != nil {
+					log.Printf("restart sound: play %s: %v", p, err)
+				}
+			}
+		}
 		log.Printf("restart sound: refused: %s", no)
 		return no
 	}
@@ -134,6 +142,7 @@ func liveRestartOps() restartOps {
 		callState: liveBluez.callState,
 		playing:   mprisPlaying,
 		pause:     func(n string) error { return mprisCall(n, "Pause") },
+		play:      func(n string) error { return mprisCall(n, "Play") },
 		sleep:     time.Sleep,
 		start:     startRestartUnit,
 	}

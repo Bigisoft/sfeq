@@ -42,6 +42,7 @@ func (f *fakeRestart) ops() restartOps {
 		},
 		playing: func() []string { return []string{"a", "b"} },
 		pause:   func(n string) error { f.log = append(f.log, "pause "+n); return nil },
+		play:    func(n string) error { f.log = append(f.log, "play "+n); return nil },
 		sleep:   func(time.Duration) {},
 		start:   func() error { f.log = append(f.log, "start"); return f.err },
 	}
@@ -110,6 +111,13 @@ func TestRestartSoundLooksAgain(t *testing.T) {
 	o := f.ops()
 	o.pause = func(string) error { f.mce = "ringing"; return nil }
 	if no := restartSound(o); no != restartInCall || len(f.log) != 0 {
+		t.Errorf("%q, did %v", no, f.log)
+	}
+	// refused for something else: the music must not stay paused
+	f = newFakeRestart()
+	o = f.ops()
+	o.pause = func(string) error { delete(f.out, "list modules"); return nil }
+	if no := restartSound(o); no != restartNoAnswer || !slices.Equal(f.log, []string{"play a", "play b"}) {
 		t.Errorf("%q, did %v", no, f.log)
 	}
 }
