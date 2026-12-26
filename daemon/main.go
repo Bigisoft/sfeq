@@ -489,7 +489,7 @@ func route() {
 	// one equalizer per Bluetooth sink, with the installed plugin
 	loaded := false
 	for _, s := range sk {
-		if bad != "" || !strings.HasPrefix(s.name, "bluez_sink.") {
+		if bad != "" || !isBtMusic(s.name) {
 			continue
 		}
 		base := btEqName(s.name)
@@ -498,7 +498,14 @@ func route() {
 			continue
 		}
 		_, waited := btHeld[s.name]
+		if !failedBt[s.name].due(looks.now()) {
+			continue
+		}
 		if holdBtEq(s.name) {
+			continue
+		}
+		if inCall() { // nothing is changed on the device then
+			sweepAgain.Store(true)
 			continue
 		}
 		if n := liveName(base, sk); n != "" && !pausedEq[n] {
@@ -539,7 +546,7 @@ func route() {
 		use(m.idx, mainEq, mainEqs(sk))
 	}
 	for _, s := range sk {
-		if bad != "" || !strings.HasPrefix(s.name, "bluez_sink.") {
+		if bad != "" || !isBtMusic(s.name) {
 			continue
 		}
 		cands := btEqs(sk, btEqName(s.name))
@@ -621,18 +628,50 @@ func holdBtEq(sink string) bool {
 	return true
 }
 
-// failedBt remembers Bluetooth sinks an equalizer could not be loaded for,
-// so a failure is not retried on every event while that sink exists.
-var failedBt = map[string]bool{}
+// isBtMusic: the output of a Bluetooth device in music mode. Its output for
+// calls has the same name up to the profile at the end.
+func isBtMusic(sink string) bool {
+	rest, ok := strings.CutPrefix(sink, "bluez_sink.")
+	_, profile, _ := strings.Cut(rest, ".")
+	return ok && !strings.HasSuffix(profile, "head_unit")
+}
+
+// btFail: an equalizer could not be loaded on a Bluetooth sink. Not tried
+// again on every event, but a few times later, in case it was a bad moment.
+type btFail struct {
+	n    int
+	next time.Time
+}
+
+var btFailWaits = []time.Duration{10 * time.Second, time.Minute, 10 * time.Minute}
+
+func (f btFail) due(now time.Time) bool {
+	return f.n == 0 || f.n <= len(btFailWaits) && !now.Before(f.next)
+}
+
+func (f btFail) again(now time.Time) btFail {
+	if f.n++; f.n <= len(btFailWaits) {
+		wait := btFailWaits[f.n-1]
+		f.next = now.Add(wait)
+		time.AfterFunc(wait+time.Second, route)
+	}
+	return f
+}
+
+// failedBt goes with the sink.
+var failedBt = map[string]btFail{}
+
+// replaced in tests
+var (
+	eqIdentity = liveIdentity
+	loadBtSink = loadEq
+)
 
 // loadBtEq loads an equalizer instance on a Bluetooth sink, with a stream
 // name the running sound service is known to keep in the group "internal", and
 // tells which slot it got.
 func loadBtEq(bt, name string, slot int) (int, bool) {
-	if failedBt[bt] {
-		return 0, false
-	}
-	id, ok, _ := liveIdentity()
+	id, ok, _ := eqIdentity()
 	if !ok {
 		sweepAgain.Store(true)
 		return 0, false
@@ -644,11 +683,12 @@ func loadBtEq(bt, name string, slot int) (int, bool) {
 			slot = 0
 		}
 	}
-	if err := loadEq(name, bt, "Equalizer_(Bluetooth)", slot, id); err != nil {
+	if err := loadBtSink(name, bt, "Equalizer_(Bluetooth)", slot, id); err != nil {
 		log.Printf("load equalizer on %s: %v", bt, err)
-		failedBt[bt] = true
+		failedBt[bt] = failedBt[bt].again(looks.now())
 		return 0, false
 	}
+	delete(failedBt, bt)
 	log.Printf("equalizer loaded on %s (plugin %s)", bt, pluginRev)
 	return slot, true
 }
