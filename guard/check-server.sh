@@ -20,8 +20,9 @@ id() { readelf -n "$1" | sed -n 's/.*Build ID: //p'; }
 [ -n "$(id "$lib")" ] && [ "$(id "$lib")" = "$(id "$debug")" ]
 echo "the debug information belongs to $(id "$lib")"
 python3 "$here/layout.py" "$debug" "$text" "$module"
-# a function the server does not have would end it when it is called
-have=$(find "$dir" \( -name 'libpulsecore-*.so' -o -name 'libpulsecommon-*.so' -o -name 'libpulse.so.0' \) -exec readelf -W --dyn-syms {} + | awk '$7 != "UND" {sub(/@.*/, "", $8); print $8}')
+# a function the server does not have would end it when it is called; it has
+# its own, and those of the system that it calls itself
+have=$(find "$dir" \( -name 'libpulsecore-*.so' -o -name 'libpulsecommon-*.so' -o -name 'libpulse.so.0' \) -exec readelf -W --dyn-syms {} + | awk '$7 != "UND" || $8 ~ /@GLIBC_/ {sub(/@.*/, "", $8); print $8}')
 readelf -W --dyn-syms "$module" | awk '$7 == "UND" && $8 != "" {sub(/@.*/, "", $8); print $8}' | while read -r f; do
     echo "$have" | grep -qx "$f" || { echo "the sound server has no $f"; exit 1; }
 done
