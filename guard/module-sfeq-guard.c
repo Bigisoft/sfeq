@@ -21,7 +21,8 @@
  * next turn of the main loop, when every normal move is long finished, it
  * looks again: a stream that has an output is left alone, one that still has
  * none goes back to where it was, or, when that is gone, where the server puts
- * the streams of an output that disappears.
+ * the streams of an output that disappears. That is also where a stream goes
+ * that had no output already when this module was loaded.
  *
  * It uses the server's private structs, so it is only loaded into the very
  * build of the server whose layout was compared (guard/layout.py). */
@@ -59,7 +60,7 @@ static const char *const valid_modargs[] = { "rev", NULL };
 
 struct from {
     uint32_t index; /* of the stream */
-    char *sink;     /* the output it was taken off */
+    char *sink;     /* the output it was taken off, NULL: not known */
 };
 
 struct userdata {
@@ -88,20 +89,21 @@ static void look_first(struct userdata *u) {
     u->defer = a->defer_new(a, defer_cb, u);
 }
 
-static pa_hook_result_t start_cb(pa_core *c, pa_sink_input *i, void *userdata) {
-    struct userdata *u = userdata;
+static void note(struct userdata *u, pa_sink_input *i) {
     struct from *f;
-
-    if (!i->sink)
-        return PA_HOOK_OK;
 
     if (pa_hashmap_isempty(u->from))
         look_first(u);
     pa_hashmap_remove_and_free(u->from, PA_UINT32_TO_PTR(i->index));
     f = pa_xnew(struct from, 1);
     f->index = i->index;
-    f->sink = pa_xstrdup(i->sink->name);
+    f->sink = i->sink ? pa_xstrdup(i->sink->name) : NULL;
     pa_hashmap_put(u->from, PA_UINT32_TO_PTR(f->index), f);
+}
+
+static pa_hook_result_t start_cb(pa_core *c, pa_sink_input *i, void *userdata) {
+    if (i->sink)
+        note(userdata, i);
     return PA_HOOK_OK;
 }
 
@@ -155,7 +157,7 @@ static void rescue(struct userdata *u, struct from *f, unsigned depth) {
     if (!i || i->sink || !PA_SINK_INPUT_IS_LINKED(i->state))
         goto finish; /* the normal case */
 
-    back = ready(u, f->sink, depth);
+    back = f->sink && ready(u, f->sink, depth);
 
     /* helping another stream may have ended this one or given it an output */
     i = pa_idxset_get_by_index(c->sink_inputs, f->index);
@@ -180,7 +182,7 @@ static void rescue(struct userdata *u, struct from *f, unsigned depth) {
         }
 
         if (there && PA_SINK_INPUT_IS_LINKED(i->state) && !i->sink) {
-            pa_log_warn("Stream %u was left without an output and %s is gone, it goes where the server puts it.", f->index, f->sink);
+            pa_log_warn("Stream %u was left without an output and %s is gone, it goes where the server puts it.", f->index, f->sink ? f->sink : "its own");
             pa_sink_input_fail_move(i);
         } else if (PA_SINK_INPUT_IS_LINKED(i->state) && !i->sink) {
             pa_log_warn("Stream %u was left without an output and there is none for it: ending it.", f->index);
@@ -225,6 +227,8 @@ static void defer_cb(pa_mainloop_api *a, pa_defer_event *e, void *userdata) {
 int pa__init(pa_module *m) {
     struct userdata *u;
     pa_modargs *ma;
+    pa_sink_input *i;
+    uint32_t idx;
 
     pa_assert(m);
 
@@ -242,6 +246,9 @@ int pa__init(pa_module *m) {
     u->start_slot = pa_hook_connect(&m->core->hooks[PA_CORE_HOOK_SINK_INPUT_MOVE_START], PA_HOOK_LATE, (pa_hook_cb_t) start_cb, u);
     u->unlink_slot = pa_hook_connect(&m->core->hooks[PA_CORE_HOOK_SINK_INPUT_UNLINK], PA_HOOK_LATE, (pa_hook_cb_t) unlink_cb, u);
     pa_proplist_sets(m->proplist, PROP_RESCUED, "0");
+    PA_IDXSET_FOREACH(i, m->core->sink_inputs, idx)
+        if (!i->sink && PA_SINK_INPUT_IS_LINKED(i->state))
+            note(u, i);
     return 0;
 }
 

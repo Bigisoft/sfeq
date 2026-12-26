@@ -81,6 +81,12 @@ int pa__init(pa_module *m) {
                 break;
         pa_assert_se(g);
         pa_module_unload(g, true);
+    } else if (pa_streq(what, "late")) { /* the guard comes when they are off already */
+        pa_module *g;
+
+        n = take(c, f, list);
+        n += take(c, a, list + n);
+        pa_assert_se(pa_module_load(&g, c, "module-sfeq-guard", "rev=1") >= 0);
     } else if (pa_streq(what, "twice")) { /* back and taken again */
         n = take(c, a, list);
         for (k = 0; k < n; k++)

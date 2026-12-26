@@ -38,9 +38,9 @@ stop() {
 }
 
 case_() { # NAME WHERE RESCUED
-    server guard
+    server "${1#late}"
     check "$1: before" "$(where)" "5 a 1 b 1 f"
-    case $1 in default-gone*) pactl set-default-sink f ;; esac
+    case $1 in default-gone*) pactl set-default-sink f ;; late) pactl set-default-sink b ;; esac
     pactl load-module module-guard-cases "$1" >/dev/null || true
     sleep 1
     check "$1: after" "$(where)" "$2"
@@ -62,6 +62,8 @@ case_ default-gone1 "6 auto_null" 7
 case_ default-gone2 "6 auto_null" 7
 case_ unload "5 a 1 b 1 f" ""
 case_ twice "6 b 1 f" 6
+# where they came from is not known then: the default output
+case_ late "6 b 1 f" 6
 
 # unloading it while streams move all the time
 server guard
