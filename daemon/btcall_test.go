@@ -19,7 +19,7 @@ func TestTheChoiceWaitsForTheEndOfACall(t *testing.T) {
 		}
 		var l sync.Mutex
 		switched := false
-		runPactl = func(a ...string) (string, error) {
+		usePactl(t, func(a ...string) (string, error) {
 			l.Lock()
 			defer l.Unlock()
 			switch s := strings.Join(a, " "); {
@@ -38,7 +38,7 @@ func TestTheChoiceWaitsForTheEndOfACall(t *testing.T) {
 				return "\"sbc_xq_453\"\n", nil
 			}
 			return "", nil
-		}
+		})
 		looks.changed(true)
 		btc.Lock()
 		btc.seen = map[string]time.Time{card: time.Now().Add(-time.Minute)}

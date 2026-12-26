@@ -12,8 +12,7 @@ const btRouteSinks = "Sink #1\n\tName: sink.deep_buffer\n\tOwner Module: 2\nSink
 // loads says on which outputs route() loads an equalizer in 20 minutes.
 func loads(t *testing.T, profile, group string, works bool) (on []string) {
 	f := useFakeSound(t)
-	oldRun, oldID, oldLoad := runPactl, eqIdentity, loadBtSink
-	runPactl = func(a ...string) (string, error) {
+	usePactl(t, func(a ...string) (string, error) {
 		switch strings.Join(a, " ") {
 		case "list sinks":
 			return strings.Replace(btRouteSinks, "PROFILE", profile, 1), nil
@@ -22,7 +21,9 @@ func loads(t *testing.T, profile, group string, works bool) (on []string) {
 				"Sink Input #6\n\tSink: 4\n\tCorked: no\n\tProperties:\n\t\tpolicy.group = \"" + group + "\"\n", nil
 		}
 		return "", nil
-	}
+	})
+	routeMu.Lock()
+	oldID, oldLoad := eqIdentity, loadBtSink
 	eqIdentity = func() (identity, bool, bool) { return identity{}, true, true }
 	loadBtSink = func(_, sink, _ string, _ int, _ identity) error {
 		on = append(on, sink)
@@ -31,16 +32,19 @@ func loads(t *testing.T, profile, group string, works bool) (on []string) {
 		}
 		return errors.New("busy")
 	}
+	routeMu.Unlock()
 	t.Cleanup(func() {
 		routeMu.Lock()
 		defer routeMu.Unlock()
-		runPactl, eqIdentity, loadBtSink = oldRun, oldID, oldLoad
+		eqIdentity, loadBtSink = oldID, oldLoad
 		clear(failedBt)
 		sweepAgain.Store(false)
 	})
 	looks.changed(true)
 	for range 1200 {
+		f.Lock()
 		f.at = f.at.Add(time.Second)
+		f.Unlock()
 		route()
 	}
 	return on

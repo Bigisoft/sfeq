@@ -216,7 +216,7 @@ func watchdog() {
 	if !ok {
 		return
 	}
-	bad := stalls.see(stalledEqs(sk, ins), looks.now())
+	bad := stalls.see(stalledEqs(sk, ins), looks.clock())
 	if len(bad) == 0 {
 		return
 	}

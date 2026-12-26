@@ -348,8 +348,13 @@ func pactl(args ...string) (string, error) {
 	return out, err
 }
 
-// runPactl: tests replace it.
-var runPactl = func(args ...string) (string, error) {
+// fakePactl replaces it in tests.
+var fakePactl atomic.Pointer[func(args ...string) (string, error)]
+
+func runPactl(args ...string) (string, error) {
+	if f := fakePactl.Load(); f != nil {
+		return (*f)(args...)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := pactlCommand(ctx, args...)
@@ -498,7 +503,7 @@ func route() {
 			continue
 		}
 		_, waited := btHeld[s.name]
-		if !failedBt[s.name].due(looks.now()) {
+		if !failedBt[s.name].due(looks.clock()) {
 			continue
 		}
 		if holdBtEq(s.name) {
@@ -685,7 +690,7 @@ func loadBtEq(bt, name string, slot int) (int, bool) {
 	}
 	if err := loadBtSink(name, bt, "Equalizer_(Bluetooth)", slot, id); err != nil {
 		log.Printf("load equalizer on %s: %v", bt, err)
-		failedBt[bt] = failedBt[bt].again(looks.now())
+		failedBt[bt] = failedBt[bt].again(looks.clock())
 		return 0, false
 	}
 	delete(failedBt, bt)

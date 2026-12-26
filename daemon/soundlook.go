@@ -48,11 +48,25 @@ type look struct {
 }
 
 func newSoundLooks(ask func(string) (string, error), now func() time.Time) *soundLooks {
-	l := &soundLooks{seen: map[string]uint64{}, have: map[string]look{}, asking: map[string]*sync.Mutex{}, ask: ask, now: now}
+	l := &soundLooks{asking: map[string]*sync.Mutex{}, ask: ask}
 	for _, k := range lookKinds {
 		l.asking[k] = &sync.Mutex{}
 	}
+	l.reset(now)
 	return l
+}
+
+func (l *soundLooks) reset(now func() time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.live, l.failed, l.seen, l.have, l.now = false, false, map[string]uint64{}, map[string]look{}, now
+}
+
+// clock is the time it goes by.
+func (l *soundLooks) clock() time.Time {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.now()
 }
 
 var looks = newSoundLooks(func(what string) (string, error) { return runPactl("list", what) }, time.Now)

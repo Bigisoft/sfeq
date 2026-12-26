@@ -69,13 +69,15 @@ func (f *fakeSound) actions() string {
 	return strings.Join(f.did, "; ")
 }
 
-// useFakeSound: music plays through the equalizer, everything is settled.
-func useFakeSound(t *testing.T) *fakeSound {
+// newFakeSound: music plays through the equalizer, everything is settled.
+func newFakeSound(t *testing.T) *fakeSound {
 	useTempSettings(t, settings{Enabled: true})
 	f := &fakeSound{music: "20", at: time.Unix(1000, 0)}
-	oldRun, oldLooks, oldRound, oldGate, oldStalls := runPactl, looks, round, gate, stalls
-	runPactl = f.run
-	looks = newSoundLooks(func(what string) (string, error) { return runPactl("list", what) }, func() time.Time { return f.at })
+	usePactl(t, f.run)
+	looks.reset(func() time.Time { f.Lock(); defer f.Unlock(); return f.at })
+	routeMu.Lock()
+	defer routeMu.Unlock()
+	oldRound, oldGate, oldStalls := round, gate, stalls
 	round, gate, stalls = soundRound{}, routeGate{on: true}, stallWatch{}
 	clear(pausedEq)
 	tracker.reset()
@@ -83,10 +85,22 @@ func useFakeSound(t *testing.T) *fakeSound {
 		time.Sleep(20 * time.Millisecond) // what was started beside
 		routeMu.Lock()
 		defer routeMu.Unlock()
-		runPactl, looks, round, gate, stalls = oldRun, oldLooks, oldRound, oldGate, oldStalls
+		looks.reset(time.Now)
+		round, gate, stalls = oldRound, oldGate, oldStalls
 		clear(pausedEq)
 		tracker.reset()
 	})
+	return f
+}
+
+// usePactl answers pactl in this test.
+func usePactl(t *testing.T, f func(...string) (string, error)) {
+	old := fakePactl.Swap(&f)
+	t.Cleanup(func() { fakePactl.Store(old) })
+}
+
+func useFakeSound(t *testing.T) *fakeSound {
+	f := newFakeSound(t)
 	looks.event("Event 'new' on client #1")
 	f.rounds(12)
 	f.questions()
@@ -133,7 +147,9 @@ func TestSilentEqualizerIsFoundInTime(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := useFakeSound(t)
+			f.Lock()
 			f.eqCorked = true
+			f.Unlock()
 			if c.event != "" {
 				looks.event(c.event)
 			}

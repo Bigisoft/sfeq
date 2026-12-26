@@ -76,11 +76,11 @@ const hdStartFile = ".ifexists /etc/pulse/bluez5_discover_custom.pa\n.include /e
 func useHDFiles(t *testing.T, startFile string, helper bool) (chip *int) {
 	d := t.TempDir()
 	useTempSettings(t, settings{HDVoice: true})
-	oldFlag, oldSystem, oldDir, oldOld, oldSend, oldRun := hdFlag, hdSystem, hdAskDir, hdOld, halSend, runPactl
+	oldFlag, oldSystem, oldDir, oldOld, oldSend := hdFlag, hdSystem, hdAskDir, hdOld, halSend
 	hdFlag, hdSystem, hdAskDir, hdOld = filepath.Join(d, "hd.pa"), filepath.Join(d, "default.pa"), filepath.Join(d, "ask"), filepath.Join(d, "old")
 	chip = new(int)
 	halSend = func(string) error { *chip++; return nil }
-	runPactl = func(...string) (string, error) { return "", nil }
+	usePactl(t, func(...string) (string, error) { return "", nil })
 	for _, err := range []error{os.WriteFile(hdSystem, []byte(startFile), 0644), os.Mkdir(hdAskDir, 0755), os.WriteFile(hdOld, nil, 0644)} {
 		if err != nil {
 			t.Fatal(err)
@@ -105,7 +105,7 @@ func useHDFiles(t *testing.T, startFile string, helper bool) (chip *int) {
 	t.Cleanup(func() {
 		close(stop)
 		<-done
-		hdFlag, hdSystem, hdAskDir, hdOld, halSend, runPactl = oldFlag, oldSystem, oldDir, oldOld, oldSend, oldRun
+		hdFlag, hdSystem, hdAskDir, hdOld, halSend = oldFlag, oldSystem, oldDir, oldOld, oldSend
 		hdMissing.Store(false)
 	})
 	return chip
