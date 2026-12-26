@@ -18,6 +18,7 @@ Sailfish OS has no equalizer. This adds one for everything you listen to, in Sai
 - **Music during app calls**: with [an App Support change](#music-during-app-calls-needs-more) music can keep playing during Discord and other app calls. In an app call the volume keys set the voices; a **Music during call** slider in the top menu (shown only during an app call) and in the app sets the music, from silent up to its normal volume. Your normal music volume is never changed.
 - **The equalizer never changes calls**, and nothing you hear is delayed.
 - A hint warns you when strong boosts could distort loud songs, and fixes it with one tap.
+- **Everything for every day on one page without scrolling**: the curve, the presets and the enhancer modes. The enhancer's sliders, Bluetooth, calls and fine tuning (preamp and one slider per band) have their own pages; their rows show what is set. If something is wrong, the line under "Equalizer" at the top says so; tap it for the details.
 - The app cover shows the preset and a mini curve, with an on/off button.
 
 ## Screenshot
@@ -31,7 +32,7 @@ Sailfish OS has no equalizer. This adds one for everything you listen to, in Sai
 
 4. Open **Equalizer** from the app grid: it works right away, no restart needed. If your phone does need one restart first, the app says so. On a first install the better sound for app calls (Discord, Teams, ...) starts with the next restart of the phone.
 
-**Updating:** download the newer RPM from the Releases page and tap it; your settings are kept and the new version works right away, no restart needed. If a part of it has to wait for the next restart, the app says which.
+**Updating:** download the newer RPM from the Releases page and tap it; your settings are kept and the new version works right away, no restart needed. If a part of it has to wait for the next restart, the app says which: in its pull-down menu under **About and updates**, or on the **Calls** page.
 
 ## How it works (technical)
 
@@ -80,6 +81,10 @@ Installed as `/usr/lib64/ladspa/sfeq.so` and loaded at sound service start by `c
 
 The response curve is drawn on a `Canvas` from the same RBJ formulas the plugin uses, so what you see is what you hear. Presets and enhancer modes are chip rows; settings are sent to the service 80 ms after the last change.
 
+`sfeq.qml` holds the state, the talk with the service and the cover; `FirstPage.qml` and one file per page only show it and call it (as `eq`). On the first page nothing moves: a hint has its room all the time (`SteadyText.qml` is as high as the highest text it can show), problems share one status line whose page (`ProblemPage.qml`) has the full texts, and the update note comes last.
+
+`app/qml_test.py` (run in CI) loads the app with stand-ins for Silica and the service (`app/test/imports`), uses every page and checks that the first page does not move and fits the Jolla Phone 2026. `app/qml_scope_test.py` finds names that do not exist where they are used.
+
 ### Requirements
 
 - Sailfish OS 5.x on aarch64 with PulseAudio 17. The `.pa` file attaches the equalizer to `sink.deep_buffer`, the main media output of current Jolla devices. On a device without it, that load fails harmlessly (`.nofail`) and the service loads the equalizer once on the output it finds at run time instead (see the service section). If there is none, the app says the phone is not supported and the sound is left unchanged. If the phone's audio policy does not put the equalizer's stream in the group `internal`, the service leaves the music alone (compatibility mode) and the app says so. The output the equalizer plays on is read back from the sink's `device.master_device`, so the service never assumes the name.
@@ -99,7 +104,7 @@ To build locally on Linux, install `rpm`, Go and zig, then follow the steps in t
 
 ## Update notices
 
-Once a day the phone asks GitHub whether a newer version of this add-on is out. If there is one, you get a notification and a line at the top of the app; tap it to open the download page, then install the new RPM as before. Nothing is downloaded or installed on its own, and the notice goes away once the update is installed. Turn it off with the **Check for updates** switch at the bottom of the app, or in a terminal on the phone with `dconf write /apps/sfupdate/enabled false` (this turns it off for all add-ons from the same author; `dconf reset /apps/sfupdate/enabled` turns it back on).
+Once a day the phone asks GitHub whether a newer version of this add-on is out. If there is one, you get a notification and a line at the bottom of the app's first page; tap it to open the download page, then install the new RPM as before. Nothing is downloaded or installed on its own, and the notice goes away once the update is installed. Turn it off with the **Check for updates** switch under **About and updates** in the app's pull-down menu, or in a terminal on the phone with `dconf write /apps/sfupdate/enabled false` (this turns it off for all add-ons from the same author; `dconf reset /apps/sfupdate/enabled` turns it back on).
 
 Technical: the user timer `sfeq-update.timer` (enabled for all users with `systemctl --global enable`, runs 10 minutes after the session starts and then hourly) runs `/usr/libexec/sfeq/sfupdate-check`. Each add-on registers itself in `/usr/share/sfupdate/repos.d/sfeq` and ships its own copy of the script; the first run of a day checks every registered add-on in one go (`https://api.github.com/repos/<repo>/releases/latest`, no account or token, so only public repositories), the others find it done (state and lock in `~/.cache/sfupdate`). A newer version is kept in dconf `/apps/sfupdate/available/<package>` for the apps and announced once per version with a notification whose tap action opens the release page in the browser. On every run, and right after an install, notices for versions now installed are withdrawn.
 
@@ -114,11 +119,11 @@ Commands below go in the **Terminal** app (turn on **Settings > Developer tools*
 - **No sound, or only in some apps**: open **Equalizer** and switch it off; sound then plays untouched. If it stays silent, restart the sound with `systemctl --user restart pulseaudio` (as your normal user, no `devel-su`) or restart the phone.
 - **The app says the equalizer is not loaded, or that something waits for a restart**: restart the phone once.
 - **Sound distorts**: lower the bass, the enhancer or the preamp, or pick the **Flat** preset.
-- **Bluetooth calls buzz or are silent** (only with **Bluetooth HD voice** on): switch the call to the phone's speaker or earpiece, turn **Bluetooth HD voice** off in the app and restart the phone.
+- **Bluetooth calls buzz or are silent** (only with **Bluetooth HD voice** on): switch the call to the phone's speaker or earpiece, turn **Bluetooth HD voice** off on the app's **Calls** page and restart the phone.
 - **Music is too quiet or silent in app calls**: pull down the top menu during the call and move **Music during call** up (it is 100% at most: the music's normal volume).
-- **Bluetooth music stutters or drops out**: while the device plays, set **Quality for** it to a lower level.
-- **Headphones connect but stay silent, or do not connect any more**: put them in their case, take them out and let them connect by themselves (or switch the speaker off and on). Then set **Quality for** them to **Standard**. Only if that does not help, remove them in the Bluetooth settings and pair them again.
-- **One Bluetooth speaker plays noise or sounds distorted**: while it plays, set **Quality for** that speaker to **Standard** in the app (or tap the "High quality on ..." notification). To have it known for good, add a line `name <its name> no sbc-xq` to `~/.config/sfeq/bt-quirks.conf`.
+- **Bluetooth music stutters or drops out**: while the device plays, open **Bluetooth** in the app and set **Quality for** it to a lower level.
+- **Headphones connect but stay silent, or do not connect any more**: put them in their case, take them out and let them connect by themselves (or switch the speaker off and on). Then set **Quality for** them to **Standard** on the app's **Bluetooth** page. Only if that does not help, remove them in the Bluetooth settings and pair them again.
+- **One Bluetooth speaker plays noise or sounds distorted**: while it plays, set **Quality for** that speaker to **Standard** on the app's **Bluetooth** page (or tap the "High quality on ..." notification). To have it known for good, add a line `name <its name> no sbc-xq` to `~/.config/sfeq/bt-quirks.conf`.
 - **Others hear an echo in app calls on the loudspeaker**: turn on echo cancellation in the calling app's voice settings, or use headphones.
 - **Music stops or hangs with the equalizer on, on a phone other than the Jolla Phone**: update to the latest version first; the equalizer now moves the music back to the normal output when it cannot work properly, and the app says so. If it still happens, send a report (next point).
 - **To report a problem**: in the Terminal (no `devel-su`) run `sfeq --diag`. It saves one text file in your home folder and prints its name: phone model, Sailfish version, the sound setup and the equalizer's own log (`~/.cache/sfeq/service.log`, at most 64 KB, readable only by you, the same things left out). Song titles, names, the user and host name are left out and Bluetooth addresses shortened; look it over, then attach it to your forum post.

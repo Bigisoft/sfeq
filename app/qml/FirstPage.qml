@@ -1,0 +1,301 @@
+import QtQuick 2.6
+import Sailfish.Silica 1.0
+
+// The things used every day, without scrolling; everything else is on a
+// page of its own behind a row that shows what is set. What comes and goes
+// (problems, hints) has its room all the time, so nothing here ever moves.
+Page {
+    id: page
+
+    property var eq
+
+    readonly property var problem: eq.problems.length > 0 ? eq.problems[0] : null
+
+    allowedOrientations: Orientation.Portrait
+
+    // "Bluetooth" row: what comes after the device's name
+    function bluetoothValue() {
+        var d = eq.btDev, parts = []
+        if (d) {
+            var l = eq.btLevel(d.codecNow)
+            parts.push(eq.btLevelName(d.codecNow))
+            if (l && l.state === "testing")
+                parts.push("being tested")
+        } else if (eq.btSilent.length > 0) {
+            parts.push("no sound")
+        } else if (!eq.onBluetooth) {
+            return "No device connected"
+        }
+        if (!eq.btProtect)
+            parts.push("protection off")
+        return parts.length > 0 ? ", " + parts.join(", ") : ""
+    }
+    function bluetoothName() {
+        var d = eq.btDev || eq.btSilent[0]
+        return d ? d.name || "A Bluetooth device" : eq.onBluetooth ? "A Bluetooth device" : ""
+    }
+
+    SilicaFlickable {
+        anchors.fill: parent
+        contentHeight: column.height + Theme.paddingMedium
+
+        PullDownMenu {
+            MenuItem { text: "About and updates"; onClicked: eq.openPage("AboutPage.qml") }
+            MenuItem { text: "Reset everything"; onClicked: eq.resetAll() }
+            MenuItem { text: eq.eqOn ? "Turn off" : "Turn on"; onClicked: eq.toggle() }
+        }
+
+        Column {
+            id: column
+            width: parent.width
+
+            // ---- header: state, output or problem, switch
+            Item {
+                width: parent.width
+                height: Math.max(stateLabel.height, Theme.itemSizeLarge) + Theme.paddingLarge * 2
+
+                Label {
+                    id: stateLabel
+                    x: Theme.horizontalPageMargin
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: eq.eqOn ? "On" : "Off"
+                    font.pixelSize: Theme.fontSizeHuge * 1.4
+                    font.family: Theme.fontFamilyHeading
+                    color: eq.eqOn ? Theme.highlightColor : Theme.secondaryColor
+                    Behavior on color { ColorAnimation { duration: 200 } }
+                }
+                BackgroundItem {
+                    id: statusItem
+                    objectName: "status"
+                    anchors { left: stateLabel.right; leftMargin: Theme.paddingLarge
+                              right: powerSwitch.left; rightMargin: Theme.paddingSmall
+                              verticalCenter: parent.verticalCenter }
+                    height: Theme.itemSizeLarge
+                    highlightedColor: "transparent"
+                    // a title that says it all has a page only when it is cut
+                    enabled: page.problem !== null && (page.problem.text !== "" || statusLabel.implicitWidth > statusLine.width - statusName.x)
+                    onClicked: eq.openPage("ProblemPage.qml")
+
+                    Column {
+                        width: parent.width
+                        anchors.verticalCenter: parent.verticalCenter
+                        Label {
+                            width: parent.width
+                            truncationMode: TruncationMode.Fade
+                            text: "Equalizer"
+                            color: Theme.highlightColor
+                            font.pixelSize: Theme.fontSizeLarge
+                        }
+                        Item {
+                            id: statusLine
+                            width: parent.width
+                            height: statusLabel.height
+                            readonly property color textColor: statusItem.highlighted ? Theme.highlightColor
+                                : page.problem ? (page.problem.error ? Theme.errorColor : Theme.highlightColor)
+                                               : Theme.secondaryHighlightColor
+                            visible: page.problem !== null || (eq.serviceUp && eq.eqLoaded)
+                            Image {
+                                id: statusIcon
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: Theme.iconSizeSmall; height: width
+                                sourceSize.width: width; sourceSize.height: height
+                                source: "image://theme/icon-m-" + (page.problem ? "warning" : eq.onSpeaker ? "speaker" : eq.onBluetooth ? "bluetooth" : "headphone")
+                                        + "?" + parent.textColor
+                            }
+                            Label {
+                                id: statusName
+                                readonly property real room: parent.width - x - (statusArrow.visible ? statusArrow.width : 0)
+                                anchors { left: statusIcon.right; leftMargin: Theme.paddingSmall }
+                                width: Math.min(implicitWidth, Math.max(0, room - statusLabel.implicitWidth))
+                                truncationMode: TruncationMode.Fade
+                                text: page.problem && page.problem.name ? page.problem.name : ""
+                                font.pixelSize: Theme.fontSizeExtraSmall
+                                color: parent.textColor
+                            }
+                            Label {
+                                id: statusLabel
+                                objectName: "statusText"
+                                anchors.left: statusName.right
+                                width: Math.min(implicitWidth, statusName.room)
+                                truncationMode: TruncationMode.Fade
+                                text: page.problem ? page.problem.title
+                                    : eq.onSpeaker ? "Speaker, protection on"
+                                    : eq.onBluetooth ? (eq.btProtect ? "Bluetooth, protection on" : "Bluetooth, protection off")
+                                                     : "Headphones"
+                                font.pixelSize: Theme.fontSizeExtraSmall
+                                color: parent.textColor
+                            }
+                            Image {
+                                id: statusArrow
+                                anchors { left: statusLabel.right; verticalCenter: parent.verticalCenter }
+                                visible: statusItem.enabled
+                                width: Theme.iconSizeSmall; height: width
+                                sourceSize.width: width; sourceSize.height: height
+                                source: "image://theme/icon-m-right?" + parent.textColor
+                            }
+                        }
+                    }
+                }
+                Switch {
+                    id: powerSwitch
+                    anchors { right: parent.right; rightMargin: Theme.horizontalPageMargin - Theme.paddingLarge
+                              verticalCenter: parent.verticalCenter }
+                    checked: eq.eqOn
+                    automaticCheck: false
+                    onClicked: eq.toggle()
+                }
+            }
+
+            // ---- the curve
+            ResponseCurve {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                height: Math.round(width * 0.62)
+                gains: eq.gains
+                preamp: eq.preamp
+                active: eq.eqOn
+                interactive: eq.eqOn
+                opacity: eq.eqOn ? 1 : 0.5
+                Behavior on opacity { FadeAnimator {} }
+                onBandChanged: eq.setGain(band, gain)
+            }
+            Item { width: 1; height: Theme.paddingSmall }
+            SteadyText {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                horizontalAlignment: Text.AlignHCenter
+                color: Theme.secondaryColor
+                texts: ["Drag the curve to shape the sound", "Turn the equalizer on to change the sound"]
+                text: texts[eq.eqOn ? 0 : 1]
+            }
+
+            Item { width: 1; height: Theme.paddingMedium }
+
+            ChipRow {
+                ids: eq.presetIds
+                names: eq.presetNames
+                current: eq.preset
+                active: eq.eqOn
+                onPicked: eq.applyPreset(id)
+            }
+
+            // ---- headroom hint
+            BackgroundItem {
+                objectName: "headroom"
+                width: parent.width
+                height: headroomText.height + 2 * Theme.paddingSmall
+                enabled: eq.needsHeadroom
+                opacity: eq.needsHeadroom ? 1 : 0
+                Behavior on opacity { FadeAnimator {} }
+                onClicked: eq.lowerPreamp()
+                Image {
+                    id: headroomIcon
+                    x: Theme.horizontalPageMargin
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Theme.iconSizeSmall; height: width
+                    sourceSize.width: width; sourceSize.height: height
+                    source: "image://theme/icon-m-warning?" + Theme.highlightColor
+                }
+                SteadyText {
+                    id: headroomText
+                    function hint(db) { return "Strong boosts can distort loud songs. Tap to lower the preamp to " + db + " dB." }
+                    anchors { left: headroomIcon.right; leftMargin: Theme.paddingMedium
+                              right: parent.right; rightMargin: Theme.horizontalPageMargin
+                              verticalCenter: parent.verticalCenter }
+                    color: Theme.highlightColor
+                    texts: [hint(-12)]
+                    text: hint(-Math.ceil(eq.maxBoost))
+                }
+            }
+
+            // ---- enhancer
+            BackgroundItem {
+                id: enhancerHeader
+                objectName: "adjust"
+                width: parent.width
+                height: Theme.itemSizeExtraSmall
+                onClicked: eq.openPage("EnhancerPage.qml")
+                Label {
+                    x: Theme.horizontalPageMargin
+                    anchors.verticalCenter: parent.verticalCenter
+                    font.pixelSize: Theme.fontSizeSmall
+                    color: Theme.highlightColor
+                    text: "Sound enhancer"
+                }
+                Label {
+                    anchors { right: adjustArrow.left; verticalCenter: parent.verticalCenter }
+                    font.pixelSize: Theme.fontSizeSmall
+                    color: enhancerHeader.highlighted ? Theme.highlightColor : Theme.primaryColor
+                    text: "Adjust"
+                }
+                Image {
+                    id: adjustArrow
+                    anchors { right: parent.right; rightMargin: Theme.horizontalPageMargin; verticalCenter: parent.verticalCenter }
+                    width: Theme.iconSizeSmall; height: width
+                    sourceSize.width: width; sourceSize.height: height
+                    source: "image://theme/icon-m-right?" + (enhancerHeader.highlighted ? Theme.highlightColor : Theme.secondaryColor)
+                }
+            }
+            ChipRow {
+                ids: eq.enhancerIds
+                names: eq.enhancerNames
+                current: eq.enhancer
+                active: eq.eqOn
+                onPicked: eq.applyEnhancer(id)
+            }
+            SteadyText {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                color: Theme.secondaryHighlightColor
+                texts: eq.enhancerIds.map(function (id) { return eq.enhancerHints[id] })
+                text: eq.enhancerHints[eq.enhancer] || ""
+            }
+
+            Item { width: 1; height: Theme.paddingLarge }
+
+            // ---- the other pages
+            ValueRow {
+                objectName: "bluetoothRow"
+                title: "Bluetooth"
+                name: page.bluetoothName()
+                value: page.bluetoothValue()
+                onClicked: eq.openPage("BluetoothPage.qml")
+            }
+            ValueRow {
+                objectName: "callsRow"
+                title: "Calls"
+                value: eq.appCall ? "Music during call " + (eq.callMusicLevel >= 0 ? eq.callMusicLevel : 100) + "%"
+                                  : "HD voice " + (eq.hdVoice ? "on" : "off")
+                onClicked: eq.openPage("CallsPage.qml")
+            }
+            ValueRow {
+                objectName: "fineRow"
+                title: "Fine tuning"
+                value: "Preamp " + (eq.preamp >= 0 ? "+" : "") + eq.preamp.toFixed(1) + " dB"
+                onClicked: eq.openPage("FineTuningPage.qml")
+            }
+
+            // last, so it moves nothing when it comes or goes
+            BackgroundItem {
+                id: updateNotice
+                objectName: "updateNotice"
+                width: parent.width
+                height: updateLabel.height + 2 * Theme.paddingMedium
+                visible: eq.newVersion !== ""
+                onClicked: Qt.openUrlExternally("https://github.com/Bigisoft/sfeq/releases/latest")
+                Rectangle { anchors.fill: parent; color: Theme.rgba(Theme.highlightBackgroundColor, 0.25) }
+                Label {
+                    id: updateLabel
+                    x: Theme.horizontalPageMargin
+                    width: parent.width - 2 * x
+                    anchors.verticalCenter: parent.verticalCenter
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Theme.fontSizeSmall
+                    color: updateNotice.highlighted ? Theme.highlightColor : Theme.primaryColor
+                    text: "Version " + eq.newVersion + " is available. Tap to open the download page."
+                }
+            }
+        }
+        VerticalScrollDecorator {}
+    }
+}
