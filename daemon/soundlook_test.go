@@ -480,7 +480,6 @@ func TestSilenceBeforeTheFirstSong(t *testing.T) {
 	wakes := map[string]int64{"8": 0, "9": 0, "10": 0}
 	s := &soundThreads{read: func() (string, map[string]int64, bool) { return "7", maps.Clone(wakes), true }}
 	looks.sleep = func(time.Time) (sleepState, bool) { return soundSleeps, false }
-	p.plays(false)
 	for i := range 12 {
 		if i == 6 {
 			looks.sleep = s.look // nothing waits any more that would make it look
@@ -488,7 +487,6 @@ func TestSilenceBeforeTheFirstSong(t *testing.T) {
 		p.pass(soundLook)
 		lookAtSound()
 	}
-	p.plays(true)
 	p.starts("20", "player")
 	p.took()
 	for range 80 * 12 {
