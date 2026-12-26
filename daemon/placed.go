@@ -63,6 +63,23 @@ func routeInUse(sk []sinkInfo, ins []input) bool {
 	return false
 }
 
+// startsRight: new music starts where it should, so there is nothing to do for
+// it at once: on the equalizer, by the rule, with no Bluetooth music output
+// that has an equalizer of its own. From memory only. routeMu is held.
+func startsRight() bool {
+	sinksOut, insOut, ok := looks.kept()
+	if !ok || compat.Load() {
+		return false
+	}
+	sk := parseSinks(sinksOut)
+	if slices.ContainsFunc(sk, func(s sinkInfo) bool { return strings.HasPrefix(s.name, "bluez_sink.") }) {
+		return false
+	}
+	ins := parseInputs(insOut)
+	n := placedOn(sk, ins)
+	return n != "" && !pausedEq[n]
+}
+
 // leavePlaced takes off that equalizer what must not play there: everything if
 // its own stream is not left alone by the policy or it stalled, else the voice
 // of an app call. Calls are never changed by the equalizer, and that voice can

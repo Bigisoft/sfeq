@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"sfeq/internal/eqroute"
 )
 
 // fakeSound is a sound service: it answers from state, counts the questions
@@ -197,12 +199,12 @@ func TestLooksAreSharedUntilSomethingChanges(t *testing.T) {
 	want("an output changed", 1)
 	l.changed(true)
 	want("we changed something", 1)
-	at = at.Add(looksKeep)
+	at = at.Add(looksMost)
 	want("too old", 1)
 	during = func() { l.event("Event 'change' on sink #7"); during = nil }
-	at = at.Add(looksKeep)
+	at = at.Add(looksMost)
 	want("it changed while we asked", 2)
-	at, fail = at.Add(looksKeep), true
+	at, fail = at.Add(looksMost), true
 	want("no answer is not kept", 2)
 	if _, ok := l.news(); ok {
 		t.Error("after a question without an answer the regular look goes on")
@@ -215,7 +217,7 @@ func TestLooksAreSharedUntilSomethingChanges(t *testing.T) {
 
 func TestEventsAreAnsweredTogether(t *testing.T) {
 	f := useFakeSound(t)
-	lines := make(chan string, 100)
+	lines := make(chan soundEvent, 100)
 	done := make(chan bool)
 	go func() { followEvents(lines); close(done) }()
 	f.Lock()
@@ -224,8 +226,7 @@ func TestEventsAreAnsweredTogether(t *testing.T) {
 	for range 10 {
 		for _, l := range []string{"'new' on sink-input #21", "'change' on sink #3", "'change' on sink-input #21"} {
 			l = "Event " + l
-			looks.event(l)
-			lines <- l
+			lines <- looks.event(l)
 		}
 	}
 	time.Sleep(soonRoute + soonAgain + 200*time.Millisecond)
@@ -233,6 +234,177 @@ func TestEventsAreAnsweredTogether(t *testing.T) {
 	<-done
 	if n := f.questions(); n == 0 || n > 4 {
 		t.Errorf("30 events of one new stream: %d questions", n)
+	}
+}
+
+// placedSound is a phone where the policy starts music on the equalizer.
+type placedSound struct {
+	sync.Mutex
+	asked   []string
+	streams map[string]string // index -> group
+	bt      bool
+	at      time.Time
+	due     []func()
+}
+
+func (p *placedSound) run(a ...string) (string, error) {
+	p.Lock()
+	defer p.Unlock()
+	if changesSound(a) {
+		return "", nil
+	}
+	p.asked = append(p.asked, a[len(a)-1])
+	switch strings.Join(a, " ") {
+	case "list sinks":
+		out := "Sink #0\n\tState: IDLE\n\tName: sink.primary_output\n\tOwner Module: 1\n\tActive Port: output-speaker\nSink #1\n\tName: sink.deep_buffer\n\tOwner Module: 2\n" +
+			"Sink #3\n\tName: sink.sfeq\n\tOwner Module: 9\n\tProperties:\n\t\tdevice.master_device = \"sink.deep_buffer\"\n\t\tsfeq.route = \"true\"\n"
+		if p.bt {
+			out += "Sink #7\n\tName: bluez_sink.00_00_00_00_00_01.a2dp_sink\n\tOwner Module: 11\n"
+		}
+		return out, nil
+	case "list sink-inputs":
+		out := "Sink Input #5\n\tOwner Module: 9\n\tSink: 1\n\tCorked: no\n\tProperties:\n\t\tmedia.name = \"sfeq-equalizer\"\n\t\tpolicy.group = \"internal\"\n" +
+			"Sink Input #6\n\tOwner Module: 9\n\tSink: 1\n\tCorked: no\n\tProperties:\n\t\tpolicy.group = \"" + eqroute.Group + "\"\n"
+		for i, g := range p.streams {
+			out += "Sink Input #" + i + "\n\tOwner Module: 7\n\tSink: 3\n\tCorked: no\n\tProperties:\n\t\tpolicy.group = \"" + g + "\"\n"
+		}
+		return out, nil
+	}
+	return "", nil
+}
+
+func usePlacedSound(t *testing.T) *placedSound {
+	newFakeSound(t)
+	p := &placedSound{streams: map[string]string{}, at: time.Unix(5000, 0)}
+	usePactl(t, p.run)
+	looks.reset(func() time.Time { p.Lock(); defer p.Unlock(); return p.at })
+	old := looks.after
+	looks.after = func(_ time.Duration, f func()) { p.Lock(); defer p.Unlock(); p.due = append(p.due, f) }
+	t.Cleanup(func() { looks.after = old })
+	looks.event("Event 'new' on client #1")
+	route()
+	p.took()
+	return p
+}
+
+func (p *placedSound) took() string {
+	p.Lock()
+	defer p.Unlock()
+	s := strings.Join(p.asked, " ")
+	p.asked = nil
+	return s
+}
+
+// settle lets the time pass after which a new stream counts.
+func (p *placedSound) settle() {
+	p.Lock()
+	due := p.due
+	p.due, p.at = nil, p.at.Add(looksSettle)
+	p.Unlock()
+	for _, f := range due {
+		f()
+	}
+}
+
+func (p *placedSound) starts(i, group string) (when int) {
+	p.Lock()
+	p.streams[i] = group
+	p.Unlock()
+	for _, l := range []string{"'new' on sink-input #" + i, "'change' on sink-input #" + i, "'change' on sink #1", "'change' on sink #3"} {
+		if e := looks.event("Event " + l); strings.Contains(l, "sink-input") {
+			when = e.when
+		}
+	}
+	return when
+}
+
+func TestASongThatStartsRightIsAskedForLater(t *testing.T) {
+	p := usePlacedSound(t)
+	for i := range 3 {
+		if w := p.starts(fmt.Sprint(20+i), "player"); w != evSettle {
+			t.Fatalf("it counts at %d", w)
+		}
+		checkOutput()
+		lookAtSound()
+		inputs()
+		if s := p.took(); s != "" {
+			t.Fatalf("asked right after its start: %q", s)
+		}
+		p.settle()
+		lookAtSound()
+		route()
+		if s := p.took(); s != "sink-inputs" {
+			t.Fatalf("asked %q", s)
+		}
+		// it ends
+		p.Lock()
+		delete(p.streams, fmt.Sprint(20+i))
+		p.Unlock()
+		looks.event(fmt.Sprintf("Event 'remove' on sink-input #%d", 20+i))
+		if n := len(inputs()); n != 2 {
+			t.Fatalf("%d streams are left", n)
+		}
+		lookAtSound()
+		if s := p.took(); s != "" {
+			t.Fatalf("asked after its end: %q", s)
+		}
+	}
+}
+
+func TestWhatMakesANewStreamCountAtOnce(t *testing.T) {
+	for _, l := range []string{"'new' on source-output #4", "'change' on module #12", "'change' on card #0", "'new' on sink #9", "'remove' on sink #9", "'change' on sink #0"} {
+		t.Run(l+" after it", func(t *testing.T) {
+			p := usePlacedSound(t)
+			p.starts("20", "aliencall")
+			if e := looks.event("Event " + l); e.when != evNow {
+				t.Errorf("the stream goes on waiting: %d", e.when)
+			}
+			if inputs(); !strings.Contains(p.took(), "sink-inputs") {
+				t.Error("not asked")
+			}
+		})
+		t.Run(l+" before it", func(t *testing.T) {
+			p := usePlacedSound(t)
+			looks.event("Event " + l)
+			if w := p.starts("20", "aliencall"); w != evSoon {
+				t.Errorf("the stream waits: %d", w)
+			}
+		})
+	}
+	t.Run("a recording", func(t *testing.T) {
+		p := usePlacedSound(t)
+		looks.event("Event 'new' on source-output #4")
+		p.settle()
+		p.settle()
+		if w := p.starts("20", "aliencall"); w != evSoon {
+			t.Errorf("the stream waits: %d", w)
+		}
+		looks.event("Event 'remove' on source-output #4")
+		if w := p.starts("21", "player"); w != evSettle {
+			t.Errorf("after it: %d", w)
+		}
+	})
+	t.Run("Bluetooth", func(t *testing.T) {
+		p := usePlacedSound(t)
+		p.bt = true
+		looks.event("Event 'new' on sink #7")
+		_, _, _ = soundState()
+		looks.calm(startsRight())
+		p.settle()
+		p.settle()
+		if w := p.starts("20", "player"); w != evSoon {
+			t.Errorf("the stream waits: %d", w)
+		}
+	})
+}
+
+func TestBlock(t *testing.T) {
+	const out = "Sink #1\n\tName: a\nSink #11\n\tName: b\n\nSink #2\n\tName: c\n"
+	for idx, want := range map[string]string{"1": "Sink #1\n\tName: a\n", "11": "Sink #11\n\tName: b\n\n", "2": "Sink #2\n\tName: c\n", "3": ""} {
+		from, to, ok := block(out, "Sink #"+idx)
+		if ok != (want != "") || ok && out[from:to] != want {
+			t.Errorf("%s: %q %v", idx, out[from:to], ok)
+		}
 	}
 }
 

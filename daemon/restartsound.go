@@ -13,6 +13,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os/exec"
 	"strings"
@@ -52,7 +53,9 @@ func restartRefusal(o restartOps) string {
 	var out [4]string
 	for i, what := range []string{"cards", "sink-inputs", "modules", "source-outputs"} {
 		var err error
-		if out[i], err = o.pactl("list", what); err != nil {
+		if out[i], err = o.pactl("list", what); errors.Is(err, errNoRouteOutput) {
+			continue // music without an output: a restart is what helps, and the rest tells of calls
+		} else if err != nil {
 			return restartNoAnswer
 		}
 	}

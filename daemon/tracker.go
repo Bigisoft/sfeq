@@ -109,5 +109,6 @@ func resetRouting() {
 	clear(pausedEq)
 	clear(displaced)
 	publishPaused()
+	looks.calm(false)
 	routeMu.Unlock()
 }

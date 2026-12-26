@@ -37,6 +37,7 @@ package main
 // too (Trial), so one that the service did not survive counts as failed.
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -477,7 +478,10 @@ func checkBtTrials() {
 	var out [3]string
 	for i, what := range []string{"cards", "sinks", "sink-inputs"} {
 		var err error
-		if out[i], err = pactl("list", what); err != nil {
+		if out[i], err = pactl("list", what); errors.Is(err, errNoRouteOutput) {
+			trialWake.Store(true) // nothing is known of the music now, and nothing hangs
+			return
+		} else if err != nil {
 			// the sound service is busy or gone: no verdict, look again
 			for _, t := range btc.trials {
 				t.hung = true

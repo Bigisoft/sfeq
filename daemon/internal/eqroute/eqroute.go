@@ -569,3 +569,43 @@ func (p Paths) Check() error {
 	}
 	return errors.Join(err, p.remove())
 }
+
+// Outputs is how the policy finds the output of a route: by the phone's rules
+// for it and by ours, when it is there. Nothing: not known, or a rule that
+// finds its output in a way that is not understood here.
+func (p Paths) Outputs(route string) []Match {
+	texts, err := p.texts()
+	if err != nil {
+		return nil
+	}
+	if b, err := os.ReadFile(p.File); err == nil {
+		texts = append(texts, string(b))
+	}
+	secs, err := parse(texts)
+	if err != nil {
+		return nil
+	}
+	vars := variables{}
+	for _, s := range secs {
+		if s.kind == "[variable]" {
+			for _, l := range s.lines {
+				vars["$"+l.key] = l.value
+			}
+		}
+	}
+	var res []Match
+	for _, s := range secs {
+		if s.kind != "[device]" || !s.has("sink") || s.has("source") {
+			continue
+		}
+		if r, err := vars.value(s.get("type")); err != nil || r != route {
+			continue
+		}
+		m, err := vars.match(s.get("sink"))
+		if err != nil || m.Method != "equals" && m.Method != "startswith" {
+			return nil
+		}
+		res = append(res, m)
+	}
+	return res
+}

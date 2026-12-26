@@ -358,6 +358,9 @@ func runPactl(args ...string) (string, error) {
 	if f := fakePactl.Load(); f != nil {
 		return (*f)(args...)
 	}
+	if touchesStreams(args) && !routeGuard() {
+		return "", errNoRouteOutput
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := pactlCommand(ctx, args...)
@@ -447,6 +450,7 @@ func route() {
 	routeMu.Lock()
 	defer routeMu.Unlock()
 	defer publishPaused()
+	defer func() { looks.calm(startsRight()) }()
 	mu.Lock()
 	enabled := cur.Enabled
 	mu.Unlock()
@@ -871,17 +875,13 @@ func watch() {
 		go applyHDFlag() // probe again if it failed while the sound service was down
 		go checkHDVoice()
 		go checkBtCodec()
-		lines := make(chan string, 1024)
+		lines := make(chan soundEvent, 1024)
 		go func() {
 			for sc := bufio.NewScanner(out); sc.Scan(); {
 				l := sc.Text()
-				looks.event(l) // at once, also while the routing waits
-				if strings.Contains(l, "'new' on sink-input #") {
-					// the policy may still sort it into another group, without an event
-					time.AfterFunc(looksSettle, func() { looks.stale("sink-inputs") })
-				}
-				if soundCalls.event(l); strings.Contains(l, " on sink") || strings.Contains(l, " on card") || strings.Contains(l, " on source #") {
-					lines <- l
+				e := looks.event(l) // at once, also while the routing waits
+				if soundCalls.event(l); e.when == evNow || strings.Contains(l, " on sink") || strings.Contains(l, " on card") || strings.Contains(l, " on source #") {
+					lines <- e
 				}
 			}
 			close(lines)
@@ -903,7 +903,17 @@ const (
 	soonAgain  = 300 * time.Millisecond // the least between two rounds
 )
 
-func (n *eventNeeds) add(l string) (after time.Duration) {
+func (n *eventNeeds) add(e soundEvent) (after time.Duration) {
+	l := e.line
+	switch e.when {
+	case evQuiet:
+		return 0
+	case evSettle: // music that started where it should: nothing is asked meanwhile
+		n.route = true
+		return looksSettle + soonOutput
+	case evNow: // that music counts now
+		n.route, after = true, soonRoute
+	}
 	onSink, onInput, onCard := strings.Contains(l, " on sink #"), strings.Contains(l, " on sink-input #"), strings.Contains(l, " on card #")
 	isNew, gone := strings.Contains(l, "'new'"), strings.Contains(l, "'remove'")
 	if onInput && !gone || onSink && (isNew || gone) {
@@ -917,17 +927,18 @@ func (n *eventNeeds) add(l string) (after time.Duration) {
 }
 
 // followEvents answers the events until they end.
-func followEvents(lines <-chan string) {
+func followEvents(lines <-chan soundEvent) {
 	var needs eventNeeds
 	var last, at time.Time // of the last round, and the next one's
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for {
 		select {
-		case l, ok := <-lines:
+		case e, ok := <-lines:
 			if !ok {
 				return
 			}
+			l := e.line
 			adviseRestart()
 			if strings.Contains(l, " on card") || strings.Contains(l, " on sink") {
 				trialWake.Store(true)
@@ -938,7 +949,7 @@ func followEvents(lines <-chan string) {
 			if strings.Contains(l, " on card") {
 				forgetSoon.Store(time.Now().Add(forgetEager).UnixNano())
 			}
-			after := needs.add(l)
+			after := needs.add(e)
 			if after == 0 {
 				continue
 			}
