@@ -42,6 +42,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"slices"
 	"strings"
@@ -70,6 +71,9 @@ type parkOps struct {
 
 // errPlays: an idle switch was not made, because something plays.
 var errPlays = errors.New("music is playing")
+
+// errNotKnown: the same, because the sound service gave no answer.
+var errNotKnown = fmt.Errorf("%w, or not: no answer", errPlays)
 
 // pauseWait: so long the players may take to stop their streams.
 const pauseWait = 1500 * time.Millisecond
@@ -123,7 +127,7 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 	out, err := o.pactl("list", "sinks")
 	if err != nil {
 		if o.idle {
-			return errPlays // not known
+			return errNotKnown
 		}
 		return change()
 	}
@@ -142,7 +146,7 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 	insOut, err := o.pactl("list", "sink-inputs")
 	if err != nil {
 		if o.idle {
-			return errPlays // not known
+			return errNotKnown
 		}
 		return change()
 	}
@@ -171,7 +175,7 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 			park = append(park, in.id)
 		}
 	}
-	if o.idle && plays {
+	if o.idle && (plays || elsewhere) { // a switch would disturb that one too
 		return errPlays
 	}
 	park = append(park, paused...) // the ones that play first

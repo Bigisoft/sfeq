@@ -56,30 +56,31 @@ var lookKinds = map[string]string{"sink": "sinks", "sink-input": "sink-inputs", 
 	"source-output": "source-outputs"}
 
 type soundLooks struct {
-	mu     sync.Mutex
-	live   bool // the events come in
-	failed bool // the last question got no answer
-	seen   map[string]uint64
-	have   map[string]look
-	good   map[string]string      // the last answer, also when it is old
-	fails  map[string]int         // questions without an answer
-	asking map[string]*sync.Mutex // one question at a time, the others wait for its answer
-	open   map[string]bool        // it is being asked for right now
-	right  bool                   // music starts where it should
-	mics   map[string]bool        // what records: with a call, where a voice starts matters at once
-	later  bool                   // a stream changed, that counts when it is quiet
-	run    int                    // counts the resets
-	port   bool                   // the same of an output that has several ports
-	young  map[string]time.Time   // when the streams came
-	sleep  func(now time.Time) (state sleepState, trusted bool)
-	quiet  time.Time // when that is
-	since  time.Time // the first of them, they do not wait for ever
-	busy   time.Time // until then a stream that changes counts at once
-	moved  time.Time // the last change of a stream, output, card or route
-	borns  uint64    // the streams that appeared
-	after  func(time.Duration, func())
-	ask    func(what string) (string, error)
-	now    func() time.Time
+	mu      sync.Mutex
+	live    bool // the events come in
+	failed  bool // the last question got no answer
+	seen    map[string]uint64
+	have    map[string]look
+	good    map[string]string      // the last answer, also when it is old
+	fails   map[string]int         // questions without an answer
+	asking  map[string]*sync.Mutex // one question at a time, the others wait for its answer
+	open    map[string]bool        // it is being asked for right now
+	right   bool                   // music starts where it should
+	mics    map[string]bool        // what records: with a call, where a voice starts matters at once
+	later   bool                   // a stream changed, that counts when it is quiet
+	run     int                    // counts the resets
+	port    bool                   // the same of an output that has several ports
+	young   map[string]time.Time   // when the streams came
+	sleep   func(now time.Time) (state sleepState, trusted bool)
+	trusted bool      // the silence was seen
+	quiet   time.Time // when that is
+	since   time.Time // the first of them, they do not wait for ever
+	busy    time.Time // until then a stream that changes counts at once
+	moved   time.Time // the last change of a stream, output, card or route
+	borns   uint64    // the streams that appeared
+	after   func(time.Duration, func())
+	ask     func(what string) (string, error)
+	now     func() time.Time
 }
 
 type look struct {
@@ -105,7 +106,7 @@ func (l *soundLooks) reset(now func() time.Time) {
 	l.run++
 	l.port, l.young, l.since = false, map[string]time.Time{}, time.Time{}
 	l.right, l.later, l.quiet, l.busy, l.mics = false, false, time.Time{}, time.Time{}, map[string]bool{}
-	l.moved = now()
+	l.moved, l.trusted = now(), false
 }
 
 // calm: whether music starts where it should, so that a new stream can wait.
@@ -475,6 +476,7 @@ func (l *soundLooks) changed(live bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.live, l.later, l.port = l.live && live, false, false; !live {
+		l.trusted = false
 		clear(l.mics)
 		clear(l.young)
 	}
@@ -497,6 +499,9 @@ func (l *soundLooks) movedStream() {
 func (l *soundLooks) news() (n uint64, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if !l.trusted {
+		_, l.trusted = l.sleep(l.now()) // see it asleep before the first song, to know that it does
+	}
 	l.lookQuiet()
 	n = l.seen["sinks"] + l.seen["sink-inputs"]
 	ok = l.live && !l.failed

@@ -422,6 +422,8 @@ var (
 	trialWake   atomic.Bool // something changed: look again
 	trialActive atomic.Bool // a trial is open
 	trialPlays  atomic.Bool // with a player playing: look regularly
+
+	sentBy = adapterSent
 )
 
 // beginTrial starts a trial; btc is locked.
@@ -469,26 +471,29 @@ func levelFailed(card, key, name, level, why string) {
 }
 
 // flowingTrials takes that look without asking for the outputs and streams,
-// which makes gaps in the music: where the adapter sends what the level needs,
-// what played at the last look plays on. False: it has to be asked.
+// which makes gaps in the music: while the adapter sends, be it too little over
+// a weak link, what played at the last look plays on. After a longer time
+// without a look it is only noted what was sent, and judged at the next one.
+// False: it has to be asked.
 func flowingTrials() bool {
 	cardsOut, err := looks.list("cards")
 	if err != nil {
 		return false
 	}
-	cards, now, plays := parseCards(cardsOut), time.Now(), false
+	cards, now, plays, again := parseCards(cardsOut), time.Now(), false, false
 	views := map[*btTrial]trialView{}
 	for card, t := range btc.trials {
 		here := viewBtCard(card, cards, "", nil)
 		if !here.present || here.call || t.adapter < 0 {
 			return false
 		}
-		tx, ok := adapterSent(t.adapter)
+		tx, ok := sentBy(t.adapter)
 		v, flows := t.flowing(tx, now)
 		if !ok || !flows {
 			return false
 		}
 		views[t] = v
+		again = again || now.Sub(t.last) > trialGap
 	}
 	for card, t := range btc.trials {
 		if t.see(views[t], now) == trialPassed {
@@ -498,6 +503,9 @@ func flowingTrials() bool {
 		plays = plays || t.watch(views[t], now)
 	}
 	trialPlays.Store(plays)
+	if again {
+		trialWake.Store(true)
+	}
 	return true
 }
 
@@ -505,8 +513,8 @@ func flowingTrials() bool {
 func (t *btTrial) flowing(tx int64, now time.Time) (trialView, bool) {
 	v := t.before
 	gap := now.Sub(t.last)
-	if !v.present || v.call || !v.player || !v.running || !v.txOK || gap <= 0 || gap > trialGap ||
-		(tx-v.tx)*8/max(gap.Milliseconds(), 1) < levelKbps[t.level]*3/5 {
+	if !v.present || v.call || !v.player || !v.running || !v.txOK || gap <= 0 || tx <= v.tx ||
+		gap <= trialGap && (tx-v.tx)*8/max(gap.Milliseconds(), 1) < levelKbps[t.level]/5 {
 		return v, false
 	}
 	v.tx = tx
@@ -576,7 +584,7 @@ func checkBtTrials() {
 			v.idle = err == nil && info.transport == "idle"
 		}
 		if t.adapter >= 0 {
-			v.tx, v.txOK = adapterSent(t.adapter)
+			v.tx, v.txOK = sentBy(t.adapter)
 		}
 		switch t.see(v, now) {
 		case trialPassed:

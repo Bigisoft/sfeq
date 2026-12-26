@@ -86,6 +86,7 @@ var btc struct {
 	judged    map[string]string   // card -> the level that passed in this connection
 	unread    int                 // looks in a row without an answer about a device
 	missed    bool                // the last switch was not tried, as something plays
+	unsure    bool                // or as the sound service gave no answer
 	// the last BlueZ error, logged once and not at every check
 	bluezErr string
 }
@@ -751,7 +752,8 @@ func checkBtCodec() {
 			to, now := look.next()
 			up := to != "" && codecRank(to) < codecRank(c.have)
 			if now && up {
-				look.plays = !deviceRests(card.name, c.info.transport)
+				rests, known := deviceRests(card.name, c.info.transport)
+				look.plays, unread = !rests, unread || !known
 				to, now = look.next()
 			}
 			if now {
@@ -789,7 +791,8 @@ func checkBtCodec() {
 					if delete(btc.autoRuns, c.key); had {
 						btc.autoRuns[c.key] = before
 					}
-					if waits = true; shown {
+					waits, unread = true, unread || btc.unsure
+					if shown {
 						live.Later = to
 					}
 				}
@@ -867,7 +870,7 @@ func checkBtCodec() {
 	}
 	if unread = unread || all == nil; !unread {
 		btc.unread = 0
-	} else if btc.unread++; !waits && levelWaits.Load() && btc.unread <= 5 {
+	} else if btc.unread++; (waits || levelWaits.Load()) && btc.unread <= 5 {
 		waits, soon = true, btRetry // no answer this time: it still waits
 		if live == nil {
 			live = prev
@@ -937,28 +940,28 @@ func calmIn(addr string, age, still time.Duration, events bool) time.Duration {
 // deviceRests: nothing plays to the device and its music channel sleeps.
 // BlueZ is asked first, so the sound service is asked nothing while music
 // plays.
-func deviceRests(card, transport string) bool {
+func deviceRests(card, transport string) (rests, known bool) {
 	if transport == "active" || transport == "pending" || looks.waits() {
-		return false // when nothing plays, the regular look tells (soundlook.go)
+		return false, true // when nothing plays, the regular look tells (soundlook.go)
 	}
 	out, err := looks.list("cards")
 	if err != nil {
-		return false
+		return false, false
 	}
 	sinksOut, err := looks.list("sinks")
 	if err != nil {
-		return false
+		return false, false
 	}
 	insOut, err := looks.list("sink-inputs")
 	if err != nil {
-		return false
+		return false, false
 	}
 	ins := parseInputs(insOut)
 	if slices.ContainsFunc(ins, func(in input) bool { return !in.corked && !isEqStream(in) && eqGroups[in.props["policy.group"]] }) {
-		return false // also on another output: a switch would disturb it
+		return false, true // also on another output: a switch would disturb it
 	}
 	v := viewBtCard(card, parseCards(out), sinksOut, ins)
-	return v.present && !v.call && !v.player
+	return v.present && !v.call && !v.player, true
 }
 
 // newBtCard looks at a card that just appeared. The device may hang again at
@@ -1020,7 +1023,7 @@ func newBtCard(card btCard) {
 // take the level, or it was not tried (missed): with idle only while nothing
 // plays.
 func switchLevel(card string, c btCardState, level, why string, idle bool) bool {
-	btc.missed = false
+	btc.missed, btc.unsure = false, false
 	onTrial := needsTrial(c.rec, level)
 	if onTrial {
 		setTrial(c.key, level) // before the switch: it may be the last thing that works
@@ -1028,7 +1031,8 @@ func switchLevel(card string, c btCardState, level, why string, idle bool) bool 
 	// the switch recreates the card's sink: keep the music playing
 	err := parkAndSwitch(card, idle, func() error { return switchCodec(card, level) })
 	if errors.Is(err, errPlays) {
-		if btc.missed = true; onTrial {
+		btc.missed, btc.unsure = true, errors.Is(err, errNotKnown)
+		if onTrial {
 			setTrial(c.key, "")
 		}
 		return false

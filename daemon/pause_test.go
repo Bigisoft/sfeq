@@ -583,9 +583,11 @@ func TestATrialThatFlows(t *testing.T) {
 		want bool
 	}{
 		"flows":            {1000 + 2*rate, 2 * time.Second, true},
-		"too little":       {1000 + rate, 2 * time.Second, false},
+		"a weak link":      {1000 + rate, 2 * time.Second, true},
+		"hardly anything":  {1000 + rate/4, 2 * time.Second, false},
 		"nothing":          {1000, 2 * time.Second, false},
-		"looked long ago":  {1000 + 20*rate, 20 * time.Second, false},
+		"looked long ago":  {1000 + 5*rate, 20 * time.Second, true},
+		"nothing since":    {1000, 20 * time.Second, false},
 		"at the same time": {1000 + rate, 0, false},
 	} {
 		if v, ok := tr.flowing(c.tx, now.Add(c.gap)); ok != c.want || ok && v.tx != c.tx {
@@ -595,6 +597,81 @@ func TestATrialThatFlows(t *testing.T) {
 	tr.see(trialView{present: true, txOK: true}, now)
 	if _, ok := tr.flowing(1000+2*rate, now.Add(2*time.Second)); ok {
 		t.Error("nothing played")
+	}
+}
+
+// The level only waits for its pause: an event in the music, long after the last
+// look, asks for no streams.
+func TestATrialLongAfterTheLastLook(t *testing.T) {
+	w := newPauseWorld(t)
+	old := sentBy
+	defer func() { sentBy = old }()
+	sent, rate := int64(1000), levelKbps["sbc_xq_453"]*1000/8
+	sentBy = func(int) (int64, bool) { return sent, true }
+	btc.Lock()
+	beginTrial(pauseCard, pauseAddr, "x", "sbc_xq_453", 0, false, false)
+	tr := btc.trials[pauseCard]
+	tr.sounded, tr.last = true, time.Now().Add(-time.Minute)
+	tr.before = trialView{present: true, player: true, running: true, txOK: true, tx: 1000}
+	btc.Unlock()
+	w.asked, sent = 0, 1000+60*rate
+	lookAtTrials()
+	if w.asked != 0 || !trialWake.Load() {
+		t.Errorf("asked %d times, looks again: %v", w.asked, trialWake.Load())
+	}
+	tr.last, sent = time.Now().Add(-2*time.Second), sent+2*rate
+	lookAtTrials()
+	if w.asked != 0 || trialWake.Load() {
+		t.Errorf("it plays on: asked %d times, looks again: %v", w.asked, trialWake.Load())
+	}
+	tr.last = time.Now().Add(-2 * time.Second)
+	trialWake.Store(true)
+	if lookAtTrials(); w.asked != 1 {
+		t.Errorf("nothing is sent any more: asked %d times", w.asked)
+	}
+}
+
+// The streams are not told in the pause: it is tried again without an event.
+func TestNoStreamsInThePause(t *testing.T) {
+	for _, from := range []int{1, 2} { // the first question, or the one in the switch
+		w := newPauseWorld(t)
+		w.pause()
+		n := 0
+		usePactl(t, func(a ...string) (string, error) {
+			if strings.Join(a, " ") == "list sink-inputs" {
+				if n++; n >= from {
+					return "", errors.New("no answer")
+				}
+			}
+			return w.pactl(a...)
+		})
+		var in time.Duration
+		checkLater = func(d time.Duration) *time.Timer { in = d; return time.NewTimer(time.Hour) }
+		w.quiet(btPause)
+		w.want("no answer", "sbc_xq_453")
+		if in < btRetry {
+			t.Errorf("question %d: looks again in %v", from, in)
+		}
+		usePactl(t, w.pactl)
+		w.quiet(btRetry)
+		w.want("then", "", "sbc_xq_453")
+	}
+}
+
+func TestNoIdleSwitchWhileMusicPlaysElsewhere(t *testing.T) {
+	f := newFakeAudio()
+	f.where = map[string]string{"20": "7"}
+	o := (&fakePlayers{}).ops(f)
+	o.idle = true
+	o.pactl = func(a ...string) (string, error) {
+		out, err := f.pactl(a...)
+		if strings.Join(a, " ") == "list sink-inputs" {
+			out += "Sink Input #23\n\tOwner Module: 3\n\tSink: 0\n\tCorked: no\n\tProperties:\n\t\tpolicy.group = \"player\"\n"
+		}
+		return out, err
+	}
+	if err := keepPlaying(o, "bluez_card.AA_BB_CC_DD_EE_FF", func() error { t.Error("switched"); return nil }); err != errPlays {
+		t.Error(err)
 	}
 }
 

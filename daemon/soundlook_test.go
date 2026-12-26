@@ -472,6 +472,35 @@ func TestStreamsOnABluetoothDevice(t *testing.T) {
 	}
 }
 
+// The silence before the first song is seen, so the song is believed after
+// 30 minutes too.
+func TestSilenceBeforeTheFirstSong(t *testing.T) {
+	p := usePlacedSound(t)
+	defer func() { looks.sleep = func(time.Time) (sleepState, bool) { return sleepUnknown, false } }()
+	wakes := map[string]int64{"8": 0, "9": 0, "10": 0}
+	s := &soundThreads{read: func() (string, map[string]int64, bool) { return "7", maps.Clone(wakes), true }}
+	looks.sleep = func(time.Time) (sleepState, bool) { return soundSleeps, false }
+	p.plays(false)
+	for i := range 12 {
+		if i == 6 {
+			looks.sleep = s.look // nothing waits any more that would make it look
+		}
+		p.pass(soundLook)
+		lookAtSound()
+	}
+	p.plays(true)
+	p.starts("20", "player")
+	p.took()
+	for range 80 * 12 {
+		p.pass(soundLook)
+		wakes["8"] += 120
+		lookAtSound()
+	}
+	if s := p.took(); strings.Contains(s, "sink") {
+		t.Errorf("asked in 80 minutes of music: %q", s)
+	}
+}
+
 func TestSoundThreads(t *testing.T) {
 	now, pid := time.Unix(1000, 0), "7"
 	wakes, ok := map[string]int64{"8": 100, "9": 5, "10": 0}, true
