@@ -155,21 +155,40 @@ func TestRestartSoundUnit(t *testing.T) {
 // against it.
 func TestPlayingDevice(t *testing.T) {
 	links := []btLink{{name: "Watch", connected: true}, {name: "Away", music: true}, {name: "Test Speaker", connected: true, music: true}}
+	buds := btLink{addr: "B", name: "Test Earbuds", connected: true, music: true}
+	noOut := buds
+	noOut.noOut = true
 	for name, c := range map[string]struct {
-		links  []btLink
-		silent int
-		want   string
+		links []btLink
+		stuck string
+		want  string
 	}{
-		"plays":          {links, 0, "Test Speaker"},
-		"one is silent":  {links, 1, ""},
-		"none for music": {links[:2], 0, ""},
-		"no name":        {[]btLink{{connected: true, music: true}}, 0, "a Bluetooth device"},
+		"plays":                 {links, "", "Test Speaker"},
+		"it is stuck":           {[]btLink{buds}, "B", ""},
+		"it has no output":      {[]btLink{noOut}, "", ""},
+		"another is stuck":      {append([]btLink{buds}, links...), "B", "Test Speaker"},
+		"another has no output": {append([]btLink{noOut}, links...), "", "Test Speaker"},
+		"none for music":        {links[:2], "", ""},
+		"no name":               {[]btLink{{connected: true, music: true}}, "", "a Bluetooth device"},
 	} {
-		if got := playingDevice(c.links, c.silent); got != c.want {
+		if got := playingDevice(c.links, func(a string) bool { return a != "" && a == c.stuck }); got != c.want {
 			t.Errorf("%s: %q", name, got)
 		}
 	}
 	if s := logged("Not now: Test Speaker" + restartWithDevice); strings.Contains(s, "Test Speaker") {
 		t.Errorf("the log has the name: %s", s)
+	}
+}
+
+// The first look at a device without an output, as from the notification while
+// the app is closed: the restart is what helps it.
+func TestRestartForASilentDeviceAtOnce(t *testing.T) {
+	noOutputPhone(t, "Module #4\n\tName: module-policy-enforcement\n\tProperties:\n\t\tpolicy.sink_route.target = \"bta2dp\"\n")
+	links := []btLink{{addr: "02:00:00:00:00:02", name: "Test Earbuds", connected: true, music: true}}
+	if !markNoOutput(links) {
+		t.Fatal("not known")
+	}
+	if d := playingDevice(links, func(string) bool { return false }); d != "" {
+		t.Errorf("%s keeps it from being restarted", d)
 	}
 }

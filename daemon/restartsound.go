@@ -73,8 +73,7 @@ func restartRefusal(o restartOps) string {
 			return restartInCall
 		}
 	}
-	target := routeTarget(out[2])
-	if strings.HasSuffix(target, "forcall") || strings.HasSuffix(target, "foralien") && !strings.HasPrefix(target, "bta2dp") {
+	if callRoute(routeTarget(out[2])) {
 		return restartInCall
 	}
 	for _, l := range strings.Split(out[3], "\n") {
@@ -133,13 +132,12 @@ func restartSound(o restartOps) string {
 	return ""
 }
 
-// playingDevice is for restartOps.bluetooth.
-func playingDevice(links []btLink, silent int) string {
-	if silent > 0 {
-		return ""
-	}
+// playingDevice is for restartOps.bluetooth. silent: it is known to get no
+// sound. As it is now, not after the while silentDevices waits: a tap in a
+// notification may be the first look in a long time.
+func playingDevice(links []btLink, silent func(addr string) bool) string {
 	for _, l := range links {
-		if l.connected && l.music {
+		if l.connected && l.music && !l.noOut && !silent(l.addr) {
 			if l.name == "" {
 				return "a Bluetooth device"
 			}
@@ -154,8 +152,18 @@ func livePlayingDevice() string {
 	if err != nil {
 		return ""
 	}
-	silent, _ := silentDevices()
-	return playingDevice(links, len(silent))
+	if !markNoOutput(links) {
+		return ""
+	}
+	run := int64(0)
+	if t := soundServiceStart(); !t.IsZero() {
+		run = t.UnixNano()
+	}
+	recovery.Lock()
+	defer recovery.Unlock()
+	return playingDevice(links, func(a string) bool {
+		return recovery.run[a] != nil || run != 0 && recovery.stuck[a] == run
+	})
 }
 
 // callState asks mce, which knows of calls on the modem.

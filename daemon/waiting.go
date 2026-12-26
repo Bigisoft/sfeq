@@ -27,15 +27,19 @@ type waiting struct {
 	active                        bool      // the equalizer is loaded
 	needsRestart                  bool      // it cannot be, before the policy rule is read
 	unsupported, compat, ruleUsed bool
-	ruleLater                     bool // the rule will be written after the next start
+	ruleKnown                     bool      // whether it is used
+	now                           time.Time // a file from later than that says nothing
+	ruleLater                     bool      // the rule will be written after the next start
 }
 
-// steps is how many restarts of the sound are left, 0: none would help.
+// steps is how many restarts of the sound are left for the equalizer itself
+// and for where music starts, 0: none would help. What else waits for one
+// (calls, a plugin from before an update) the app says on its own pages.
 func (w waiting) steps() int {
 	if w.start.IsZero() || w.unsupported || w.compat {
 		return 0
 	}
-	isNew := func(t time.Time) bool { return t.After(w.start) }
+	isNew := func(t time.Time) bool { return t.After(w.start) && !t.After(w.now) }
 	later := w.ruleLater && w.rule.IsZero() && isNew(w.startFile)
 	switch {
 	case !w.active && w.needsRestart && !isNew(w.policy), !w.active && !w.needsRestart && !isNew(w.startFile):
@@ -44,7 +48,7 @@ func (w waiting) steps() int {
 		return 0
 	case later:
 		return 2
-	case !w.active, isNew(w.rule):
+	case !w.active, isNew(w.rule) && w.ruleKnown:
 		return 1
 	}
 	return 0
@@ -58,20 +62,21 @@ var ruleSeen struct {
 	sync.Mutex
 	start time.Time
 	used  bool
+	known bool
 }
 
-// ruleUsed: the sound service that started then uses the rule; as before while
-// that is not known. From memory only.
-func ruleUsed(start time.Time) bool {
+// ruleUsed: the sound service that started then uses the rule, and whether that
+// is known. From memory only.
+func ruleUsed(start time.Time) (used, known bool) {
 	ruleSeen.Lock()
 	defer ruleSeen.Unlock()
 	if !ruleSeen.start.Equal(start) {
-		ruleSeen.start, ruleSeen.used = start, false
+		ruleSeen.start, ruleSeen.used, ruleSeen.known = start, false, false
 	}
 	if sinks, inputs, ok := looks.kept(); ok {
-		ruleSeen.used = routeInUse(parseSinks(sinks), parseInputs(inputs))
+		ruleSeen.used, ruleSeen.known = routeInUse(parseSinks(sinks), parseInputs(inputs)), true
 	}
-	return ruleSeen.used
+	return ruleSeen.used, ruleSeen.known
 }
 
 func soundSteps(active bool) int {
@@ -83,7 +88,8 @@ func soundSteps(active bool) int {
 		return changedAt(fi)
 	}
 	start := soundServiceStart()
-	return waiting{start: start, policy: at(policyFile), startFile: at(paFile), rule: at(routePaths.File),
+	used, known := ruleUsed(start)
+	return waiting{start: start, now: time.Now(), policy: at(policyFile), startFile: at(paFile), rule: at(routePaths.File),
 		active: active, needsRestart: needsRestart.Load(), unsupported: unsupported.Load(), compat: compat.Load(),
-		ruleUsed: ruleUsed(start), ruleLater: ruleLater.Load()}.steps()
+		ruleUsed: used, ruleKnown: known, ruleLater: ruleLater.Load()}.steps()
 }

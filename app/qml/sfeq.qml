@@ -22,8 +22,8 @@ ApplicationWindow {
     property bool serviceUp: false
     property bool unsupported: false
     property bool needsRestart: false
-    // how many restarts of the sound are left until all of the installed
-    // version is in use, 0: none would change anything
+    // how many restarts of the sound are left for the equalizer itself and
+    // for where music starts, 0: none would change that
     property int soundSteps: 0
     property bool oldPlugin: false
     property string callRules: ""
@@ -167,10 +167,8 @@ ApplicationWindow {
     // without its music channel, so the service refuses then. One that is
     // silent is what the restart is for.
     readonly property string soundDevice: {
-        if (btSilent.length > 0)
-            return ""
-        var l = outputs.filter(function (o) { return o.kind === "bluetooth" && (o.connected || o.linked) })
-        return l.length > 0 ? outputName(l[0].key) : btDev ? btDev.name || "the Bluetooth device" : ""
+        var l = outputs.filter(function (o) { return o.kind === "bluetooth" && (o.connected || o.linked) && !silentOf(o.key) })
+        return l.length > 0 ? outputName(l[0].key) : btDev && !silentOf(btDev.addr) ? btDev.name || "the Bluetooth device" : ""
     }
 
     // parts of an update the running sound system could not take

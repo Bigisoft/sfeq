@@ -23,16 +23,19 @@ package main
 // Bluetooth, calls and everything the rule leaves alone work as before.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"sfeq/internal/eqroute"
@@ -152,7 +155,13 @@ var (
 	askRouteSoon = func() { go askRoute() }
 	routeWant    = func() (string, eqroute.Match, error) { return routePaths.Want() }
 	startArgs    = loadArgs
-	stallWait    = func() { time.Sleep(stallConfirm) }
+	// the root helper answers: the user may have switched it off
+	helperOn = func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", "sfeq-bt-forget.path").Run() == nil
+	}
+	stallWait = func() { time.Sleep(stallConfirm) }
 )
 
 // routeState is what the decision goes by.
@@ -261,23 +270,30 @@ func ruleSum(rule string) string {
 	return hex.EncodeToString(h[:])
 }
 
-var routeAsk sync.Mutex
+var (
+	routeAsk   sync.Mutex
+	routeAgain atomic.Bool // no answer: the regular look asks again
+)
 
 // askRoute has the root helper write the rule, or take it away, for the next
 // start of the sound service.
 func askRoute() {
 	routeAsk.Lock()
 	defer routeAsk.Unlock()
+	routeAgain.Store(false)
 	out, err := looks.list("sinks")
 	if err != nil {
+		routeAgain.Store(true)
 		return
 	}
 	insOut, err := looks.list("sink-inputs")
 	if err != nil {
+		routeAgain.Store(true)
 		return
 	}
 	mods, err := looks.list("modules")
 	if err != nil {
+		routeAgain.Store(true)
 		return
 	}
 	was, _ := os.ReadFile(routeBad)
@@ -287,9 +303,8 @@ func askRoute() {
 	want, m, err := routeWant()
 	st := routeState{want: want, out: m, sinks: out, ins: parseInputs(insOut), startsOn: argOf(startArgs(), "sink_master"),
 		failed: want != "" && failed(want), compat: compat.Load(), modules: mods}
-	_, noHelper := os.Stat(hdAskDir)
 	sk := parseSinks(out)
-	ruleLater.Store(noHelper == nil && !startFileWorks(mods, sk) && routeFits(st, false))
+	ruleLater.Store(!startFileWorks(mods, sk) && routeFits(st, false) && helperOn())
 	if len(mainEqs(sk)) == 0 && !(there && failed(string(have))) {
 		return // nothing is known yet
 	}

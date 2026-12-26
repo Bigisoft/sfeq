@@ -238,8 +238,8 @@ func (api) State() (string, *dbus.Error) {
 		Unsupported bool `json:"unsupported"`
 		// nothing could be loaded into the running sound service
 		Restart bool `json:"restart"`
-		// how many restarts of the sound are left until everything of the
-		// installed version is in use, 0: none would change anything (waiting.go)
+		// how many restarts of the sound are left for the equalizer itself and
+		// for where music starts, 0: none would change that (waiting.go)
 		SoundSteps int `json:"soundSteps"`
 		// an app call (Discord, ...) is running; the music level for app
 		// calls, 0..100 % of the normal music volume

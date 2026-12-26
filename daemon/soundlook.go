@@ -463,7 +463,7 @@ func lookAtSound() {
 	suspects := len(stalls.since) > 0
 	routeMu.Unlock()
 	watch, sweep := round.next(news, ok && sinkExists(), suspects)
-	if sweep = sweep || round.n%6 == 0 && (sweepAgain.Load() || guardAgain.Load()); sweep {
+	if sweep = sweep || round.n%6 == 0 && (sweepAgain.Load() || guardAgain.Load() || routeAgain.Load()); sweep {
 		sweepAgain.Store(false)
 	}
 	if watch {
@@ -482,6 +482,9 @@ func lookAtSound() {
 		route()
 		if guardAgain.Load() {
 			checkGuard()
+		}
+		if routeAgain.Load() {
+			askRouteSoon()
 		}
 	}
 }
