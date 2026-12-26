@@ -413,7 +413,7 @@ func loadEq(name, master, desc string, slot int, id identity) error {
 
 // maybeCall: a call is running, or the sound service did not say.
 func maybeCall() bool {
-	out, err := pactl("list", "sink-inputs")
+	out, err := looks.list("sink-inputs")
 	return err != nil || callRunning(parseInputs(out))
 }
 

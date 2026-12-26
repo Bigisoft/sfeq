@@ -287,6 +287,7 @@ def test_status_line():
         (dict(active=False, unsupported=True), "Not supported", "This phone is not supported: the equalizer"),
         (dict(active=False, restart=True), "Restart the phone once", "This phone's sound system has to read"),
         (dict(active=False), "Not loaded yet", "The equalizer is not loaded yet. If this stays"),
+        (dict(btSilent=[dict(silent[0], working=True, waiting=True)]), ": no sound", "Waiting for another Bluetooth connection, then Test Headphones connects again. This can take two minutes."),
         (dict(btSilent=silent), ": no sound", "Test Headphones is connected, but its music channel does not work: no sound can go to it. Music plays on the phone's speaker instead."),
     ]:
         a = App(**kw)

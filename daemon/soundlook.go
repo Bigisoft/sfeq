@@ -14,9 +14,8 @@ package main
 // itself, and all who look in between share it. In case an event is ever
 // lost, an answer is not kept for longer than looksKeep.
 //
-// Where the answer decides about something that must not go wrong (a call
-// before a restart of the sound, a switch of the headphones that runs right
-// now) pactl is asked directly.
+// Before a restart of the sound and during a switch of the headphones pactl is
+// asked directly.
 
 import (
 	"strings"

@@ -174,6 +174,20 @@ type btRecover struct {
 	off    time.Time // since when only the output is missing, zero: it is not
 	cardOn bool      // switching the card on was tried in this connection
 	std    bool      // Standard did not start either
+
+	trying  bool // connectDevice is at work
+	waiting bool // and is refused at once
+}
+
+// tried: connectDevice has ended.
+func (r *btRecover) tried(end connectEnd, now time.Time) {
+	r.trying, r.waiting, r.since = false, false, now
+	switch {
+	case end == connectCall:
+		r.stage-- // once more after the call
+	case end == connectBusy && r.stage == 3:
+		r.stage = 4 // no second round
+	}
 }
 
 func newRecover(name string, now time.Time) *btRecover { return &btRecover{name: name, since: now} }
@@ -235,6 +249,9 @@ func (r *btRecover) next(v recoverView, now time.Time) recoverAct {
 		return recoverDone
 	}
 	r.good = time.Time{}
+	if r.trying {
+		return recoverWait
+	}
 	age := now.Sub(r.since)
 	switch r.stage {
 	case 0:
@@ -469,16 +486,17 @@ func checkRecover() {
 		return
 	}
 	cards, ins := parseCards(cardsOut), parseInputs(insOut)
-	sk, target, call := parseSinks(sinksOut), routeTarget(modsOut), callRunning(ins)
+	sk, target, call := parseSinks(sinksOut), routeTarget(modsOut), inCall()
 	type todo struct {
 		addr, card, name string
 		link             btLink
 		act              recoverAct
+		r                *btRecover
 	}
 	var acts []todo
 	recovery.Lock()
 	for addr, r := range recovery.run {
-		t := todo{addr: addr, card: cardOf(addr), name: r.name}
+		t := todo{addr: addr, card: cardOf(addr), name: r.name, r: r}
 		v := recoverView{call: call, forgetting: forgetPending(addr)}
 		for _, l := range links {
 			if l.addr == addr {
@@ -527,7 +545,8 @@ func checkRecover() {
 		log.Printf("bluetooth music: getting the music back on %s: %s", t.card, t.act)
 		switch t.act {
 		case recoverProfile:
-			err = liveBluez.call(t.link.path, "ConnectProfile", a2dpSinkUUID)
+			err = nil
+			connectDevice(t.r, t.addr, t.act, func() error { return liveBluez.call(t.link.path, "ConnectProfile", a2dpSinkUUID) })
 		case recoverDisconnect:
 			// it hangs: BlueZ must not open the same format again
 			saveBtDevice(t.addr, func(d *btDevice) { d.Forget = true })
@@ -539,7 +558,8 @@ func checkRecover() {
 			recovery.Unlock()
 			err = liveBluez.call(t.link.path, "Disconnect")
 		case recoverConnect:
-			err = liveBluez.call(t.link.path, "Connect")
+			err = nil
+			connectDevice(t.r, t.addr, t.act, func() error { return liveBluez.call(t.link.path, "Connect") })
 		case recoverCard:
 			var took time.Duration
 			if took, err = cardOn(pactl, t.card); err != nil {
@@ -685,6 +705,25 @@ type btSilent struct {
 	Name    string `json:"name"`
 	Working bool   `json:"working"` // the service is getting it back
 	Stuck   bool   `json:"stuck"`   // only a restart of the sound helps
+	// it is not connected: the phone is busy with another connection
+	Waiting bool `json:"waiting,omitempty"`
+}
+
+// withWaiting adds the devices that wait for their connection; recovery is
+// locked.
+func withWaiting(l []btSilent) []btSilent {
+	for a, r := range recovery.run {
+		if !r.waiting {
+			continue
+		}
+		s := btSilent{Addr: a, Name: r.name, Working: true, Waiting: true}
+		if i := slices.IndexFunc(l, func(x btSilent) bool { return x.Addr == a }); i >= 0 {
+			l[i] = s
+		} else {
+			l = append(l, s)
+		}
+	}
+	return l
 }
 
 // silentDevices lists them, and all connected ones by address.
@@ -703,7 +742,7 @@ func silentDevices() ([]btSilent, map[string]bool) {
 	recovery.Lock()
 	defer recovery.Unlock()
 	if !known { // the sound service is busy: as it was, for those still there
-		return slices.DeleteFunc(slices.Clone(recovery.silent), func(s btSilent) bool { return !linked[s.Addr] }), linked
+		return withWaiting(slices.DeleteFunc(slices.Clone(recovery.silent), func(s btSilent) bool { return !linked[s.Addr] })), linked
 	}
 	if recovery.quiet == nil {
 		recovery.quiet = noMusic{}
@@ -718,10 +757,10 @@ func silentDevices() ([]btSilent, map[string]bool) {
 	for _, a := range recovery.quiet.look(links, time.Now()) {
 		for _, l := range links {
 			if l.addr == a {
-				res = append(res, btSilent{a, l.name, recovery.run[a] != nil, run != 0 && recovery.stuck[a] == run})
+				res = append(res, btSilent{Addr: a, Name: l.name, Working: recovery.run[a] != nil, Stuck: run != 0 && recovery.stuck[a] == run})
 			}
 		}
 	}
-	recovery.silent = res
-	return res, linked
+	recovery.silent = slices.Clone(res)
+	return withWaiting(res), linked
 }

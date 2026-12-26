@@ -430,6 +430,8 @@ ApplicationWindow {
 
     // a device that is connected, but no sound can go to it
     function btSilentText(d) {
+        if (d.waiting)
+            return "Waiting for another Bluetooth connection, then " + (d.name || "the device") + " connects again. This can take two minutes."
         var here = onBluetooth ? outputName(output) : onSpeaker ? "the phone's speaker" : "the wired headphones"
         return (d.name || "A Bluetooth device") + " is connected, but its music channel does not work: no sound can go to it. "
                + (d.addr && d.addr === output ? "" : "Music plays on " + here + " instead. ")
