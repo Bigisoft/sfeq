@@ -226,7 +226,7 @@ def test_first_page_fits():
         "everything": dict(BT, conf={"/apps/sfupdate/available/sfeq": "9.9.9"}, preset="rock", gains=[12] * 10, compat=True, appCall=True, enhancer="custom",
                            btSilent=[{"name": "Test Headphones", "working": True}]),
         "restart": dict(active=False, restart=True), "unsupported": dict(active=False, unsupported=True), "notloaded": dict(active=False),
-        "off": dict(enabled=False), "silent": dict(btSilent=[{"name": "Test Headphones", "working": False}]), "advice": dict(soundAdvice=True), "service": dict(up=False),
+        "off": dict(enabled=False), "silent": dict(btSilent=[{"addr": BUDS, "name": "Test Headphones", "working": False}]), "warning": dict(BT, compat=True), "advice": dict(soundAdvice=True), "service": dict(up=False),
     }.items():
         a = App(**kw)
         worst[name] = a.need()
@@ -244,10 +244,18 @@ def test_nothing_moves():
 
     def look(why):
         assert places() == was, "moved: " + why
-    for why, change in [("problem", dict(compat=True)), ("no sound", dict(btSilent=[{"name": "Test", "working": True}])), ("sound restart", dict(soundAdvice=True)), ("bluetooth", BT),
+    for why, change in [("problem", dict(compat=True)), ("no sound", dict(btSilent=[{"name": "Test", "working": True}])), ("sound restart", dict(soundAdvice=True)),
                         ("call", dict(appCall=True)), ("not loaded", dict(active=False)), ("restart", dict(restart=True))]:
         a.service(**change)
         look(why)
+    # a Bluetooth device brings the row for its quality, and moves only what is below
+    a.service(**BT)
+    n = before.index(a.item("callsRow"))
+    assert places()[:n - 1] == was[:n - 1] and a.item("qualityRow").isVisible()
+    assert [round(p[0] - q[0]) for p, q in zip(places()[n:], was[n:])] == [round(a.item("qualityRow").height())] * len(was[n:])
+    was = places()
+    a.service(btDevice=dict(SPEAKER, codecNow="sbc_xq_453", level="sbc_xq_453"))
+    look("quality")
     a.js("applyPreset('bass')")
     wait(300)
     assert any("Strong boosts" in t for t in a.texts())
@@ -330,26 +338,88 @@ def test_rows():
     testing = [dict(LEVELS[0]), dict(LEVELS[1], state="testing")]
     for kw, want in [
         ({}, "Phone speaker, and 3 more"), (dict(speaker=False, output="wired"), "Wired headphones, and 3 more"),
-        (BT, "Test Speaker, Standard, and 3 more"), (dev(codecNow="sbc_xq_453", level="sbc_xq_453"), "Test Speaker, High, and 3 more"),
-        (dev(codecNow="sbc_xq_453", level="sbc_xq_453", levels=testing), "Test Speaker, High, being tested"),
-        (dict(BT, noBtProtect=True), "Test Speaker, Standard, protection off"),
+        (BT, "Test Speaker, and 3 more"), (dev(codecNow="sbc_xq_453", level="sbc_xq_453"), "Test Speaker, and 3 more"),
+        (dev(codecNow="sbc_xq_453", level="sbc_xq_453", levels=testing), "Test Speaker, and 3 more"),
+        (dict(BT, noBtProtect=True), "Test Speaker, protection off, and 3 more"),
         (dict(BT, btDevice=None), "Test Speaker, and 3 more"),
         (dict(btSilent=[{"name": "Test Headphones"}]), "Test Headphones, no sound"),
-        (dict(BT, btSilent=[{"name": "Test Headphones"}]), "Test Speaker, Standard, and 3 more"),
+        (dict(BT, btSilent=[{"name": "Test Headphones"}]), "Test Speaker, and 3 more"),
         (dict(btSilent=[{"name": ""}]), "A Bluetooth device, no sound"),
-        (dict(output=None, outputs=None), "Phone speaker"), (dict(BT, output=None, outputs=None), "Test Speaker, Standard"),
+        (dict(output=None, outputs=None), "Phone speaker"), (dict(BT, output=None, outputs=None), "Test Speaker"),
     ]:
         assert row(App(**kw), "devicesRow") == want, (row(App(**kw), "devicesRow"), want)
     # a long name is cut, not what comes after it
     long = [dict(o, name="A Very Long Device Name " * 4) for o in OUTPUTS]
     a = App(**dict(BT, outputs=long, noBtProtect=True))
-    ends = [i for i in a.items(a.item("devicesRow")) if i.property("text") == ", Standard, protection off"]
+    ends = [i for i in a.items(a.item("devicesRow")) if i.property("text") == ", protection off, and 3 more"]
     assert ends[0].width() >= ends[0].implicitWidth() and ends[0].x() + ends[0].width() < WIDTH
     assert row(App(), "callsRow") == "HD voice off"
     assert row(App(hdVoice=True), "callsRow") == "HD voice on"
     assert row(App(appCall=True), "callsRow") == "Music during call 60%"
     assert row(App(), "fineRow") == "Preamp +0.0 dB"
     assert row(App(preamp=-6), "fineRow") == "Preamp -6.0 dB"
+
+
+def test_quality_row():
+    dev = lambda **k: dict(BT, btDevice=dict(SPEAKER, **k))
+    high = dict(codecNow="sbc_xq_453", level="sbc_xq_453", kbps=452)
+    testing = [LEVELS[0], dict(LEVELS[1], state="testing")]
+    linked = [dict(o, linked=o["key"] == BUDS) for o in OUTPUTS]
+    buds = [{"addr": BUDS, "name": "Test Earbuds", "working": False}]
+    for kw, want, key in [
+        ({}, None, None), (dict(speaker=False, output="wired"), None, None),
+        (BT, "Standard, 328 kbit/s", SPK), (dev(**high), "High, 452 kbit/s", SPK), (dev(kbps=0), "Standard", SPK),
+        (dev(levels=testing, **high), "High, being tested", SPK),
+        # what plays is about to change
+        (dev(level="sbc_xq_453"), "Switching to High", SPK),
+        # connected, but without a level: why, in the words of its page
+        (dict(BT, btDevice=None), "Not known yet", SPK), (dict(btSilent=buds), "When its music channel works again", BUDS),
+        (dict(outputs=linked), "When music goes to it", BUDS),
+        (dict(BT, btSilent=buds), "Standard, 328 kbit/s", SPK),    # the one that plays comes first
+        (dict(BT, output=None, outputs=None), "Standard, 328 kbit/s", SPK),
+    ]:
+        a = App(**kw)
+        r = a.item("qualityRow")
+        assert r.isVisible() == bool(want), kw
+        if not want:
+            continue
+        assert r.property("title") == "Bluetooth quality" and r.property("value") == want, (r.property("value"), want)
+        above = a.item("devicesRow")
+        assert r.y() == above.y() + above.height(), "directly under Devices"
+        first = a.page
+        a.tap(r)
+        assert a.page != first and a.page.property("key") == key, (a.page.property("key"), key)
+        a.clean()
+    # what was true before the service went away is not shown
+    a = App(**dev(**high))
+    a.shot("first-quality")
+    a.bus.setProperty("up", False)
+    a.js("refreshStatus()")
+    assert a.item("qualityRow").property("value") == "Not known"
+    a.bus.setProperty("up", True)
+    a.service(btDevice=None, bluetooth=False, speaker=True, output="speaker")
+    assert not a.item("qualityRow").isVisible()
+    a.clean()
+
+
+def test_quality_in_view():
+    # also where the page has to be scrolled for it
+    for scale, kw, name in [(1, BT, None), (2.2, BT, None), (2.2, dict(btSilent=[{"addr": BUDS, "name": "Test Earbuds", "working": False}]), "noQuality")]:
+        a = App(scale=scale, **kw)
+        a.js("pageStack.currentPage.openQuality()")
+        wait(80)
+        item = a.item(name) if name else a.with_prop("label", "Bluetooth quality")
+        y = item.mapToScene(QPoint(0, 0)).y()
+        assert item.isVisible() and 0 <= y and y + item.height() <= HEIGHT, (scale, y, item.height())
+        a.shot("quality-in-view-%s-%s" % (scale, name or "set"))
+        wait(400)
+        assert a.page.property("showQuality") is False, "now the user scrolls"
+        a.clean()
+    # from the Devices page it starts at the top
+    a = App(scale=2.2, btSilent=[{"addr": BUDS, "name": "Test Earbuds", "working": False}])
+    a.js("openPage('DevicePage.qml', { 'key': '%s' })" % BUDS)
+    wait(80)
+    assert a.flick().property("contentY") == 0
 
 
 def test_first_page_controls():
@@ -455,7 +525,7 @@ def test_battery():
     row = lambda a: a.item("devicesRow").property("name") + a.item("devicesRow").property("value")
     with_battery = lambda key, *b: [dict(o, battery=list(b)) if o["key"] == key else o for o in OUTPUTS]
     a = App(**dict(BT, outputs=with_battery(SPK, {"level": 80})))
-    assert row(a) == "Test Speaker, Standard, battery 80%", row(a)
+    assert row(a) == "Test Speaker, battery 80%, and 3 more", row(a)
     a.shot("first-battery")
     a.tap(a.item("devicesRow"))
     assert a.item("playingDevice").property("value") == "Flat, enhancer Off, battery 80%, Standard quality"
@@ -475,16 +545,16 @@ def test_battery():
     a.pop()
     assert not any("attery" in t for t in a.texts())
     a.pop()
-    assert row(a) == "Test Speaker, Standard, and 3 more"
+    assert row(a) == "Test Speaker, and 3 more"
     a.clean()
     # several: the row has room for what matters, the device's page has all
     three = with_battery(SPK, {"part": "left", "level": 90}, {"part": "right", "level": 100}, {"part": "case", "level": 40})
     testing = dict(SPEAKER, codecNow="sbc_xq_453", level="sbc_xq_453", levels=[LEVELS[0], dict(LEVELS[1], state="testing")])
     for kw, want in [
-        (dict(outputs=three), ", Standard, battery left 90%, right 100%"),
-        (dict(outputs=three, noBtProtect=True), ", Standard, protection off, battery 90%"),
-        (dict(outputs=three, noBtProtect=True, btDevice=testing), ", High, being tested, protection off"),
-        (dict(outputs=with_battery(SPK, {"level": 20}, {"level": 10})), ", Standard, battery 20%, 10%"),
+        (dict(outputs=three), ", battery left 90%, right 100%, and 3 more"),
+        (dict(outputs=three, noBtProtect=True), ", protection off, battery 90%"),
+        (dict(outputs=three, noBtProtect=True, btDevice=testing), ", protection off, battery 90%"),
+        (dict(outputs=with_battery(SPK, {"level": 20}, {"level": 10})), ", battery 20%, 10%, and 3 more"),
     ]:
         a = App(scale=1.3 if "btDevice" in kw else 1, **dict(BT, **kw))
         v = next(i for i in a.items(a.item("devicesRow")) if i.property("text") == want)

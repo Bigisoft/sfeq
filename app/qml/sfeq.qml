@@ -488,6 +488,12 @@ ApplicationWindow {
                      : "Its Bluetooth quality is not known yet. That takes a few seconds after connecting, and does not work during a call."
     }
 
+    // the same in short, for the row on the first page
+    function noQualityShort(key) {
+        return silentOf(key) ? "When its music channel works again"
+             : outputOf(key).linked ? "When music goes to it" : "Not known yet"
+    }
+
     function showBtDevLevel(id) {
         var d = JSON.parse(JSON.stringify(btDev))
         d.level = id

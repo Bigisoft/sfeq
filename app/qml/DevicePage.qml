@@ -8,6 +8,8 @@ Page {
 
     property var eq
     property string key
+    // opened for its quality: that is in view from the start
+    property bool showQuality: false
 
     readonly property var out: eq.outputOf(key)
     readonly property bool playing: key === eq.output
@@ -19,7 +21,28 @@ Page {
 
     allowedOrientations: Orientation.Portrait
 
+    function scrollToQuality() {
+        if (!showQuality)
+            return
+        var item = hasQuality ? quality : noQuality
+        var below = item.y + item.height + Theme.paddingLarge - flickable.height
+        flickable.contentY = Math.max(0, Math.min(below, item.y))
+    }
+    // while the page is laid out and comes in; after that the user scrolls
+    onStatusChanged: {
+        scrollToQuality()
+        if (status === PageStatus.Active)
+            shown.start()
+    }
+    Timer {
+        id: shown
+        interval: 300
+        onTriggered: page.showQuality = false
+    }
+
     SilicaFlickable {
+        id: flickable
+        onContentHeightChanged: page.scrollToQuality()
         anchors.fill: parent
         contentHeight: column.height + Theme.paddingLarge
 
@@ -94,12 +117,14 @@ Page {
 
             // ---- only for a Bluetooth device
             PageText {
+                id: noQuality
                 objectName: "noQuality"
                 visible: page.bluetooth && !page.hasQuality
                 bottomPadding: Theme.paddingLarge
                 text: eq.noQualityText(page.key)
             }
             ComboBox {
+                id: quality
                 visible: page.hasQuality
                 width: parent.width
                 label: "Bluetooth quality"

@@ -16,6 +16,31 @@ Page {
     // connected, but nothing plays on it: that comes before the phone's output
     readonly property bool silent: eq.btSilent.length > 0 && !eq.btDev && !eq.onBluetooth
 
+    // the connected Bluetooth device the quality row is about, "": none
+    readonly property string qualityKey: {
+        if (eq.btDev)
+            return eq.btDev.addr
+        if (eq.btSilent.length > 0)
+            return eq.btSilent[0].addr || ""
+        if (eq.onBluetooth)
+            return eq.output
+        var linked = eq.outputs.filter(function (o) { return o.linked === true })
+        return linked.length > 0 ? linked[0].key : ""
+    }
+    // what really plays, or why that is not known; never an old value
+    function qualityValue() {
+        var d = eq.btDev
+        if (!eq.serviceUp)
+            return "Not known"
+        if (!d)
+            return qualityKey ? eq.noQualityShort(qualityKey) : ""
+        if (d.level !== d.codecNow)
+            return "Switching to " + eq.btLevelName(d.level)
+        var l = eq.btLevel(d.codecNow)
+        return eq.btLevelName(d.codecNow) + (l && l.state === "testing" ? ", being tested" : d.kbps > 0 ? ", " + d.kbps + " kbit/s" : "")
+    }
+    function openQuality() { eq.openPage("DevicePage.qml", { "key": qualityKey, "showQuality": true }) }
+
     // "Devices" row: the one that plays, its state, and how many more
     function deviceName() {
         return silent ? eq.btSilent[0].name || "A Bluetooth device" : eq.outputName(eq.output)
@@ -23,22 +48,16 @@ Page {
     function deviceValue() {
         if (silent)
             return ", no sound"
-        var parts = [], more = eq.otherKeys.length, d = eq.btDev
-        if (d && (d.addr === eq.output || eq.output === "")) {
-            var l = eq.btLevel(d.codecNow)
-            parts.push(eq.btLevelName(d.codecNow))
-            if (l && l.state === "testing")
-                parts.push("being tested")
-        }
+        var parts = [], more = eq.otherKeys.length
         if (eq.onBluetooth && !eq.btProtect)
             parts.push("protection off")
         // of several only what matters while listening: not the case, and just
-        // the emptiest one, or none, when warnings need the room; its page has all
+        // the emptiest one when a warning needs the room; its page has all
         var known = eq.batteries(eq.output)
         var worn = known.filter(function (b) { return b.part !== "case" })
-        if (worn.length > 1 && parts.length > 1)
+        if (worn.length > 1 && parts.length > 0)
             worn = [{ "level": Math.min.apply(null, worn.map(function (b) { return b.level })) }]
-        if (known.length > 0 && parts.length < 3)
+        if (known.length > 0)
             parts.push("battery " + eq.batteryList(worn.length > 0 ? worn : known))
         if (parts.length < 2 && more > 0)
             parts.push("and " + more + " more")
@@ -270,6 +289,14 @@ Page {
                 value: page.deviceValue()
                 onClicked: eq.openPage("DevicesPage.qml")
             }
+            // the only row that comes and goes: with a Bluetooth device
+            ValueRow {
+                objectName: "qualityRow"
+                visible: page.qualityKey !== ""
+                title: "Bluetooth quality"
+                value: page.qualityValue()
+                onClicked: page.openQuality()
+            }
             ValueRow {
                 objectName: "callsRow"
                 title: "Calls"
@@ -289,7 +316,7 @@ Page {
                 id: updateNotice
                 objectName: "updateNotice"
                 width: parent.width
-                height: updateLabel.height + 2 * Theme.paddingMedium
+                height: updateLabel.height + 2 * Theme.paddingSmall
                 visible: eq.newVersion !== ""
                 onClicked: Qt.openUrlExternally("https://github.com/Bigisoft/sfeq/releases/latest")
                 Rectangle { anchors.fill: parent; color: Theme.rgba(Theme.highlightBackgroundColor, 0.25) }
