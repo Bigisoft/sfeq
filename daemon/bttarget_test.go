@@ -258,11 +258,28 @@ func TestTheChoiceAfterAReconnect(t *testing.T) {
 		{"not tested: never by itself", "sbc", btDevice{Codec: high}, all, ""},
 		{"failed: never by itself", "sbc", btDevice{Codec: high, Proven: []string{high}, Failed: []string{high}}, all, ""},
 		{"not offered now", "sbc", btDevice{Codec: high, Proven: []string{high}}, map[string]int{"sbc": 328}, ""},
+		{"the choice failed: the best level that passed", "sbc", btDevice{Proven: []string{high}, Failed: []string{highest}}, all, high},
+		{"the choice failed, nothing passed", "sbc", btDevice{Failed: []string{highest}}, all, ""},
+		{"the choice failed, untested level opened", high, btDevice{Failed: []string{highest}}, all, "sbc"},
 		{"unknown codec: leave it alone", "aptx", btDevice{Codec: "sbc"}, all, ""},
 	} {
 		if got := choiceLevel(c.have, c.rec, c.rates); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestEveryChoiceMakesBlueZForget(t *testing.T) {
+	useTempSettings(t, settings{Preset: "flat"})
+	if err := (api{}).SetBtDeviceCodec(earbuds, "sbc_xq_453"); err != nil {
+		t.Fatal(err)
+	}
+	d := btDeviceRecord(earbuds)
+	if !d.Forget {
+		t.Error("the switch may never reach BlueZ, which may remember Highest")
+	}
+	if !remembered(d, "sbc_xq_453", "sbc_xq_453") {
+		t.Error("switched: BlueZ remembers the choice")
 	}
 }
 
@@ -288,36 +305,70 @@ func TestWhenTheChoiceIsFollowed(t *testing.T) {
 }
 
 // Earbuds that drop the connection because of the switch, and come back,
-// must not be switched over and over.
+// must not be switched over and over. It is decided once per connection.
 func TestNoSwitchingLoopOverConnections(t *testing.T) {
 	btc.Lock()
 	defer btc.Unlock()
-	oldAt, oldDrops := btc.autoAt, liveBluez.drops
-	defer func() { btc.autoAt, liveBluez.drops = oldAt, oldDrops }()
-	at := time.Unix(1000, 0)
-	btc.autoAt, liveBluez.drops = map[string]time.Time{earbuds: at}, map[string]btDrop{}
-	if !autoBarred(earbuds, at.Add(20*time.Second)) || autoBarred(soundcore, at) || autoBarred(earbuds, at.Add(autoAgain)) {
-		t.Error("only this device, and only right after a switch")
+	oldRuns, oldDrops := btc.autoRuns, liveBluez.drops
+	defer func() {
+		btc.autoRuns, liveBluez.drops = oldRuns, oldDrops
+		recovery.Lock()
+		recovery.dropped = nil
+		recovery.Unlock()
+	}()
+	now := time.Unix(1000, 0)
+	begin := func() { btc.autoRuns, liveBluez.drops = nil, map[string]btDrop{} }
+	// one switch, the end of that connection, and the next one 3 s later
+	round := func(held time.Duration, reason string) bool {
+		autoDone("card", earbuds, now)
+		now = now.Add(held)
+		liveBluez.drops[earbuds] = btDrop{reason, now}
+		now = now.Add(3 * time.Second)
+		return autoBarred(earbuds, now)
 	}
-	liveBluez.drops[earbuds] = btDrop{"org.bluez.Reason.Remote", at.Add(5 * time.Second)}
-	if !autoBarred(earbuds, at.Add(20*time.Second)) {
-		t.Error("the device dropped it")
+	next := func() bool { // a connection without a switch
+		now = now.Add(time.Hour)
+		liveBluez.drops[earbuds] = btDrop{"org.bluez.Reason.Remote", now}
+		return autoBarred(earbuds, now)
 	}
-	liveBluez.drops[earbuds] = btDrop{dropLocal, at.Add(5 * time.Second)}
-	if autoBarred(earbuds, at.Add(20*time.Second)) {
-		t.Error("the user disconnected it: not the switch's doing")
+	btc.auto = map[string]bool{}
+	begin()
+	if next() {
+		t.Error("never switched")
+	}
+	if !round(5*time.Second, "org.bluez.Reason.Remote") || !round(58*time.Second, dropTimeout) {
+		t.Error("dropped right after the switch")
+	}
+	begin()
+	if round(5*time.Second, dropLocal) || round(time.Hour, "org.bluez.Reason.Remote") {
+		t.Error("the user disconnected it, or it played for long")
+	}
+	begin()
+	if round(2*time.Minute, "x") || round(2*time.Minute, "x") || !round(2*time.Minute, "x") || !next() {
+		t.Error("the third short connection in a row is enough, for good")
+	}
+	now = now.Add(time.Minute)
+	liveBluez.drops[earbuds] = btDrop{dropLocal, now}
+	if autoBarred(earbuds, now) {
+		t.Error("the user disconnected it since")
+	}
+	// an old end of a connection says nothing about the last one
+	begin()
+	liveBluez.drops[earbuds] = btDrop{dropLocal, now}
+	autoDone("card", earbuds, now.Add(time.Second))
+	if now = now.Add(5 * time.Second); !autoBarred(earbuds, now) {
+		t.Error("the end of the last connection was not seen: be careful")
 	}
 	// the service itself disconnected it, because it hung after the switch
+	begin()
+	autoDone("card", earbuds, now)
 	recovery.Lock()
-	recovery.dropped = map[string]time.Time{earbuds: at.Add(4 * time.Second)}
+	recovery.dropped = map[string]time.Time{earbuds: now.Add(20 * time.Minute)}
 	recovery.Unlock()
-	defer func() { recovery.Lock(); recovery.dropped = nil; recovery.Unlock() }()
-	if !autoBarred(earbuds, at.Add(time.Hour)) {
+	now = now.Add(20*time.Minute + time.Second)
+	liveBluez.drops[earbuds] = btDrop{dropLocal, now}
+	if !autoBarred(earbuds, now) || !next() {
 		t.Error("it would hang again, at every connection")
-	}
-	liveBluez.drops[earbuds] = btDrop{dropLocal, at.Add(30 * time.Minute)}
-	if autoBarred(earbuds, at.Add(time.Hour)) {
-		t.Error("the user disconnected it since")
 	}
 }
 

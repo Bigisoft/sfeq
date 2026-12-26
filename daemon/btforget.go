@@ -129,8 +129,14 @@ func checkForget() {
 	if len(addrs) == 0 || forgetIsOff() {
 		return
 	}
-	links, err := liveBluez.links()
-	if err != nil {
+	objs, err := liveBluez.objects()
+	links := btLinks(objs)
+	ready := false // a BlueZ that is still starting lists nothing
+	for _, ifs := range objs {
+		_, ok := ifs["org.bluez.Adapter1"]
+		ready = ready || ok
+	}
+	if err != nil || !ready {
 		return
 	}
 	for _, a := range addrs {

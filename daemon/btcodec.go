@@ -58,6 +58,7 @@ const (
 	// a choice that could not be carried out by then is dropped, so that it
 	// does not surprise the user at a later connection
 	btWantFor = 2 * time.Minute
+	btRetry   = 10 * time.Second // look again after BlueZ gave no answer
 	autoLater = 30 * time.Second // look again whether the call is over
 )
 
@@ -66,11 +67,12 @@ var btc struct {
 	seen map[string]time.Time // card -> since when it is in A2DP mode
 	// cards that were moved off a level by the service in this connection
 	corrected map[string]bool
-	auto      map[string]bool      // card -> it was switched in this connection, no more by itself
-	autoAt    map[string]time.Time // device -> the last switch to the user's choice by itself
-	switched  map[string]string    // card -> the level the service switched it to in this connection
-	trials    map[string]*btTrial  // card -> the level it is trying out
-	judged    map[string]string    // card -> the level that passed in this connection
+	auto      map[string]bool     // card -> it was switched in this connection, no more by itself
+	autoRuns  map[string]autoRun  // device -> how such switches went
+	again     time.Time           // when lookAgain looks
+	switched  map[string]string   // card -> the level the service switched it to in this connection
+	trials    map[string]*btTrial // card -> the level it is trying out
+	judged    map[string]string   // card -> the level that passed in this connection
 	// the last BlueZ error, logged once and not at every check
 	bluezErr string
 }
@@ -336,21 +338,26 @@ func restLevel(rec btDevice) string {
 }
 
 // choiceLevel is the level to switch a device to because the user chose it
-// and it connected at another one, "" for none. An untested level is never
-// opened by itself: the device goes to Standard if it must go down.
+// and it connected at another one, "" for none. After a choice that failed
+// it is the best level that passed. An untested level is never opened by
+// itself: the device goes to Standard if it must go down.
 func choiceLevel(have string, rec btDevice, rates map[string]int) string {
-	h, r := codecRank(have), codecRank(rec.Codec)
+	choice := rec.Codec
+	if choice == "" && len(rec.Failed) > 0 {
+		choice = restLevel(rec)
+	}
+	h, r := codecRank(have), codecRank(choice)
 	if h < 0 || r < 0 || h == r {
 		return ""
 	}
-	good := rec.Codec == "sbc" || slices.Contains(rec.Proven, rec.Codec) && !slices.Contains(rec.Failed, rec.Codec)
+	good := choice == "sbc" || slices.Contains(rec.Proven, choice) && !slices.Contains(rec.Failed, choice)
 	switch {
 	case r > h && good:
-		return rec.Codec
+		return choice
 	case r > h:
 		return "sbc"
-	case good && rates[rec.Codec] > 0:
-		return rec.Codec
+	case good && rates[choice] > 0:
+		return choice
 	}
 	return ""
 }
@@ -360,7 +367,7 @@ type autoLook struct {
 	have  string
 	rec   btDevice
 	rates map[string]int
-	done  bool // it was switched in this connection, or right before it
+	done  bool // it was switched in this connection, or must not be
 	call  bool
 	age   time.Duration // since the card is in music mode
 }
@@ -381,29 +388,74 @@ func (a autoLook) next() (to string, now bool) {
 	return to, !a.call && a.age >= wait
 }
 
-// autoAgain: a device that drops the connection within this time after such
-// a switch and comes back is not switched again.
-const autoAgain = time.Minute
-
-// autoBarred: the last such switch may be why the device is connecting again,
-// unless the user ended the connection. If the service had to disconnect it
-// after that switch, it stays so until the user does something; btc is
+// lookAgain runs checkBtCodec later, once however often it is asked; btc is
 // locked.
-func autoBarred(key string, now time.Time) bool {
-	at, ok := btc.autoAt[key]
-	if ours := recoverDropped(key); ok && ours.After(at) {
-		return liveBluez.dropped(key, ours.Add(recoverHang)) != dropLocal
+func lookAgain(d time.Duration) {
+	now := time.Now()
+	if btc.again.After(now) && !btc.again.After(now.Add(d)) {
+		return
 	}
-	return ok && now.Sub(at) < autoAgain && liveBluez.dropped(key, at) != dropLocal
+	btc.again = now.Add(d)
+	time.AfterFunc(d, checkBtCodec)
+}
+
+// autoRun is how a device took the switches the service made by itself.
+type autoRun struct {
+	at    time.Time // the switch in the last connection, zero: none
+	drops int       // so many connections in a row ended soon after one
+}
+
+const (
+	autoAgain = time.Minute     // a connection that ends this soon after a switch: not again in the next one
+	autoHeld  = 5 * time.Minute // one that lasts this long after it was fine
+	autoDrops = 3               // so many that were not: no more
+)
+
+// autoBarred is asked once per connection, at its start: the last switch may
+// be why the device is connecting again, so it must not be switched by
+// itself. If that happens again and again, or the service had to disconnect
+// the device after a switch, it stays so until the user disconnects it or
+// chooses a level; btc is locked.
+func autoBarred(key string, now time.Time) bool {
+	r, last, ours := btc.autoRuns[key], liveBluez.lastDrop(key), recoverDropped(key)
+	if last.reason == dropLocal && last.at.After(r.at) && last.at.After(ours.Add(recoverHang)) {
+		delete(btc.autoRuns, key) // the user ended the last connection
+		return false
+	}
+	soon := false
+	switch {
+	case r.at.IsZero():
+	case ours.After(r.at):
+		r.drops = autoDrops
+	default:
+		end := now
+		if last.at.After(r.at) {
+			end = last.at
+		}
+		held := end.Sub(r.at)
+		soon = held < autoAgain
+		if r.drops++; held >= autoHeld {
+			r.drops = 0
+		}
+	}
+	r.at = time.Time{}
+	setAutoRun(key, r)
+	return soon || r.drops >= autoDrops
+}
+
+func setAutoRun(key string, r autoRun) {
+	if btc.autoRuns == nil {
+		btc.autoRuns = map[string]autoRun{}
+	}
+	btc.autoRuns[key] = r
 }
 
 // autoDone notes such a switch; btc is locked.
-func autoDone(card, key string) {
+func autoDone(card, key string, now time.Time) {
 	btc.auto[card] = true
-	if btc.autoAt == nil {
-		btc.autoAt = map[string]time.Time{}
-	}
-	btc.autoAt[key] = time.Now()
+	r := btc.autoRuns[key]
+	r.at = now
+	setAutoRun(key, r)
 }
 
 // remembered: BlueZ's memory of the device is right, because the service
@@ -421,7 +473,7 @@ const btRule = 3
 // migrateBtDevices adapts records of older versions. They made Standard the
 // choice after a failure, and a level passed after 20 seconds of sound; such
 // a level is tested again. Rule 2 did not make BlueZ forget a level when the
-// user chose Standard.
+// user chose another one.
 func migrateBtDevices(old map[string]btDevice) (map[string]btDevice, bool) {
 	m, changed := make(map[string]btDevice, len(old)), false
 	for k, d := range old {
@@ -437,7 +489,7 @@ func migrateBtDevices(old map[string]btDevice) (map[string]btDevice, bool) {
 		if d.Rule < btRule {
 			changed = true
 			d.Rule = btRule
-			d.Forget = d.Forget || d.Codec == "sbc"
+			d.Forget = d.Forget || d.Codec == "sbc" || slices.Contains(d.Proven, d.Codec)
 		}
 		m[k] = d
 	}
@@ -592,8 +644,8 @@ func checkBtCodec() {
 				btc.seen[card.name] = time.Now()
 				continue
 			}
-			if callRunning(inputs()) {
-				time.AfterFunc(autoLater, checkBtCodec)
+			if maybeCall() {
+				lookAgain(autoLater)
 				continue
 			}
 			btc.corrected[card.name] = true
@@ -614,13 +666,16 @@ func checkBtCodec() {
 		w, ok := levelWanted(c.key, time.Now())
 		if !ok {
 			look := autoLook{have: c.have, rec: c.rec, rates: c.rates, age: age,
-				done: btc.auto[card.name] || btc.corrected[card.name] || autoBarred(c.key, time.Now())}
+				done: btc.auto[card.name] || btc.corrected[card.name]}
 			to, now := look.next()
 			if now {
-				look.call = callRunning(inputs())
+				look.call = maybeCall()
 				if to, now = look.next(); !now {
-					time.AfterFunc(autoLater, checkBtCodec)
+					lookAgain(autoLater)
 				}
+			}
+			if to == "" && !look.done && len(c.rates) == 0 && age < btWantFor {
+				lookAgain(btRetry) // BlueZ has not said yet what it can play
 			}
 			if !now {
 				if shown {
@@ -628,7 +683,7 @@ func checkBtCodec() {
 				}
 				continue
 			}
-			autoDone(card.name, c.key)
+			autoDone(card.name, c.key, time.Now())
 			if codecRank(to) > codecRank(c.have) {
 				// BlueZ remembers the wrong level; the switch corrects that
 				// too, unless it does not come through
@@ -639,6 +694,7 @@ func checkBtCodec() {
 			}
 			continue
 		}
+		delete(btc.autoRuns, c.key) // the user acted: begin anew
 		switch {
 		case w.level == c.have:
 			levelDone(c.key, w)
@@ -655,7 +711,6 @@ func checkBtCodec() {
 			continue
 		}
 		btc.auto[card.name] = true
-		delete(btc.autoAt, c.key)
 		done := switchLevel(card.name, c, w.level, "the user's choice")
 		levelDone(c.key, w)
 		if done && shown {
@@ -698,13 +753,16 @@ func newBtCard(card btCard) {
 		key = card.name
 	}
 	rec := btDeviceRecord(key)
+	if !btc.auto[card.name] && autoBarred(key, time.Now()) {
+		btc.auto[card.name] = true
+	}
 	var was, dst string // the last level it had to leave, and where to
 	needed, ok := quickFix(liveFixOps(card.name), func(have string) string {
 		to := leaveFor(have, rec)
-		if to == "" && needsTrial(rec, have) && !btc.auto[card.name] && !autoBarred(key, time.Now()) {
+		if to == "" && needsTrial(rec, have) && !btc.auto[card.name] {
 			to = choiceLevel(have, rec, nil)
 		}
-		if to != "" && callRunning(inputs()) {
+		if to != "" && maybeCall() {
 			to = "" // the regular look takes care of it
 		}
 		if to != "" {
@@ -723,7 +781,7 @@ func newBtCard(card btCard) {
 	btc.corrected[card.name] = true
 	failed := slices.Contains(rec.Failed, was)
 	if !failed {
-		autoDone(card.name, key)
+		autoDone(card.name, key, time.Now())
 		saveBtDevice(key, func(d *btDevice) { d.Forget = true })
 	}
 	switch {
@@ -777,6 +835,9 @@ func switchLevel(card string, c btCardState, level, why string) bool {
 		return false
 	}
 	btc.switched[card] = level
+	if !onTrial {
+		setTrial(c.key, "") // of the level it left
+	}
 	// settle again before anything else, then look again
 	defer func() {
 		btc.seen[card] = time.Now()
@@ -821,8 +882,8 @@ func (api) SetBtDeviceCodec(addr, codec string) *dbus.Error {
 		d.Codec = codec
 		d.Refused = nil
 		d.Failed = without(d.Failed, codec)
-		if codec == "sbc" {
-			// BlueZ may remember a higher level, also when Standard plays
+		if codec != "" {
+			// BlueZ may remember another level, also when this one plays
 			// now; a switch in this connection corrects that (remembered)
 			d.Forget = true
 		}

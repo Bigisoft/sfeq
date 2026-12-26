@@ -374,11 +374,6 @@ func checkRecover() {
 		case recoverDone, recoverStop, recoverGiveUp:
 			delete(recovery.run, addr)
 		}
-		if d := btDeviceRecord(addr); t.act == recoverDone && len(d.Failed) > 0 && restLevel(d) != "sbc" {
-			// back at Standard after a failure: once to the best level that works
-			wantLevel(addr, restLevel(d), time.Now())
-			go checkBtCodec()
-		}
 		if t.act == recoverGiveUp {
 			if recovery.cooled == nil {
 				recovery.cooled = map[string]time.Time{}

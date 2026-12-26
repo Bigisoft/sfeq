@@ -87,6 +87,13 @@ func (b *systemBluez) dropped(addr string, since time.Time) string {
 	return ""
 }
 
+// lastDrop is the last end of a connection of a device.
+func (b *systemBluez) lastDrop(addr string) btDrop {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.drops[addr]
+}
+
 // watchDrops listens on a connection of its own; the system bus outlives
 // the service.
 func (b *systemBluez) watchDrops() {
