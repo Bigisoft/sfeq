@@ -37,7 +37,7 @@ func rock() settings {
 
 func apiState(t *testing.T) map[string]any {
 	t.Helper()
-	b, err := json.Marshal(outputStates(cur, outs))
+	b, err := json.Marshal(outputStates(cur, outs, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ func TestOutputsInState(t *testing.T) {
 	if len(st) != 3 || bt["name"] != "SoundCore 2" || bt["kind"] != "bluetooth" || bt["connected"] != true || bt["preset"] != "rock" {
 		t.Errorf("state: %v", st)
 	}
-	b, _ := json.Marshal(outputStates(cur, outs))
+	b, _ := json.Marshal(outputStates(cur, outs, nil))
 	masked, names := maskStateNames(string(b))
 	masked = maskDiag(masked)
 	if len(names) == 0 || strings.Contains(masked, "SoundCore") || strings.Contains(masked, "BB:CC") {
@@ -334,4 +334,13 @@ func TestSpeakerFlagWhileUnknown(t *testing.T) {
 	if v := readBands(t, bandsPath); v[15] != 0 {
 		t.Errorf("wired headphones stay filtered: %v", v)
 	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

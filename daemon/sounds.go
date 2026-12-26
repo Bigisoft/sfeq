@@ -570,12 +570,14 @@ type outputState struct {
 	Kind      string `json:"kind"` // speaker, wired or bluetooth
 	Name      string `json:"name"` // of a Bluetooth device, "" when not known yet
 	Connected bool   `json:"connected"`
+	// of a connected Bluetooth device, as far as it is known (battery.go)
+	Battery []batteryLevel `json:"battery,omitempty"`
 	sound
 }
 
 // outputStates lists the outputs that have a sound: the phone's, then the
 // Bluetooth devices by name.
-func outputStates(s settings, o outputs) []outputState {
+func outputStates(s settings, o outputs, batt map[string][]batteryLevel) []outputState {
 	res := []outputState{
 		{Key: outSpeaker, Kind: outSpeaker, Connected: true, sound: s.Sounds[outSpeaker]},
 		{Key: outWired, Kind: outWired, Connected: o.phone == outWired, sound: s.Sounds[outWired]},
@@ -584,7 +586,7 @@ func outputStates(s settings, o outputs) []outputState {
 	for k, n := range s.Sounds {
 		if isBtKey(k) {
 			_, there := o.bt[k]
-			bt = append(bt, outputState{Key: k, Kind: "bluetooth", Name: s.BtDevices[k].Name, Connected: there, sound: n})
+			bt = append(bt, outputState{Key: k, Kind: "bluetooth", Name: s.BtDevices[k].Name, Connected: there, Battery: batt[k], sound: n})
 		}
 	}
 	sort.Slice(bt, func(i, j int) bool {

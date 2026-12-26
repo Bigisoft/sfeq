@@ -56,6 +56,7 @@ ApplicationWindow {
     // one in use: its key ("speaker", "wired" or a Bluetooth address).
     property string output: ""
     // all of them from the service: { key, kind, name, connected, and the
+    // battery (a list of { part, level }, only when it is known), and the
     // sound: preamp, gains, preset, custom, width, bass, loudness, enhancer,
     // noBtProtect }
     property var outputs: []
@@ -267,7 +268,7 @@ ApplicationWindow {
                 || { "key": key, "kind": onSpeaker ? "speaker" : onBluetooth ? "bluetooth" : "wired", "connected": key === output }
         if (key !== output)
             return o
-        return { "key": key, "kind": o.kind, "name": o.name, "connected": true,
+        return { "key": key, "kind": o.kind, "name": o.name, "connected": true, "battery": o.battery,
                  "preamp": preamp, "gains": gains, "preset": preset, "custom": custom, "noBtProtect": !btProtect,
                  "width": stereoWidth, "bass": bass, "loudness": loudness, "enhancer": enhancer }
     }
@@ -278,13 +279,20 @@ ApplicationWindow {
              : o.name || (btDev && (btDev.addr === key || key === "") ? btDev.name : "") || "Bluetooth device"
     }
 
+    // "80%", or all of them: "left 80%, right 90%, case 50%"; "": not known
+    function batteryList(list) {
+        return list.map(function (b) { return (b.part ? b.part + " " : "") + b.level + "%" }).join(", ")
+    }
+    function batteryText(key) { return batteryList(outputOf(key).battery || []) }
+
     // "Rock, enhancer Music, Standard quality"
     function soundText(key) {
         var o = outputOf(key)
         var t = presetNames[Math.max(0, presetIds.indexOf(o.preset))] + ", enhancer " + enhancerNames[Math.max(0, enhancerIds.indexOf(o.enhancer))]
         if (btDev && btDev.addr === key)
             t += ", " + btLevelName(btDev.codecNow) + " quality"
-        return t + (o.kind === "bluetooth" && o.noBtProtect ? ", protection off" : "")
+        var b = batteryText(key)
+        return t + (o.kind === "bluetooth" && o.noBtProtect ? ", protection off" : "") + (b ? ", battery " + b : "")
     }
 
     function pickPreset(key, id) {

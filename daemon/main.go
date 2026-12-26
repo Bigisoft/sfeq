@@ -236,7 +236,7 @@ func (api) State() (string, *dbus.Error) {
 		// the app call routing the sound service uses: "" the installed one,
 		// "old", "missing" (until its next start) or "unknown"
 		CallRules string `json:"callRules,omitempty"`
-	}{top, outs.active, outputStates(cur, outs), active, kind == outSpeaker, isBtKey(kind), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules}
+	}{top, outs.active, outputStates(cur, outs, batteryLevels()), active, kind == outSpeaker, isBtKey(kind), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules}
 	b, _ := json.Marshal(st)
 	return string(b), nil
 }
@@ -903,6 +903,7 @@ func main() {
 	}()
 	go watchTrials()
 	go liveBluez.watchDrops()
+	go watchBatteries()
 	go watchRadioFeatures()
 	go watchRecover()
 	watch()

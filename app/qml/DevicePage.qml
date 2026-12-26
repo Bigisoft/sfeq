@@ -48,6 +48,12 @@ Page {
                                                 : "Used when nothing else is connected."
             }
 
+            PageText {
+                objectName: "deviceBattery"
+                bottomPadding: Theme.paddingLarge
+                text: { var b = eq.batteryText(page.key); return b ? "Battery: " + b : "" }
+            }
+
             ChipRow {
                 objectName: "devicePresets"
                 ids: eq.presetIds
