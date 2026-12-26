@@ -18,21 +18,21 @@ Page {
 
     // the connected Bluetooth device the quality row is about, "": none
     readonly property string qualityKey: {
+        if (eq.onBluetooth && eq.output)
+            return eq.output // the one the row above names
         if (eq.btDev)
             return eq.btDev.addr
         if (eq.btSilent.length > 0)
             return eq.btSilent[0].addr || ""
-        if (eq.onBluetooth)
-            return eq.output
         var linked = eq.outputs.filter(function (o) { return o.linked === true })
         return linked.length > 0 ? linked[0].key : ""
     }
     // what really plays, or why that is not known; never an old value
     function qualityValue() {
         var d = eq.btDev
-        if (!eq.serviceUp)
+        if (!eq.stateKnown)
             return "Not known"
-        if (!d)
+        if (!d || d.addr !== qualityKey)
             return qualityKey ? eq.noQualityShort(qualityKey) : ""
         if (d.level !== d.codecNow)
             return "Switching to " + eq.btLevelName(d.level)
@@ -328,7 +328,7 @@ Page {
                     wrapMode: Text.Wrap
                     font.pixelSize: Theme.fontSizeSmall
                     color: updateNotice.highlighted ? Theme.highlightColor : Theme.primaryColor
-                    text: "Version " + eq.newVersion + " is available. Tap to open the download page."
+                    text: "Version " + eq.newVersion + " is available. Tap to download it."
                 }
             }
         }

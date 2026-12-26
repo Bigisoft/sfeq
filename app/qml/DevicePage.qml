@@ -14,10 +14,12 @@ Page {
     readonly property var out: eq.outputOf(key)
     readonly property bool playing: key === eq.output
     readonly property bool bluetooth: out.kind === "bluetooth"
+    // one that never had an output has no sound of its own yet
+    readonly property bool hasSound: playing || eq.outputs.some(function (o) { return o.key === page.key })
     // connected, but no sound can go to it
     readonly property var silent: eq.silentOf(key)
     // the quality can only be read from and set on a connected device
-    readonly property bool hasQuality: eq.btDev !== null && eq.btDev.addr === key
+    readonly property bool hasQuality: eq.stateKnown && eq.btDev !== null && eq.btDev.addr === key
 
     allowedOrientations: Orientation.Portrait
 
@@ -90,6 +92,7 @@ Page {
 
             ChipRow {
                 objectName: "devicePresets"
+                visible: page.hasSound
                 ids: eq.presetIds
                 names: eq.presetNames
                 current: page.out.preset || "flat"
@@ -97,9 +100,10 @@ Page {
                 onPicked: eq.pickPreset(page.key, id)
             }
 
-            SectionHeader { text: "Sound enhancer" }
+            SectionHeader { visible: page.hasSound; text: "Sound enhancer" }
             ChipRow {
                 objectName: "deviceEnhancer"
+                visible: page.hasSound
                 ids: eq.enhancerIds
                 names: eq.enhancerNames
                 current: page.out.enhancer || "off"
@@ -138,7 +142,7 @@ Page {
                 }
             }
             TextSwitch {
-                visible: page.bluetooth
+                visible: page.bluetooth && page.hasSound
                 text: "Bluetooth protection"
                 description: "Keeps this device from being overdriven: filters out the deepest rumble below about 35 Hz and keeps peaks lower."
                 enabled: eq.eqOn
@@ -148,7 +152,7 @@ Page {
                 onClicked: eq.setProtect(page.key, page.out.noBtProtect === true)
             }
             PageText {
-                visible: page.bluetooth
+                visible: page.bluetooth && page.hasSound
                 // stands out while the protection is off
                 color: page.out.noBtProtect ? Theme.errorColor : Theme.secondaryHighlightColor
                 text: "Warning: with Bluetooth protection off, the full deep bass and peaks go to this device. Small Bluetooth speakers cannot play the deepest bass: at high volume with bass boosts it pushes them beyond their limits, and they can distort, rattle and be damaged for good."

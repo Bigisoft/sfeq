@@ -390,12 +390,37 @@ def test_quality_row():
         a.tap(r)
         assert a.page != first and a.page.property("key") == key, (a.page.property("key"), key)
         a.clean()
+    # two devices: the row is about the one the Devices row names
+    for kw in (dict(BT, btDevice=dict(SPEAKER, addr=BUDS, **high)), dict(BT, btDevice=None, btSilent=buds)):
+        a = App(**kw)
+        assert a.item("devicesRow").property("name") == "Test Speaker" and a.item("qualityRow").property("value") == "Not known yet"
+        a.tap(a.item("qualityRow"))
+        assert a.page.property("key") == SPK
+        a.clean()
+    # one that never had an output: the service has no sound for it yet
+    new = "02:00:00:00:00:09"
+    a = App(btSilent=[{"addr": new, "name": "New Buds", "working": False}])
+    a.tap(a.item("qualityRow"))
+    a.shot("page-device-new")
+    assert a.texts()[0] == "New Buds" and "Its Bluetooth quality can be chosen when its music channel works again." in a.texts(), a.texts()
+    assert not any("Speaker protection" in t or t in ("Flat", "Sound enhancer") for t in a.texts()) and shown(a, "restartSound")
+    assert not a.with_prop("text", "Bluetooth protection").isVisible()
+    a.clean()
+    # the old service still answers while the sound restarts
+    a = App(**dev(**high))
+    a.js("restartingSound = true")
+    assert a.item("qualityRow").property("value") == "Not known"
+    a.clean()
     # what was true before the service went away is not shown
     a = App(**dev(**high))
     a.shot("first-quality")
     a.bus.setProperty("up", False)
     a.js("refreshStatus()")
     assert a.item("qualityRow").property("value") == "Not known"
+    a.tap(a.item("qualityRow"))
+    assert not a.with_prop("label", "Bluetooth quality").isVisible()
+    assert "Its Bluetooth quality is not known: the equalizer service is not running." in a.texts() and not any("452" in t for t in a.texts())
+    a.pop()
     a.bus.setProperty("up", True)
     a.service(btDevice=None, bluetooth=False, speaker=True, output="speaker")
     assert not a.item("qualityRow").isVisible()

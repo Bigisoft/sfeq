@@ -289,7 +289,9 @@ ApplicationWindow {
 
     // one of them; the one in use with what is set right now
     function outputOf(key) {
+        var bt = silentOf(key) || (btDev && btDev.addr === key ? btDev : null)
         var o = outputs.filter(function (x) { return x.key === key })[0]
+                || (bt ? { "key": key, "kind": "bluetooth", "name": bt.name, "connected": key === output } : null)
                 || { "key": key, "kind": onSpeaker ? "speaker" : onBluetooth ? "bluetooth" : "wired", "connected": key === output }
         if (key !== output)
             return o
@@ -479,9 +481,14 @@ ApplicationWindow {
         onTriggered: app.restartingSound = false // whatever it is now
     }
 
+    // the service answers, and not from before a restart of the sound
+    readonly property bool stateKnown: serviceUp && !restartingSound
+
     // why the quality of a device cannot be shown
     function noQualityText(key) {
-        return silentOf(key) ? "Its Bluetooth quality can be chosen when its music channel works again."
+        return restartingSound ? "Its Bluetooth quality is not known while the sound restarts."
+             : !serviceUp ? "Its Bluetooth quality is not known: the equalizer service is not running."
+             : silentOf(key) ? "Its Bluetooth quality can be chosen when its music channel works again."
              : outputOf(key).linked ? "Its Bluetooth quality can be chosen when music goes to it."
              : !outputOf(key).connected ? "Connect it to choose its Bluetooth quality."
              : btDev ? "Its Bluetooth quality can be chosen when music goes to it. Now it goes to " + (btDev.name || "another Bluetooth device") + "."
