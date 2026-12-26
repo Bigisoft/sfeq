@@ -376,6 +376,8 @@ def test_quality_row():
         (dev(levels=testing, **high), "High, being tested", SPK),
         # what plays is about to change
         (dev(level="sbc_xq_453"), "Switching to High", SPK),
+        (dev(later="sbc_xq_453", choice="sbc_xq_453"), "Standard now, High at the next pause", SPK),
+        (dev(later="sbc_xq_552", choice="sbc_xq_552", **high), "High now, Highest at the next pause", SPK),
         # connected, but without a level: why, in the words of its page
         (dict(BT, btDevice=None), "Not known yet", SPK), (dict(btSilent=buds), "When its music channel works again", BUDS),
         (dict(outputs=linked), "When music goes to it", BUDS),
@@ -573,6 +575,24 @@ def test_every_way_to_a_level_asks():
                 a.js("pageStack.currentPage.accepted()")
             assert a.calls("SetBtDeviceCodec") == [[SPK, "sbc_xq_552"]], (state, how)
             a.clean()
+
+
+def test_quality_waits_for_a_pause():
+    a = App(**dict(BT, btDevice=dict(SPEAKER, later="sbc_xq_453", choice="sbc_xq_453", levels=[LEVELS[0], dict(LEVELS[1], state="proven")])))
+    a.shot("quality-waits")
+    a.tap(a.item("qualityRow"))
+    box = a.with_prop("label", "Bluetooth quality")
+    assert box.property("currentIndex") == 0
+    assert any("High comes at the next pause of the music." in t for t in a.texts() + [box.property("description")])
+    a.shot("page-quality-waits")
+    a.js("choose(1)", box)     # not wait: now
+    assert a.calls("SetBtDeviceCodec") == [[SPK, "sbc_xq_453"]]
+    a.clean()
+    a = App(**dict(BT, btDevice=dict(SPEAKER, later="sbc_xq_453", choice="sbc_xq_453")))
+    open_device(a)
+    a.js("choose(0)", a.with_prop("label", "Bluetooth quality"))     # stay at what plays
+    assert a.calls("SetBtDeviceCodec") == [[SPK, "sbc"]]
+    a.clean()
 
 
 def test_battery():

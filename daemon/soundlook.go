@@ -67,6 +67,8 @@ type soundLooks struct {
 	quiet  time.Time              // when that is
 	since  time.Time              // the first of them, they do not wait for ever
 	busy   time.Time              // until then a stream that changes counts at once
+	moved  time.Time              // the last change of a stream, output, card or route
+	borns  uint64                 // the streams that appeared
 	after  func(time.Duration, func())
 	ask    func(what string) (string, error)
 	now    func() time.Time
@@ -93,6 +95,7 @@ func (l *soundLooks) reset(now func() time.Time) {
 	l.live, l.failed, l.seen, l.have, l.now = false, false, map[string]uint64{}, map[string]look{}, now
 	l.good, l.fails, l.open = map[string]string{}, map[string]int{}, map[string]bool{}
 	l.right, l.later, l.quiet, l.busy, l.mics = false, false, time.Time{}, time.Time{}, map[string]bool{}
+	l.moved = now()
 }
 
 // calm: whether music starts where it should, so that a new stream can wait.
@@ -141,6 +144,21 @@ func (l *soundLooks) kept() (sinks, inputs string, ok bool) {
 	s, sok := l.have["sinks"]
 	i, iok := l.have["sink-inputs"]
 	return s.out, i.out, l.live && sok && iok
+}
+
+// births counts the streams that appeared.
+func (l *soundLooks) births() uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.borns
+}
+
+// still says for how long no stream, output, card or route has changed and
+// when that was; ok false: the events do not come in.
+func (l *soundLooks) still() (d time.Duration, last time.Time, ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.now().Sub(l.moved), l.moved, l.live
 }
 
 // clock is the time it goes by.
@@ -284,6 +302,12 @@ func (l *soundLooks) event(line string) soundEvent {
 	}
 	e := soundEvent{line: line}
 	k := eventKind(line)
+	if k != "" && k != "source-outputs" {
+		l.moved = l.now()
+	}
+	if k == "sink-inputs" && strings.Contains(line, "'new'") {
+		l.borns++
+	}
 	if k == "source-outputs" {
 		if l.mics[eventIndex(line)] = true; strings.Contains(line, "'remove'") {
 			delete(l.mics, eventIndex(line))

@@ -900,6 +900,7 @@ func watch() {
 			for sc := bufio.NewScanner(out); sc.Scan(); {
 				l := sc.Text()
 				e := looks.event(l) // at once, also while the routing waits
+				levelNews(l)
 				if soundCalls.event(l); e.when == evNow || strings.Contains(l, " on sink") || strings.Contains(l, " on card") || strings.Contains(l, " on source #") {
 					lines <- e
 				}
@@ -991,6 +992,9 @@ func followEvents(lines <-chan soundEvent) {
 			if n.route {
 				checkCallMusic() // first: route() follows a call with the equalizer off
 				route()
+			}
+			if n.route || n.output || n.card {
+				go resumeHeld() // after route: that brings the players back
 			}
 			if n.route || n.card {
 				go checkAppMic() // after checkCallMusic: it follows the app call

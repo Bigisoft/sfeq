@@ -36,6 +36,8 @@ Page {
             return qualityKey ? eq.noQualityShort(qualityKey) : ""
         if (d.level !== d.codecNow)
             return "Switching to " + eq.btLevelName(d.level)
+        if (d.later)
+            return eq.btLevelName(d.codecNow) + " now, " + eq.btLevelName(d.later) + " at the next pause"
         var l = eq.btLevel(d.codecNow)
         return eq.btLevelName(d.codecNow) + (l && l.state === "testing" ? ", being tested" : d.kbps > 0 ? ", " + d.kbps + " kbit/s" : "")
     }

@@ -329,11 +329,13 @@ func TestWhenTheChoiceIsFollowed(t *testing.T) {
 	}{
 		{"down: early, before the music", autoLook{have: "sbc_xq_453", rec: std, rates: rates, age: btQuick}, "sbc", true},
 		{"up: once the connection stands", autoLook{have: "sbc", rec: high, rates: rates, age: btQuick}, "sbc_xq_453", false},
-		{"up", autoLook{have: "sbc", rec: high, rates: rates, age: btSettle}, "sbc_xq_453", true},
+		{"up", autoLook{have: "sbc", rec: high, rates: rates, age: btCalm, calm: true}, "sbc_xq_453", true},
+		{"up: not while it plays", autoLook{have: "sbc", rec: high, rates: rates, age: btCalm, calm: true, plays: true}, "sbc_xq_453", false},
+		{"up: not while something changes", autoLook{have: "sbc", rec: high, rates: rates, age: btCalm}, "sbc_xq_453", false},
 		{"once per connection", autoLook{have: "sbc", rec: high, rates: rates, age: time.Hour, done: true}, "", false},
-		{"up: not while the music is being recovered", autoLook{have: "sbc", rec: high, rates: rates, age: time.Hour, recovering: true}, "sbc_xq_453", false},
+		{"up: not while the music is being recovered", autoLook{have: "sbc", rec: high, rates: rates, age: time.Hour, calm: true, recovering: true}, "sbc_xq_453", false},
 		{"down: also then", autoLook{have: "sbc_xq_453", rec: std, rates: rates, age: btQuick, recovering: true}, "sbc", true},
-		{"not in a call, but after it", autoLook{have: "sbc", rec: high, rates: rates, age: time.Hour, call: true}, "sbc_xq_453", false},
+		{"not in a call, but after it", autoLook{have: "sbc", rec: high, rates: rates, age: time.Hour, calm: true, call: true}, "sbc_xq_453", false},
 	} {
 		if to, now := c.look.next(); to != c.to || now != c.now {
 			t.Errorf("%s: %q %v, want %q %v", c.name, to, now, c.to, c.now)

@@ -46,8 +46,9 @@ ApplicationWindow {
     // microphone in app calls: "" the phone's, "headset" the headphones'
     property string appCallMic: ""
     // the connected Bluetooth music device from the service, or null:
-    // { addr, name, codecNow, kbps, level, choice, reason, slowRadio,
-    //   levels: [{ id, kbps, state }] }, the levels it can be asked for
+    // { addr, name, codecNow, kbps, level, later, choice, reason, slowRadio,
+    //   levels: [{ id, kbps, state }] }, the levels it can be asked for;
+    // later: the one it goes to at the next pause of the music
     property var btDev: null
     // connected devices no sound can go to: { addr, name, working, stuck },
     // stuck: only a restart of the sound helps
@@ -454,6 +455,8 @@ ApplicationWindow {
         var t = "Playing now: " + now + (btDev.kbps > 0 ? ", " + btDev.kbps + " kbit/s" : "") + "."
         if (btDev.level !== btDev.codecNow)
             return t + " Switching to " + btLevelName(btDev.level) + "."
+        if (btDev.later)
+            return t + " " + btLevelName(btDev.later) + " comes at the next pause of the music. Choose it here to switch now."
         if (l && l.state === "testing")
             t += " This level is being tested: play music for a few minutes, then pause it for half a minute."
         if (btDev.reason === "reconnected")

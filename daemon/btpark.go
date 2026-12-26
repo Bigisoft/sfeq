@@ -18,6 +18,14 @@ package main
 //     headphones are pulled out, and the streams go onto the phone's
 //     output, so nothing stays parked; if the switch was refused, back
 //     onto the old sink;
+// Music that starts meanwhile, a new stream or one the user lets go on, waits
+// on the stand-in too and is not heard on the phone's speaker.
+//
+// A switch that is nobody's wish of the moment (btcodec.go) is only done while
+// nothing plays (idle), and is left for later when something started in the
+// last moment. The stand-in is suspended for it: a player started during the
+// switch waits there instead of playing on unheard.
+//
 // The stand-in stays loaded for the next switch: every sink that comes or
 // goes brings the sound service closer to where it finds no Bluetooth device
 // any more (soundrun.go), and an unused one sleeps.
@@ -35,6 +43,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -53,7 +62,16 @@ type parkOps struct {
 	phone   func() string // the phone's own output
 	// a player had to leave the device's output; nil: nobody wants to know
 	displaced func(id, dev string)
+	paused    func(players []string) // these were paused; nil: the same
+	born      func() uint64          // counts the streams that appeared; nil: they do not belong on the device
+	idle      bool                   // only when nothing plays there
 }
+
+// errPlays: an idle switch was not made, because something plays.
+var errPlays = errors.New("music is playing")
+
+// pauseWait: so long the players may take to stop their streams.
+const pauseWait = 1500 * time.Millisecond
 
 // btSinkOf: the sink of a Bluetooth card in a sink list.
 func btSinkOf(sk []sinkInfo, card string) (sinkInfo, bool) {
@@ -78,12 +96,33 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 	if !ok {
 		return change()
 	}
+	born := func() uint64 {
+		if o.born == nil {
+			return 0
+		}
+		return o.born()
+	}
+	count := born()
 	insOut, err := o.pactl("list", "sink-inputs")
 	if err != nil {
+		if o.idle {
+			return errPlays // not known
+		}
 		return change()
 	}
 	var park, paused, players []string
+	here, known := map[string]bool{bt.idx: true}, map[string]bool{}
+	plays, mine := false, false // a player plays on the device, has a stream there
+	for _, s := range sk {
+		if s.master == bt.name {
+			here[s.idx] = true
+		}
+	}
 	for _, in := range parseInputs(insOut) {
+		known[in.id] = true
+		if here[in.sink] && !isEqStream(in) {
+			mine, plays = true, plays || !in.corked
+		}
 		if in.sink == bt.idx && !isEqStream(in) {
 			players = append(players, in.id)
 		}
@@ -95,8 +134,11 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 			park = append(park, in.id)
 		}
 	}
+	if o.idle && plays {
+		return errPlays
+	}
 	park = append(park, paused...) // the ones that play first
-	if len(park) == 0 {
+	if len(park) == 0 && o.born == nil {
 		return change()
 	}
 	if _, ok := findSink(sk, standinSink); !ok {
@@ -107,10 +149,18 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 			return change()
 		}
 	}
-	for _, id := range park {
+	if !plays {
+		if _, err := o.pactl("suspend-sink", standinSink, "1"); err == nil {
+			defer func() { _, _ = o.pactl("suspend-sink", standinSink, "0") }()
+		}
+	}
+	parkOne := func(id string) {
 		if _, err := o.pactl("move-sink-input", id, standinSink); err != nil {
 			log.Printf("bluetooth switch: park %s: %v", id, err)
 		}
+	}
+	for _, id := range park {
+		parkOne(id)
 	}
 	cerr := change()
 	// answer repeats a call while the sound service hangs
@@ -138,15 +188,37 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 		if end.IsZero() {
 			end = time.Now().Add(o.timeout) // it answers: from now on
 		}
+		// a song that starts now has no output of its own there
+		if n := born(); n != count {
+			if insOut, err := o.pactl("list", "sink-inputs"); err == nil {
+				count = n
+				for _, in := range parseInputs(insOut) {
+					if !known[in.id] && !isEqStream(in) && eqGroups[in.props["policy.group"]] {
+						known[in.id], mine = true, true
+						parkOne(in.id)
+						park, players = append(park, in.id), append(players, in.id)
+					}
+				}
+			}
+		}
 		o.sleep(50 * time.Millisecond)
 	}
 	if dst == "" {
 		dst = o.phone()
-		log.Printf("bluetooth switch: %s did not come back, pausing the music and moving it to %s", card, dst)
-		for _, p := range o.playing() {
+		log.Printf("bluetooth switch: %s did not come back, pausing its music and moving it to %s", card, dst)
+		var stopped, playing []string
+		if mine { // what plays on another output plays on
+			playing = o.playing()
+		}
+		for _, p := range playing {
 			if err := o.pause(p); err != nil {
 				log.Printf("bluetooth switch: pause %s: %v", p, err)
+			} else {
+				stopped = append(stopped, p)
 			}
+		}
+		if o.paused != nil && len(stopped) > 0 {
+			o.paused(stopped)
 		}
 		if o.displaced != nil {
 			for _, id := range players {
@@ -154,6 +226,15 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 			}
 		}
 		o.sleep(200 * time.Millisecond) // let the players cork their streams
+		for end := time.Now().Add(pauseWait); len(stopped) > 0 && time.Now().Before(end); o.sleep(200 * time.Millisecond) {
+			// what plays on would be loud on the speaker
+			insOut, err := answer("list", "sink-inputs")
+			if err != nil || !slices.ContainsFunc(parseInputs(insOut), func(in input) bool {
+				return !in.corked && !isEqStream(in) && (slices.Contains(park, in.id) || slices.Contains(players, in.id))
+			}) {
+				break
+			}
+		}
 	}
 	if dst != "" {
 		for _, id := range park {
@@ -191,6 +272,8 @@ func clearStandin(o parkOps, unload bool) {
 	if !ok {
 		return
 	}
+	// a switch cut short by a crash may have left it suspended
+	_, _ = o.pactl("suspend-sink", standinSink, "0")
 	dst := ""
 	for _, s := range sk {
 		if strings.HasPrefix(s.name, "bluez_sink.") {
@@ -283,6 +366,7 @@ func liveParkOps() parkOps {
 		phone:   phoneOutput,
 		// a switch runs with routeMu held
 		displaced: func(id, dev string) { displaced[id] = dev },
+		born:      looks.births,
 	}
 }
 
@@ -295,8 +379,19 @@ func lookingParkOps() parkOps {
 
 // switchCard runs a switch of a Bluetooth card with playback kept alive;
 // routing waits meanwhile, so it does not move the parked streams.
-func switchCard(card string, change func() error) error {
+func switchCard(card string, change func() error) error { return parkAndSwitch(card, false, change) }
+
+func parkAndSwitch(card string, idle bool, change func() error) error {
 	routeMu.Lock()
 	defer routeMu.Unlock()
-	return keepPlaying(liveParkOps(), card, change)
+	o := liveParkOps()
+	o.idle = idle
+	if mods, err := looks.list("modules"); err != nil || !strings.HasPrefix(routeTarget(mods), "bta2dp") {
+		o.born = nil // music goes elsewhere
+	}
+	o.paused = func(players []string) { holdMusic(cardAddr(card), players) }
+	return keepPlaying(o, card, func() error {
+		noteSwitch(card)
+		return change()
+	})
 }

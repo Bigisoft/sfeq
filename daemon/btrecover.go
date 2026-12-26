@@ -73,6 +73,7 @@ type btLink struct {
 	adapter            string // the address of the phone's adapter
 	powered, connected bool
 	music              bool // its music channel (a transport) exists
+	pending            bool // and is just being started
 	high               bool // in the mode of the levels above Standard
 	kbps               int  // the bitrate it is set to, 0 unknown
 	noOut              bool // the sound service has no output for it (btgone.go)
@@ -103,6 +104,7 @@ func btLinks(objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant) []btLi
 				continue
 			}
 			l.music = true
+			l.pending = l.pending || variantString(t["State"]) == "pending"
 			if c, ok := t["Codec"].Value().(byte); ok && c == 0 {
 				s, ok := parseSBC(variantBytes(t["Configuration"]))
 				if ok {

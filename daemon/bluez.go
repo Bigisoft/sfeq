@@ -48,7 +48,8 @@ var (
 type systemBluez struct {
 	mu    sync.Mutex
 	conn  *dbus.Conn
-	drops map[string]btDrop // the last end of a connection, by address
+	drops map[string]btDrop    // the last end of a connection, by address
+	since map[string]time.Time // when a device connected, as far as it was seen
 }
 
 type btDrop struct {
@@ -92,6 +93,40 @@ func (b *systemBluez) lastDrop(addr string) btDrop {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.drops[addr]
+}
+
+// connection reads Device1's Connected from a signal about its properties.
+func connection(sig *dbus.Signal) (addr string, on, ok bool) {
+	if sig == nil || sig.Name != "org.freedesktop.DBus.Properties.PropertiesChanged" || len(sig.Body) < 2 {
+		return "", false, false
+	}
+	if i, _ := sig.Body[0].(string); i != "org.bluez.Device1" {
+		return "", false, false
+	}
+	m, _ := sig.Body[1].(map[string]dbus.Variant)
+	on, ok = m["Connected"].Value().(bool)
+	_, dev, _ := strings.Cut(string(sig.Path), "/dev_")
+	addr = normBtAddr(dev)
+	return addr, on, ok && reBtAddr.MatchString(addr)
+}
+
+func (b *systemBluez) connected(addr string, on bool, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.since == nil {
+		b.since = map[string]time.Time{}
+	}
+	if delete(b.since, addr); on {
+		b.since[addr] = now
+	}
+}
+
+// connectedFor: how long the device is connected, ok false: not seen.
+func (b *systemBluez) connectedFor(addr string, now time.Time) (d time.Duration, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	t, ok := b.since[addr]
+	return now.Sub(t), ok
 }
 
 // watchDrops listens on a connection of its own; the system bus outlives

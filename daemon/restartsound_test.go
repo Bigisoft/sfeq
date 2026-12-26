@@ -10,11 +10,12 @@ import (
 )
 
 type fakeRestart struct {
-	out    map[string]string
-	mce    string
-	log    []string
-	err    error
-	device string
+	out        map[string]string
+	mce        string
+	log        []string
+	err        error
+	device     string
+	connecting string
 }
 
 func newFakeRestart() *fakeRestart {
@@ -41,12 +42,13 @@ func (f *fakeRestart) ops() restartOps {
 			}
 			return f.mce, nil
 		},
-		playing:   func() []string { return []string{"a", "b"} },
-		pause:     func(n string) error { f.log = append(f.log, "pause "+n); return nil },
-		play:      func(n string) error { f.log = append(f.log, "play "+n); return nil },
-		sleep:     func(time.Duration) {},
-		start:     func() error { f.log = append(f.log, "start"); return f.err },
-		bluetooth: func() string { return f.device },
+		playing:    func() []string { return []string{"a", "b"} },
+		pause:      func(n string) error { f.log = append(f.log, "pause "+n); return nil },
+		play:       func(n string) error { f.log = append(f.log, "play "+n); return nil },
+		sleep:      func(time.Duration) {},
+		start:      func() error { f.log = append(f.log, "start"); return f.err },
+		bluetooth:  func() string { return f.device },
+		connecting: func() string { return f.connecting },
 	}
 }
 
@@ -90,6 +92,7 @@ func TestRestartSoundRefused(t *testing.T) {
 		"only a paused one":          {func(f *fakeRestart) { f.out["list source-outputs"] = "Source Output #5\n\tCorked: yes\n" }, ""},
 		"no answer about recordings": {func(f *fakeRestart) { delete(f.out, "list source-outputs") }, "answer"},
 		"a device is connected":      {func(f *fakeRestart) { f.device = "Test Speaker" }, "Test Speaker is connected"},
+		"a device just connects":     {func(f *fakeRestart) { f.connecting = "Test Speaker" }, "Test Speaker is just connecting"},
 		"mce gone, all quiet":        {func(f *fakeRestart) { f.mce = "" }, ""},
 	} {
 		f := newFakeRestart()
@@ -175,8 +178,52 @@ func TestPlayingDevice(t *testing.T) {
 			t.Errorf("%s: %q", name, got)
 		}
 	}
+	// of several the one that plays is named
+	two := []btLink{{addr: "A", name: "Test Radio", connected: true, music: true}, {addr: "C", name: "Test Speaker", connected: true, music: true}}
+	for plays, want := range map[string]string{"C": "Test Speaker", "A": "Test Radio", "speaker": "Test Radio"} {
+		l := slices.Clone(two)
+		firstOf(l, plays)
+		if got := playingDevice(l, func(string) bool { return false }); got != want || len(l) != 2 || l[0].addr == l[1].addr {
+			t.Errorf("%s plays: %q, want %q", plays, got, want)
+		}
+	}
+	if s := logged("Not now: Test Speaker" + restartConnecting); strings.Contains(s, "Test Speaker") {
+		t.Errorf("the log has the name: %s", s)
+	}
 	if s := logged("Not now: Test Speaker" + restartWithDevice); strings.Contains(s, "Test Speaker") {
 		t.Errorf("the log has the name: %s", s)
+	}
+}
+
+func TestStartingDevice(t *testing.T) {
+	now := time.Unix(1000, 0)
+	pending := map[string]time.Time{}
+	buds := btLink{addr: "B", name: "Test Earbuds", connected: true}
+	look := func(l btLink, young bool, after time.Duration) string {
+		return startingDevice([]btLink{l}, func(string) bool { return young }, pending, now.Add(after))
+	}
+	if d := look(buds, true, 0); d != "Test Earbuds" {
+		t.Errorf("just connected: %q", d)
+	}
+	if d := look(buds, false, 0); d != "" {
+		t.Errorf("connected, without sound: %q", d)
+	}
+	buds.pending = true
+	if d := look(buds, false, 0); d != "Test Earbuds" {
+		t.Errorf("its channel is being started: %q", d)
+	}
+	if d := look(buds, false, pendingFor); d != "" {
+		t.Errorf("that hangs: %q", d)
+	}
+	buds.pending = false
+	look(buds, false, pendingFor)
+	buds.pending = true
+	if d := look(buds, false, 2*pendingFor); d == "" {
+		t.Error("another start")
+	}
+	buds.connected = false
+	if d := look(buds, true, 0); d != "" {
+		t.Errorf("not connected: %q", d)
 	}
 }
 

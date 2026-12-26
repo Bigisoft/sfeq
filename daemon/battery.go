@@ -125,6 +125,14 @@ func setBatteries(m map[string][]batteryLevel) {
 	}
 }
 
+// noteConnection keeps when a device connected. It is never the news itself.
+func noteConnection(sig *dbus.Signal) bool {
+	if addr, on, ok := connection(sig); ok {
+		liveBluez.connected(addr, on, time.Now())
+	}
+	return false
+}
+
 // watchBatteries listens on a connection of its own; the system bus outlives
 // the service.
 func watchBatteries() {
@@ -160,7 +168,7 @@ func watchBatteries() {
 			case ownerGone(sig):
 				soon.Stop()
 				setBatteries(nil)
-			case aboutBattery(sig):
+			case noteConnection(sig) || aboutBattery(sig):
 				tries = 0
 				soon.Reset(200 * time.Millisecond) // they come in groups
 			}

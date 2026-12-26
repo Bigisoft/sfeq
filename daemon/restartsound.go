@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -35,10 +36,14 @@ type restartOps struct {
 	start     func() error
 	// the name of a Bluetooth device that is connected and has sound, "": none
 	bluetooth func() string
+	// the name of one that connects just now, "": none. It has no sound yet,
+	// and that is no reason for a restart
+	connecting func() string
 }
 
 const (
 	restartWithDevice  = " is connected. Disconnect it first, then connect it again afterwards."
+	restartConnecting  = " is just connecting. Try again in a few seconds."
 	restartInCall      = "Not now: there is a call. Try again after it."
 	restartInRecording = "Not now: something is recording. Try again when it has ended."
 	restartNoAnswer    = "The sound system does not answer, so it is not known whether a call or a recording is running. Try again in a moment."
@@ -82,6 +87,9 @@ func restartRefusal(o restartOps) string {
 			return restartInRecording
 		}
 	}
+	if d := o.connecting(); d != "" {
+		return "Not now: " + d + restartConnecting
+	}
 	// a device that is connected may be left without its music channel. One
 	// that has none already is what the restart is for.
 	if d := o.bluetooth(); d != "" {
@@ -94,6 +102,9 @@ func restartRefusal(o restartOps) string {
 func logged(no string) string {
 	if strings.HasSuffix(no, restartWithDevice) {
 		return "a Bluetooth device is connected"
+	}
+	if strings.HasSuffix(no, restartConnecting) {
+		return "a Bluetooth device is just connecting"
 	}
 	return no
 }
@@ -133,19 +144,71 @@ func restartSound(o restartOps) string {
 	return ""
 }
 
+// pendingFor: a music channel that is being started for longer than this hangs,
+// and then the restart may be what helps.
+const pendingFor = 20 * time.Second
+
+// startingDevice is for restartOps.connecting: BlueZ takes it badly when the
+// sound service ends while it waits for an answer of a device. young: it
+// connected a moment ago; pending: since when its channel is being started.
+func startingDevice(links []btLink, young func(addr string) bool, pending map[string]time.Time, now time.Time) string {
+	for _, l := range links {
+		if !l.pending || !l.connected {
+			delete(pending, l.addr)
+		} else if pending[l.addr].IsZero() {
+			pending[l.addr] = now
+		}
+	}
+	for _, l := range links {
+		if l.connected && (young(l.addr) || l.pending && now.Sub(pending[l.addr]) < pendingFor) {
+			return linkName(l)
+		}
+	}
+	return ""
+}
+
+func linkName(l btLink) string {
+	if l.name == "" {
+		return "a Bluetooth device"
+	}
+	return l.name
+}
+
+var pendingSince struct {
+	sync.Mutex
+	m map[string]time.Time
+}
+
+func liveStartingDevice() string {
+	links, err := liveBluez.links()
+	if err != nil {
+		return ""
+	}
+	pendingSince.Lock()
+	defer pendingSince.Unlock()
+	if pendingSince.m == nil {
+		pendingSince.m = map[string]time.Time{}
+	}
+	return startingDevice(links, func(a string) bool { return connectedLeft(a) > 0 }, pendingSince.m, time.Now())
+}
+
 // playingDevice is for restartOps.bluetooth. silent: it is known to get no
 // sound. As it is now, not after the while silentDevices waits: a tap in a
 // notification may be the first look in a long time.
 func playingDevice(links []btLink, silent func(addr string) bool) string {
 	for _, l := range links {
 		if l.connected && l.music && !l.noOut && !silent(l.addr) {
-			if l.name == "" {
-				return "a Bluetooth device"
-			}
-			return l.name
+			return linkName(l)
 		}
 	}
 	return ""
+}
+
+// firstOf puts the device that plays first: of several it is the one named.
+func firstOf(links []btLink, plays string) {
+	if i := slices.IndexFunc(links, func(l btLink) bool { return l.addr == plays }); i > 0 {
+		links[0], links[i] = links[i], links[0]
+	}
 }
 
 func livePlayingDevice() string {
@@ -159,9 +222,7 @@ func livePlayingDevice() string {
 	mu.Lock()
 	plays := outs.active
 	mu.Unlock()
-	if i := slices.IndexFunc(links, func(l btLink) bool { return l.addr == plays }); i > 0 {
-		links[0], links[i] = links[i], links[0] // of several, the one that plays is named
-	}
+	firstOf(links, plays)
 	run := int64(0)
 	if t := soundServiceStart(); !t.IsZero() {
 		run = t.UnixNano()
@@ -204,7 +265,7 @@ func liveRestartOps() restartOps {
 		play:      func(n string) error { return mprisCall(n, "Play") },
 		sleep:     time.Sleep,
 		start:     startRestartUnit,
-		bluetooth: livePlayingDevice,
+		bluetooth: livePlayingDevice, connecting: liveStartingDevice,
 	}
 }
 
