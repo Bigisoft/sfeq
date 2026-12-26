@@ -37,8 +37,11 @@ var reLine = regexp.MustCompile(`^load-module module-bluez5-discover((?: [a-z0-9
 // expected, so HD voice cannot be switched on here.
 func Content(systemPA string) (string, bool) {
 	custom, own, line := false, false, ""
+	fail, failThere := true, true // what PulseAudio does with a line that fails
 	for _, l := range strings.Split(systemPA, "\n") {
 		switch l = strings.Join(strings.Fields(l), " "); {
+		case l == ".fail", l == ".nofail":
+			fail = l == ".fail"
 		case l == ".ifexists "+CustomPA:
 			custom = true
 		case custom && l == ".else":
@@ -49,7 +52,7 @@ func Content(systemPA string) (string, bool) {
 			if !own || line != "" {
 				return "", false
 			}
-			line = l
+			line, failThere = l, fail
 		}
 	}
 	m := reLine.FindStringSubmatch(line)
@@ -57,8 +60,13 @@ func Content(systemPA string) (string, bool) {
 		return "", false
 	}
 	line = strings.TrimSpace(strings.Replace(line+" ", " enable_msbc=false ", " enable_msbc=true ", 1))
-	// .nofail: the phone must have sound even if this ever does not load
-	return "# sfeq: Bluetooth HD voice is on. This phone's own line with mSBC\n.nofail\n" + line + "\n.fail\n", true
+	// .nofail: the phone must have sound even if this ever does not load.
+	// After it, what holds for the rest of the phone's start file
+	after := ""
+	if failThere {
+		after = ".fail\n"
+	}
+	return "# sfeq: Bluetooth HD voice is on. This phone's own line with mSBC\n.nofail\n" + line + "\n" + after, true
 }
 
 // Set writes or removes file. It is taken away too when it cannot be right.

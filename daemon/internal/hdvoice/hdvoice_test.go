@@ -20,17 +20,18 @@ load-module module-policy-enforcement
 `
 
 func TestContent(t *testing.T) {
-	has := func(name, pa, line string) {
+	has := func(name, pa, line, after string) {
 		t.Helper()
 		got, ok := Content(pa)
-		if !ok || !strings.Contains(got, "\n.nofail\n"+line+"\n.fail\n") {
+		if !ok || !strings.HasSuffix(got, "\n.nofail\n"+line+"\n"+after) {
 			t.Errorf("%s: %v %q", name, ok, got)
 		}
 	}
 	const line = "load-module module-bluez5-discover headset=droid enable_msbc=true"
-	has("as it is now", sailfish, line)
+	has("as it is now", ".nofail\n.include x\n.fail\n"+sailfish, line, ".fail\n")
+	has("the start file goes on after errors: so it stays", ".nofail\n"+sailfish, line, "")
 	has("other arguments of another version are kept",
-		strings.Replace(sailfish, "enable_msbc=false", "enable_msbc=false avrcp_absolute_volume=1", 1), line+" avrcp_absolute_volume=1")
+		strings.Replace(sailfish, "enable_msbc=false", "enable_msbc=false avrcp_absolute_volume=1", 1), line+" avrcp_absolute_volume=1", ".fail\n")
 	for name, change := range map[string][2]string{
 		"no way to replace the line":     {".ifexists /etc/pulse/bluez5_discover_custom.pa", ".ifexists /etc/pulse/other.pa"},
 		"the option does not exist":      {" enable_msbc=false", ""},

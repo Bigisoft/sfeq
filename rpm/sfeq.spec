@@ -103,7 +103,13 @@ if [ ! -e /var/lib/sfeq/bt-forget-added ]; then
     fi
     systemctl start sfeq-bt-forget.path >/dev/null 2>&1 || :
 else
-    systemctl try-restart sfeq-bt-forget.path >/dev/null 2>&1 || :
+    # one that failed is not started by try-restart; one that is off stays off
+    if systemctl -q is-failed sfeq-bt-forget.path 2>/dev/null; then
+        systemctl reset-failed sfeq-bt-forget.path sfeq-bt-forget.service >/dev/null 2>&1 || :
+        systemctl start sfeq-bt-forget.path >/dev/null 2>&1 || :
+    else
+        systemctl try-restart sfeq-bt-forget.path >/dev/null 2>&1 || :
+    fi
 fi
 # daily update check: enabled for every user, started in the running session
 # (it also takes away an update notice right after the update is installed)
