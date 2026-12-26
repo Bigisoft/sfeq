@@ -8,6 +8,6 @@ QtObject {
     function typedCall(method, args, ok, failed) {
         bus.calls = bus.calls.concat([[method].concat(args.map(function (a) { return a.value }))])
         if (!bus.up) { if (failed) failed() }
-        else if (ok) ok(JSON.stringify(bus.state))
+        else if (ok) ok(method === "RestartSound" ? bus.refusal : JSON.stringify(bus.state))
     }
 }

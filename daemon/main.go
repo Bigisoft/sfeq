@@ -182,6 +182,8 @@ func save() error {
 
 type api struct{}
 
+var serviceSince = time.Now()
+
 func (api) State() (string, *dbus.Error) {
 	// pactl calls before taking mu, so a slow sound service cannot block Set
 	active, msbc := sinkExists(), msbcLoaded()
@@ -191,6 +193,10 @@ func (api) State() (string, *dbus.Error) {
 	silent, linked := silentDevices()
 	cm, cg := compatState()
 	rules := callRulesState()
+	since := int64(0)
+	if t := soundServiceStart(); !t.IsZero() {
+		since = t.UnixMilli()
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if bt != nil {
@@ -241,7 +247,13 @@ func (api) State() (string, *dbus.Error) {
 		// the app call routing the sound service uses: "" the installed one,
 		// "old", "missing" (until its next start) or "unknown"
 		CallRules string `json:"callRules,omitempty"`
-	}{top, outs.active, states, active, kind == outSpeaker, isBtKey(kind), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules}
+		// since when the sound service and this one run (0: not known): the
+		// app sees by them that "Restart sound" is done
+		SoundSince   int64 `json:"soundSince"`
+		ServiceSince int64 `json:"serviceSince"`
+		// a restart of the sound is advised (soundrun.go)
+		SoundAdvice bool `json:"soundAdvice"`
+	}{top, outs.active, states, active, kind == outSpeaker, isBtKey(kind), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules, since, serviceSince.UnixMilli(), soundCalls.advised()}
 	b, _ := json.Marshal(st)
 	return string(b), nil
 }
@@ -652,7 +664,7 @@ func soundState() ([]sinkInfo, []input, bool) {
 // restarts or their Bluetooth sink goes away).
 func release() {
 	releaseHDVoice()
-	clearStandin(liveParkOps())
+	clearStandin(liveParkOps(), true)
 	releaseStreams()
 }
 
@@ -757,8 +769,12 @@ func watch() {
 		}
 		resetRouting() // a (re)started sound service numbers its streams anew
 		ensureSink()
+		if n, ok := soundCallsBefore(pactl); ok {
+			soundCalls.begin(soundServiceStart(), n)
+			adviseRestart()
+		}
 		routeMu.Lock()
-		clearStandin(liveParkOps())
+		clearStandin(liveParkOps(), false)
 		routeMu.Unlock()
 		checkOutput()
 		checkCallMusic()
@@ -785,6 +801,8 @@ func watch() {
 				if !ok {
 					break loop
 				}
+				soundCalls.event(l)
+				adviseRestart()
 				if strings.Contains(l, "'change' on sink #") || strings.Contains(l, "on card") ||
 					strings.Contains(l, "'remove' on sink #") || strings.Contains(l, "'new' on sink #") {
 					go checkOutput()
@@ -906,7 +924,7 @@ func main() {
 				ensureSink()
 				checkOutput()
 				routeMu.Lock()
-				clearStandin(liveParkOps()) // could not be done while the sound service hung
+				clearStandin(liveParkOps(), false) // could not be done while the sound service hung
 				routeMu.Unlock()
 				route()
 			}

@@ -99,7 +99,7 @@ class App:
         e.addImportPath(os.path.join(HERE, "test", "imports"))
         e.addImageProvider("theme", Icons())
         self.keep = []
-        self.bus = self.make("import QtQuick 2.6\nQtObject { property var state; property var conf; property bool up; property var calls: [] }")
+        self.bus = self.make("import QtQuick 2.6\nQtObject { property var state; property var conf; property bool up; property string refusal; property var calls: [] }")
         self.bus.setProperty("state", {**STATE, **state})
         self.bus.setProperty("conf", conf or {})
         self.bus.setProperty("up", up)
@@ -226,7 +226,7 @@ def test_first_page_fits():
         "everything": dict(BT, conf={"/apps/sfupdate/available/sfeq": "9.9.9"}, preset="rock", gains=[12] * 10, compat=True, appCall=True, enhancer="custom",
                            btSilent=[{"name": "Test Headphones", "working": True}]),
         "restart": dict(active=False, restart=True), "unsupported": dict(active=False, unsupported=True), "notloaded": dict(active=False),
-        "off": dict(enabled=False), "silent": dict(btSilent=[{"name": "Test Headphones", "working": False}]), "service": dict(up=False),
+        "off": dict(enabled=False), "silent": dict(btSilent=[{"name": "Test Headphones", "working": False}]), "advice": dict(soundAdvice=True), "service": dict(up=False),
     }.items():
         a = App(**kw)
         worst[name] = a.need()
@@ -244,7 +244,7 @@ def test_nothing_moves():
 
     def look(why):
         assert places() == was, "moved: " + why
-    for why, change in [("problem", dict(compat=True)), ("no sound", dict(btSilent=[{"name": "Test", "working": True}])), ("bluetooth", BT),
+    for why, change in [("problem", dict(compat=True)), ("no sound", dict(btSilent=[{"name": "Test", "working": True}])), ("sound restart", dict(soundAdvice=True)), ("bluetooth", BT),
                         ("call", dict(appCall=True)), ("not loaded", dict(active=False)), ("restart", dict(restart=True))]:
         a.service(**change)
         look(why)
@@ -511,7 +511,7 @@ def test_connected_without_sound():
     a.tap(a.with_prop("title", "Test Earbuds"))
     a.shot("page-device-nosound")
     said = a.item("deviceState").property("text")
-    assert "Music plays on the phone's speaker instead." in said and "in their case" in said and "restart the phone" in said, said
+    assert "Music plays on the phone's speaker instead." in said and "in their case" in said and "tap Restart sound" in said and "restart the phone" not in said, said
     assert a.item("noQuality").property("text") == "Its Bluetooth quality can be chosen when its music channel works again."
     assert not any("Forget" in (i.property("text") or "") and i.isVisible() for i in a.items() if isinstance(i.property("text"), str))
     # each other reason has its own words
@@ -526,6 +526,87 @@ def test_connected_without_sound():
     # connected and paused: the quality is there
     a.service(btDevice=dict(SPEAKER, addr=BUDS), output=BUDS, speaker=False, bluetooth=True, outputs=connected)
     assert a.with_prop("label", "Bluetooth quality").isVisible() and not a.item("noQuality").isVisible()
+    a.clean()
+
+
+def shown(a, name):
+    return any(i.objectName() == name and i.isVisible() for i in a.items())
+
+
+def test_restart_sound():
+    buds = {"addr": BUDS, "name": "Test Earbuds", "working": True}
+    a = App(btSilent=[buds], soundSince=1000, serviceSince=2000)
+    a.tap(a.item("status"))
+    assert not shown(a, "restartSound"), "the service is still trying"
+    a.service(btSilent=[dict(buds, working=False)])
+    assert shown(a, "restartSound") and any("tap Restart sound" in t for t in a.texts())
+    a.shot("restart-offered")
+    a.service(btSilent=[dict(buds, working=False, stuck=True)])
+    assert any("The device is fine" in t and "case" not in t for t in a.texts()), a.texts()
+    a.shot("restart-stuck")
+    assert a.calls("RestartSound") == [], "only after a tap"
+    # refused during a call
+    a.bus.setProperty("refusal", "Not now: there is a call. Try again after it.")
+    a.tap(a.item("restartSound"))
+    assert a.calls("RestartSound") == [["app"]] and shown(a, "restartRefused") and not a.js("restartingSound")
+    assert "Not now: there is a call. Try again after it." in a.texts()
+    a.shot("restart-refused")
+    a.bus.setProperty("refusal", "")
+    a.tap(a.item("restartSound"))
+    assert len(a.calls("RestartSound")) == 2 and a.js("restartingSound") and "Restarting the sound" in a.texts()
+    assert not shown(a, "restartRefused")
+    a.shot("restart-running")
+    a.js("restartSound()")
+    assert len(a.calls("RestartSound")) == 2, "one at a time"
+
+    # the services go and come back one after the other
+    a.bus.setProperty("up", False)
+    a.js("refreshStatus()")
+    assert "The equalizer service is not running." not in a.texts() and a.js("restartingSound")
+    a.bus.setProperty("up", True)
+    a.service(soundSince=3000, active=False)
+    assert a.js("restartingSound"), "the old service still answers"
+    a.service(serviceSince=4000)
+    assert a.js("restartingSound"), "the equalizer is not loaded yet"
+    a.service(active=True)
+    assert not a.js("restartingSound") and any("The device is fine" in t for t in a.texts()), "the real state, not a success"
+    a.service(btSilent=[])
+    assert a.item("statusText").property("text") == "Playing on Phone speaker"
+    a.clean()
+
+    # it never came back: not "restarting" for ever
+    a = App(btSilent=[dict(buds, working=False)], soundSince=1000, serviceSince=2000)
+    a.js("restartSound()")
+    a.bus.setProperty("up", False)
+    a.js("refreshStatus()")
+    a.js("restartLimit.triggered()")
+    assert a.item("statusText").property("text") == "The equalizer service is not running."
+    a.clean()
+
+    # the service is of a version without it, or does not answer
+    a = App(btSilent=[dict(buds, working=False)])
+    a.bus.setProperty("up", False)
+    a.js("restartSound()")
+    assert a.js("restartRefused") and not a.js("restartingSound")
+    a.clean()
+
+
+def test_restart_advice():
+    a = App(soundAdvice=True)
+    s = a.item("statusText")
+    assert s.property("text") == "Sound restart advised" and s.width() >= s.implicitWidth()
+    a.tap(a.item("status"))
+    assert shown(a, "restartSound") and any("when it suits you" in t for t in a.texts())
+    a.shot("restart-advice")
+    a.clean()
+    # a silent device says it already
+    a = App(soundAdvice=True, btSilent=[{"addr": BUDS, "name": "Test Earbuds", "working": False}])
+    assert len(a.js("problems")) == 1
+    for page in ("DevicesPage.qml", "DevicePage.qml"):
+        a.js("openPage('%s', { 'key': '%s' })" % (page, BUDS) if page == "DevicePage.qml" else "openPage('%s')" % page)
+        wait(40)
+        assert shown(a, "restartSound"), page
+        a.shot("restart-" + page[:-4].lower())
     a.clean()
 
 

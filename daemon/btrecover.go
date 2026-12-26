@@ -16,7 +16,8 @@ package main
 //     so that the device comes back at Standard.
 //     It is bounded, waits for calls, and stops as soon as the user (or the
 //     device) disconnects. If it does not help, the user is told to use
-//     the case, then to pair again; the service never removes a pairing.
+//     the case, then to restart the sound (restartsound.go), then to pair
+//     again; the service never removes a pairing.
 
 import (
 	"context"
@@ -331,6 +332,7 @@ var recovery struct {
 	quiet   noMusic
 	looked  time.Time            // when quiet was last looked at
 	silent  []btSilent           // what it said then
+	stuck   map[string]int64     // the run of the sound service that could not reach it
 	dropped map[string]time.Time // when the service disconnected a device
 	doubts  map[string][]doubt   // failures to judge when the recovery ends
 }
@@ -446,14 +448,14 @@ func checkRecover() {
 	cards, ins := parseCards(cardsOut), parseInputs(insOut)
 	sk, target, call := parseSinks(sinksOut), routeTarget(modsOut), callRunning(ins)
 	type todo struct {
-		addr, card string
-		link       btLink
-		act        recoverAct
+		addr, card, name string
+		link             btLink
+		act              recoverAct
 	}
 	var acts []todo
 	recovery.Lock()
 	for addr, r := range recovery.run {
-		t := todo{addr: addr, card: cardOf(addr)}
+		t := todo{addr: addr, card: cardOf(addr), name: r.name}
 		v := recoverView{call: call, forgetting: forgetPending(addr)}
 		for _, l := range links {
 			if l.addr == addr {
@@ -515,7 +517,10 @@ func checkRecover() {
 		case recoverConnect:
 			err = liveBluez.call(t.link.path, "Connect")
 		case recoverCard:
-			_, err = pactl("set-card-profile", t.card, "a2dp_sink")
+			began := time.Now()
+			if _, err = pactl("set-card-profile", t.card, "a2dp_sink"); err != nil {
+				checkStuck(t.addr, t.name, time.Since(began))
+			}
 		default:
 			err = nil
 		}
@@ -525,11 +530,49 @@ func checkRecover() {
 	}
 }
 
+// checkStuck: the card of the device could not be switched on. If the sound
+// service gets nothing through any more, the recovery ends at once: neither
+// a reconnect nor the case helps.
+func checkStuck(addr, name string, took time.Duration) {
+	links, err := liveBluez.links()
+	link := err == nil && slices.ContainsFunc(links, func(l btLink) bool { return l.addr == addr && l.connected && l.music })
+	run := soundServiceStart()
+	if run.IsZero() || !soundStuck(took, link, soundCalls.calls()) {
+		return
+	}
+	recovery.Lock()
+	if recovery.run[addr] == nil { // the user chose a level meanwhile
+		recovery.Unlock()
+		return
+	}
+	told := recovery.stuck[addr] == run.UnixNano()
+	if recovery.stuck == nil {
+		recovery.stuck = map[string]int64{}
+	}
+	recovery.stuck[addr] = run.UnixNano()
+	doubts := recovery.doubts[addr]
+	delete(recovery.doubts, addr)
+	delete(recovery.run, addr)
+	if recovery.cooled == nil {
+		recovery.cooled = map[string]time.Time{}
+	}
+	recovery.cooled[addr] = time.Now().Add(recoverCooling)
+	recovery.Unlock()
+	log.Printf("bluetooth music: %s: the sound service gets nothing through to BlueZ any more (about %d calls), only a restart of the sound helps", cardOf(addr), soundCalls.calls())
+	judgeDoubts(addr, doubts, true) // no level is to blame
+	if !told {
+		if err := notifyStuck(name); err != nil {
+			log.Printf("bluetooth music: notification: %v", err)
+		}
+	}
+}
+
 // btSilent is what State says about a connected device no sound can go to.
 type btSilent struct {
 	Addr    string `json:"addr"`
 	Name    string `json:"name"`
 	Working bool   `json:"working"` // the service is getting it back
+	Stuck   bool   `json:"stuck"`   // only a restart of the sound helps
 }
 
 // silentDevices lists them, and all connected ones by address.
@@ -555,11 +598,15 @@ func silentDevices() ([]btSilent, map[string]bool) {
 	}
 	recovery.quiet.refresh(recovery.looked, time.Now())
 	recovery.looked = time.Now()
+	run := int64(0)
+	if t := soundServiceStart(); !t.IsZero() {
+		run = t.UnixNano()
+	}
 	var res []btSilent
 	for _, a := range recovery.quiet.look(links, time.Now()) {
 		for _, l := range links {
 			if l.addr == a {
-				res = append(res, btSilent{a, l.name, recovery.run[a] != nil})
+				res = append(res, btSilent{a, l.name, recovery.run[a] != nil, run != 0 && recovery.stuck[a] == run})
 			}
 		}
 	}

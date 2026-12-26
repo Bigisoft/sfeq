@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -77,12 +78,48 @@ func notifyNoMusic(name string) error {
 	if name == "" {
 		name = "Your Bluetooth device"
 	}
-	return notify("No music on "+name,
-		"Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). If that does not help, restart the phone. As the last resort, remove the device in the Bluetooth settings and pair it again.", "")
+	return notifyRestart("No music on "+name,
+		"Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). If that does not help, restart the sound: the music stops for a few seconds. As the last resort, remove the device in the Bluetooth settings and pair it again.")
+}
+
+// notifyStuck tells that no sound can go to a device because the sound
+// service gets nothing through to BlueZ any more: the device is fine.
+func notifyStuck(name string) error {
+	if name == "" {
+		name = "Your Bluetooth device"
+	}
+	return notifyRestart("No music on "+name,
+		"The phone's sound system cannot reach Bluetooth devices any more. The device is fine. Restart the sound to get it back: the music stops for a few seconds.")
+}
+
+// notifyAdvice: soon it may not reach them any more.
+func notifyAdvice() error {
+	return notifyRestart("Restart the sound when it suits you",
+		"The phone's sound system has run for long. Bluetooth headphones may soon connect without sound. Restarting the sound prevents that: the music stops for a few seconds.")
+}
+
+// notifyRestart shows a notification with the button "Restart sound". A tap
+// on the notification itself does nothing.
+func notifyRestart(summary, body string) error {
+	return showNotification(summary, body, "restart", "Restart sound",
+		remoteAction("org.sfeq", "/org/sfeq", "org.sfeq", "RestartSound", "notification"))
 }
 
 // notify shows a notification; action runs when it is tapped, "" for none.
 func notify(summary, body, action string) error {
+	return showNotification(summary, body, "default", "", action)
+}
+
+func notificationAction(name, label, action string) ([]string, map[string]dbus.Variant) {
+	if action == "" {
+		return nil, nil
+	}
+	return []string{name, label}, map[string]dbus.Variant{"x-nemo-remote-action-" + name: dbus.MakeVariant(action)}
+}
+
+// showNotification shows one with an action: "default" is a tap on it, any
+// other name a button with that label.
+func showNotification(summary, body, name, label, action string) error {
 	if busConn == nil {
 		return errors.New("no session bus")
 	}
@@ -91,11 +128,8 @@ func notify(summary, body, action string) error {
 		"x-nemo-preview-summary": dbus.MakeVariant(summary),
 		"x-nemo-preview-body":    dbus.MakeVariant(body),
 	}
-	var actions []string
-	if action != "" {
-		hints["x-nemo-remote-action-default"] = dbus.MakeVariant(action)
-		actions = []string{"default", ""}
-	}
+	actions, more := notificationAction(name, label, action)
+	maps.Copy(hints, more)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return busConn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications").CallWithContext(ctx,

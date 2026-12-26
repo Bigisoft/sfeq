@@ -3,6 +3,8 @@ import Sailfish.Silica 1.0
 
 // Every output with the sound it keeps; a row opens its page.
 Page {
+    id: page
+
     property var eq
 
     allowedOrientations: Orientation.Portrait
@@ -21,6 +23,10 @@ Page {
                 color: Theme.errorColor
                 bottomPadding: Theme.paddingLarge
                 text: eq.btSilent.map(eq.btSilentText).join("\n")
+            }
+            RestartSound {
+                eq: page.eq
+                offered: page.eq ? page.eq.btSilent.some(page.eq.restartHelps) : false
             }
 
             SectionHeader { text: "Playing now" }

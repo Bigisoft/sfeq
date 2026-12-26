@@ -45,8 +45,18 @@ ApplicationWindow {
     // { addr, name, codecNow, kbps, level, choice, reason, slowRadio,
     //   levels: [{ id, kbps, state }] }, the levels it can be asked for
     property var btDev: null
-    // connected devices no sound can go to: { addr, name, working }
+    // connected devices no sound can go to: { addr, name, working, stuck },
+    // stuck: only a restart of the sound helps
     property var btSilent: []
+    // a restart of the sound is advised, before Bluetooth devices go silent
+    property bool soundAdvice: false
+    // since when the sound service and the equalizer's run: both start anew
+    // when the sound is restarted
+    property real soundSince: 0
+    property real serviceSince: 0
+    property bool restartingSound: false
+    property var restartFrom: [0, 0]
+    property string restartRefused: "" // why the sound was not restarted
     property real stereoWidth: 0
     property real bass: 0
     property real loudness: 0
@@ -108,6 +118,9 @@ ApplicationWindow {
     readonly property var problems: {
         if (!loaded)
             return []
+        if (restartingSound)
+            return [{ "title": "Restarting the sound", "error": false,
+                      "text": "The music stops for a few seconds. Press play again afterwards." }]
         if (!serviceUp)
             return [{ "title": "The equalizer service is not running.", "text": "", "error": true }]
         var p = []
@@ -122,7 +135,10 @@ ApplicationWindow {
             p.push({ "title": "Paused on this phone", "error": false,
                      "text": "The equalizer is paused on this phone: its sound system does not handle it the way the equalizer needs, so your music plays without it instead of stopping. To help get it working here, run sfeq --diag in the Terminal and share the file it saves." })
         for (var i = 0; i < btSilent.length; i++)
-            p.push({ "name": btSilent[i].name || "A Bluetooth device", "title": ": no sound", "error": true, "text": btSilentText(btSilent[i]) })
+            p.push({ "name": btSilent[i].name || "A Bluetooth device", "title": ": no sound", "error": true, "restart": !btSilent[i].working, "text": btSilentText(btSilent[i]) })
+        if (soundAdvice && !p.some(function (x) { return x.restart === true }))
+            p.push({ "title": "Sound restart advised", "error": false, "restart": true,
+                     "text": "The phone's sound system has run for long. After many connections it can no longer reach Bluetooth devices: they connect, but stay silent. Restarting the sound when it suits you prevents that." })
         return p
     }
 
@@ -196,6 +212,9 @@ ApplicationWindow {
             appCallMic = s.appCallMic || ""
             btDev = s.btDevice || null
             btSilent = s.btSilent || []
+            soundAdvice = s.soundAdvice === true
+            soundSince = s.soundSince || 0
+            serviceSince = s.serviceSince || 0
             serviceUp = true
             settingsOk = true
             loaded = true
@@ -219,6 +238,9 @@ ApplicationWindow {
             appCall = s.appCall === true
             btDev = s.btDevice || null
             btSilent = s.btSilent || []
+            soundAdvice = s.soundAdvice === true
+            soundSince = s.soundSince || 0
+            serviceSince = s.serviceSince || 0
             if (!callMusicDragging && !callMusicTimer.running && typeof s.callMusicLevel === "number")
                 callMusicLevel = s.callMusicLevel
             serviceUp = true
@@ -227,6 +249,7 @@ ApplicationWindow {
                 readOutput(s)
             else
                 load()
+            checkRestarted()
         }, function () { serviceUp = false })
     }
     Timer {
@@ -407,7 +430,44 @@ ApplicationWindow {
         return (d.name || "A Bluetooth device") + " is connected, but its music channel does not work: no sound can go to it. "
                + (d.addr && d.addr === output ? "" : "Music plays on " + here + " instead. ")
                + (d.working ? "Trying to get it back, this can take a minute."
-                            : "Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). If that does not help, restart the phone. As the last resort, remove the device in the Bluetooth settings and pair it again.")
+                : d.stuck ? "The device is fine: the phone's sound system cannot reach Bluetooth devices any more. Tap Restart sound to get it back."
+                            : "Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). If that does not help, tap Restart sound. As the last resort, remove the device in the Bluetooth settings and pair it again.")
+    }
+
+    // a device whose sound a restart of the sound may bring back
+    function restartHelps(d) { return d !== null && !d.working }
+
+    // only ever called by a tap on "Restart sound"
+    function restartSound() {
+        if (restartingSound)
+            return
+        restartRefused = ""
+        var from = [soundSince, serviceSince]
+        svc.typedCall("RestartSound", [{ "type": "s", "value": "app" }], function (no) {
+            restartRefused = no
+            if (no)
+                return
+            restartFrom = from
+            restartingSound = true
+            restartLimit.restart()
+        }, function () { restartRefused = "The sound could not be restarted." })
+    }
+    // the equalizer's service is restarted too: until both run anew, and the
+    // equalizer is loaded, its answers are not the real state yet
+    function checkRestarted() {
+        if (restartingSound && soundSince > 0 && soundSince !== restartFrom[0] && serviceSince !== restartFrom[1] && eqLoaded)
+            restartingSound = false
+    }
+    Timer {
+        interval: 1000
+        repeat: true
+        running: app.restartingSound
+        onTriggered: app.refreshStatus()
+    }
+    Timer {
+        id: restartLimit
+        interval: 60000
+        onTriggered: app.restartingSound = false // whatever it is now
     }
 
     // why the quality of a device cannot be shown

@@ -54,6 +54,11 @@ Page {
                                                 : "Used when nothing else is connected."
             }
 
+            RestartSound {
+                eq: page.eq
+                offered: page.eq ? page.eq.restartHelps(page.silent) : false
+            }
+
             PageText {
                 objectName: "deviceBattery"
                 bottomPadding: Theme.paddingLarge

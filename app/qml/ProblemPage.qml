@@ -41,6 +41,11 @@ Page {
                     }
                 }
             }
+
+            RestartSound {
+                eq: page.eq
+                offered: page.problems.some(function (p) { return p.restart === true })
+            }
         }
         VerticalScrollDecorator {}
     }
