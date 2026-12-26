@@ -22,6 +22,7 @@ server() {
     export PULSE_SERVER=unix:$HOME/sock
     for _ in $(seq 100); do pactl info >/dev/null 2>&1 && break; sleep .3; done
     [ -z "$1" ] || pactl load-module module-sfeq-guard rev=1 >/dev/null
+    [ -z "$2" ] || pactl set-default-sink "$2"
     for s in a a a a b f; do
         pacat --playback -d $s --latency-msec=200 </dev/zero >/dev/null 2>&1 &
     done
@@ -38,9 +39,9 @@ stop() {
 }
 
 case_() { # NAME WHERE RESCUED
-    server "${1#late}"
+    case $1 in late) server "" b ;; *) server guard ;; esac
     check "$1: before" "$(where)" "5 a 1 b 1 f"
-    case $1 in default-gone*) pactl set-default-sink f ;; late) pactl set-default-sink b ;; esac
+    case $1 in default-gone*) pactl set-default-sink f ;; esac
     pactl load-module module-guard-cases "$1" >/dev/null || true
     sleep 1
     check "$1: after" "$(where)" "$2"
@@ -62,8 +63,8 @@ case_ default-gone1 "6 auto_null" 7
 case_ default-gone2 "6 auto_null" 7
 case_ unload "5 a 1 b 1 f" ""
 case_ twice "6 b 1 f" 6
-# where they came from is not known then: the default output
-case_ late "6 b 1 f" 6
+# where they came from is not known then: all go to the default output
+case_ late "7 b" 6
 
 # unloading it while streams move all the time
 server guard
