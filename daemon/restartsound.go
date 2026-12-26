@@ -16,6 +16,7 @@ import (
 	"errors"
 	"log"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -154,6 +155,12 @@ func livePlayingDevice() string {
 	}
 	if !markNoOutput(links) {
 		return ""
+	}
+	mu.Lock()
+	plays := outs.active
+	mu.Unlock()
+	if i := slices.IndexFunc(links, func(l btLink) bool { return l.addr == plays }); i > 0 {
+		links[0], links[i] = links[i], links[0] // of several, the one that plays is named
 	}
 	run := int64(0)
 	if t := soundServiceStart(); !t.IsZero() {

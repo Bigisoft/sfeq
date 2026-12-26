@@ -140,7 +140,7 @@ func checkLost() {
 	if errors.Is(err, errNoRouteOutput) {
 		looks.stale("sinks") // for the state
 		to := routeTarget(looks.last("modules"))
-		if out, err := looks.list("sinks"); err == nil && strings.HasPrefix(to, "bta2dp") && !strings.HasSuffix(to, "foralien") && playsToNull(out) {
+		if out, err := looks.list("sinks"); err == nil && strings.HasPrefix(to, "bta2dp") && !callRoute(to) && playsToNull(out) {
 			ids = []string{unknownStream}
 		}
 	} else if len(ids) > 0 {

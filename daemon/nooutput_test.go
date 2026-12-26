@@ -169,6 +169,14 @@ func TestNoRouteOutputIsNoCall(t *testing.T) {
 
 func TestStrandedMusicIsPausedWithoutItsStreams(t *testing.T) {
 	noOutputPhone(t, "Module #4\n\tName: module-policy-enforcement\n\tProperties:\n\t\tpolicy.sink_route.target = \"bta2dp\"\n")
+	pausesStranded(t)
+	// the music of an Android app
+	noOutputPhone(t, "Module #4\n\tName: module-policy-enforcement\n\tProperties:\n\t\tpolicy.sink_route.target = \"bta2dpforalien\"\n")
+	pausesStranded(t)
+}
+
+func pausesStranded(t *testing.T) {
+	t.Helper()
 	lostNow = lostOutput{}
 	defer func() { lostNow = lostOutput{} }()
 	watchLost()
