@@ -69,6 +69,8 @@ jobs:
           "$RUNNER_TEMP/two_revisions_test" "$RUNNER_TEMP/sfeq-11111111.so" "$RUNNER_TEMP/sfeq-22222222.so" "$RUNNER_TEMP/sfeq.so"
       - name: Test the app (ids used where they do not exist)
         run: python3 app/qml_scope_test.py app/qml/*.qml topmenu/*.qml
+      - name: Test the check for a new version
+        run: python3 update/test_sfupdate_check.py
       - name: Test the service
         run: |
           cd daemon
@@ -84,7 +86,7 @@ jobs:
           GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../src/sfeq-bt-forget ./cmd/sfeq-bt-forget
       - name: Collect files
         run: |
-          cp config/sfeq.service config/sfeq-restart-sound.service config/sfeq-session config/zz-sfeq.pa config/sfeq-policy.conf config/zz-sfeq-voip.conf config/bt-quirks.conf config/sfeq-bt-forget.path config/sfeq-bt-forget.service config/sfeq-route-check.path config/sfeq-route-check.service config/sfeq-tmpfiles.conf topmenu/CallMusicSlider.qml topmenu/sfeq.json topmenu/sfeq-topmenu app/sfeq.desktop app/icon.png src/ && cp update/* src/
+          cp config/sfeq.service config/sfeq-restart-sound.service config/sfeq-session config/zz-sfeq.pa config/sfeq-policy.conf config/zz-sfeq-voip.conf config/bt-quirks.conf config/sfeq-bt-forget.path config/sfeq-bt-forget.service config/sfeq-route-check.path config/sfeq-route-check.service config/sfeq-tmpfiles.conf topmenu/CallMusicSlider.qml topmenu/sfeq.json topmenu/sfeq-topmenu app/sfeq.desktop app/icon.png src/ && cp update/sfupdate-check update/sfeq* src/
           cp app/qml/*.qml src/qml/ && cp guard/COPYING src/COPYING.guard
       - name: Build the RPM
         run: |
