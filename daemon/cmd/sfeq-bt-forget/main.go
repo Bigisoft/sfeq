@@ -2,7 +2,8 @@
 // device. It runs as root, started by sfeq-bt-forget.path when the
 // equalizer service left a request, takes no arguments and reads nothing
 // but the names of the requests (see internal/forget). It never touches
-// pairing keys and never restarts BlueZ.
+// pairing keys and never restarts BlueZ. It also switches Bluetooth HD voice
+// on or off for the next start of the sound service (see internal/hdvoice).
 package main
 
 import (
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"sfeq/internal/forget"
+	"sfeq/internal/hdvoice"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -43,6 +45,9 @@ func main() {
 			return forget.Later, nil
 		}
 		return storage.Forget(adapter, device, still)
+	}, map[string]func() error{
+		hdvoice.On:  func() error { return hdvoice.Set(true, hdvoice.SystemPA, hdvoice.File) },
+		hdvoice.Off: func() error { return hdvoice.Set(false, hdvoice.SystemPA, hdvoice.File) },
 	}, log.Printf)
 	if err != nil {
 		log.Fatal("the requests could not be read")

@@ -133,7 +133,6 @@ func TestKeepPlayingParksAndReturnsStreams(t *testing.T) {
 		"move 20 " + standinSink, "move 21 " + standinSink,
 		"switch",
 		"move 20 bluez_sink.AA_BB_CC_DD_EE_FF.a2dp_sink", "move 21 bluez_sink.AA_BB_CC_DD_EE_FF.a2dp_sink",
-		"unload standin",
 	}
 	if !slices.Equal(f.log, want) {
 		t.Errorf("sequence\n got %v\nwant %v", f.log, want)
@@ -157,9 +156,6 @@ func TestKeepPlayingSinkNeverBack(t *testing.T) {
 	if f.where["20"] != "0" || f.where["21"] != "0" {
 		t.Errorf("nothing may stay parked: streams must go to the phone output, never to a null default sink, got %v", f.where)
 	}
-	if f.standin {
-		t.Error("the stand-in must be unloaded")
-	}
 	if !slices.Equal(pl.log, []string{"pause org.mpris.MediaPlayer2.a"}) {
 		t.Errorf("the headphones are gone: the player is paused and must not play on from the speaker: %v", pl.log)
 	}
@@ -173,8 +169,8 @@ func TestKeepPlayingSwitchFails(t *testing.T) {
 		t.Fatalf("the switch error must come back, got %v", err)
 	}
 	// the old sink still exists: the streams go back to it
-	if f.where["20"] != "7" || f.where["21"] != "7" || f.standin {
-		t.Errorf("after a refused switch everything must be as before: %v standin=%v", f.where, f.standin)
+	if f.where["20"] != "7" || f.where["21"] != "7" {
+		t.Errorf("after a refused switch everything must be as before: %v", f.where)
 	}
 	if len(pl.log) != 0 {
 		t.Errorf("the players go on as they were: %v", pl.log)
@@ -233,8 +229,8 @@ func TestKeepPlayingWaitsForABlockedSoundService(t *testing.T) {
 			f.blocked, f.btIdx, f.btGone = 6, "17", c.gone
 			return c.err
 		})
-		if f.where["20"] != c.want || f.where["21"] != c.want || f.standin {
-			t.Errorf("%s: no stream may stay on the stand-in: %v, stand-in %v", c.name, f.where, f.standin)
+		if f.where["20"] != c.want || f.where["21"] != c.want {
+			t.Errorf("%s: no stream may stay on the stand-in: %v", c.name, f.where)
 		}
 	}
 }
@@ -245,7 +241,7 @@ func TestKeepPlayingWithoutTheEqualizer(t *testing.T) {
 	f := newFakeAudio()
 	f.where = map[string]string{"21": "7"}
 	_ = keepPlaying((&fakePlayers{}).ops(f), "bluez_card.AA_BB_CC_DD_EE_FF", func() error { f.btIdx, f.cmds = "17", nil; return nil })
-	if len(f.cmds) < 2 || !strings.HasPrefix(f.cmds[1], "move-sink-input 21 bluez_sink.") || f.standin {
+	if len(f.cmds) < 2 || !strings.HasPrefix(f.cmds[1], "move-sink-input 21 bluez_sink.") {
 		t.Errorf("the player goes straight to the new sink: %v", f.cmds)
 	}
 }
@@ -255,18 +251,42 @@ func TestClearStandin(t *testing.T) {
 	f := newFakeAudio()
 	f.standin, f.standinOf = true, "42"
 	f.where["20"], f.where["21"] = "9", "9"
-	clearStandin((&fakePlayers{}).ops(f))
-	if f.where["20"] != "7" || f.where["21"] != "7" || f.standin {
-		t.Errorf("back to the headphones: %v, stand-in %v", f.where, f.standin)
+	clearStandin((&fakePlayers{}).ops(f), false)
+	if f.where["20"] != "7" || f.where["21"] != "7" {
+		t.Errorf("back to the headphones: %v", f.where)
 	}
-	f.standin, f.btGone, f.btIdx, f.where["21"] = true, true, "17", "9"
-	clearStandin((&fakePlayers{}).ops(f))
-	if f.where["21"] != "0" || f.standin {
-		t.Errorf("no headphones: to the phone, %v, stand-in %v", f.where, f.standin)
+	if !f.standin {
+		t.Error("the stand-in stays for the next switch")
+	}
+	f.btGone, f.btIdx, f.where["21"] = true, "17", "9"
+	clearStandin((&fakePlayers{}).ops(f), false)
+	if f.where["21"] != "0" {
+		t.Errorf("no headphones: to the phone, %v", f.where)
 	}
 	f.log = nil
-	clearStandin((&fakePlayers{}).ops(f))
+	clearStandin((&fakePlayers{}).ops(f), false)
 	if len(f.log) != 0 {
 		t.Errorf("nothing left behind: nothing to do, %v", f.log)
+	}
+	clearStandin((&fakePlayers{}).ops(f), true)
+	if f.standin {
+		t.Error("the package goes: so does the stand-in")
+	}
+}
+
+// Every sink that comes or goes uses up a little of what the sound service
+// may ask on the system bus in one run (soundrun.go).
+func TestStandinIsLoadedOnce(t *testing.T) {
+	f := newFakeAudio()
+	for _, idx := range []string{"17", "27"} {
+		if err := keepPlaying((&fakePlayers{}).ops(f), "bluez_card.AA_BB_CC_DD_EE_FF", func() error { f.btIdx = idx; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if f.where["20"] != idx || f.where["21"] != idx {
+			t.Errorf("switch to %s: %v", idx, f.where)
+		}
+	}
+	if n := strings.Count(strings.Join(f.log, "\n"), "load standin"); n != 1 || !f.standin {
+		t.Errorf("loaded or unloaded %d times: %v", n, f.log)
 	}
 }

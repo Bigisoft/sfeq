@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,5 +75,38 @@ func TestAskingBlueZToForget(t *testing.T) {
 	}
 	if got := f.step(btLink{addr: earbuds}, at(30)); got != forgetRefused {
 		t.Errorf("adapter unknown: %v", got)
+	}
+}
+
+// The helper is started by a change in the folder. One that came just when it
+// ended is touched, which is a change too.
+func TestMissedRequestIsTouched(t *testing.T) {
+	d := t.TempDir()
+	f := &forgetter{requests: d, results: t.TempDir(), asked: map[string]forgetAsk{}}
+	l, t0 := btLink{addr: earbuds, adapter: "99:99:99:99:99:99"}, time.Unix(1000, 0)
+	f.step(l, t0)
+	name, _ := forget.Name(l.adapter, l.addr)
+	old := time.Unix(1, 0)
+	if err := os.Chtimes(filepath.Join(d, name), old, old); err != nil {
+		t.Fatal(err)
+	}
+	touched := func() bool { fi, err := os.Stat(filepath.Join(d, name)); return err == nil && fi.ModTime().After(old) }
+	if f.step(l, t0.Add(2*time.Second)); touched() {
+		t.Error("the helper may still be at work")
+	}
+	if f.step(l, t0.Add(6*time.Second)); !touched() {
+		t.Error("not touched")
+	}
+}
+
+// Something in the folder that the helper may not remove must not start it
+// over and over.
+func TestHelperStartsOnAChangeOnly(t *testing.T) {
+	b, err := os.ReadFile("../config/sfeq-bt-forget.path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(b); !strings.Contains(s, "\nPathChanged="+forget.RequestDir+"\n") || strings.Contains(s, "\nDirectoryNotEmpty=") {
+		t.Errorf("%s", s)
 	}
 }

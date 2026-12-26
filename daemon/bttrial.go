@@ -320,6 +320,25 @@ func setTrial(key, level string) {
 func passLevel(key, level string) {
 	saveBtDevice(key, func(d *btDevice) {
 		d.Trial, d.Proven, d.Failed = "", with(d.Proven, level), without(d.Failed, level)
+		d.Excused = ""
+	})
+}
+
+// worksElse: the level worked on the device before, so a failure may have
+// another cause. Not twice in a row: then it may be the level after all, and
+// every failure costs the user a silent device. An untried level can freeze
+// a device so that Standard does not start either; that is its fault.
+func worksElse(rec btDevice, level string) bool {
+	return slices.Contains(rec.Proven, level) && rec.Excused != level
+}
+
+// excuseLevel takes a failure back.
+func excuseLevel(key, level string, chosen bool) {
+	saveBtDevice(key, func(d *btDevice) {
+		d.Failed, d.Proven, d.Excused = without(d.Failed, level), with(d.Proven, level), level
+		if chosen && d.Codec == "" {
+			d.Codec = level
+		}
 	})
 }
 
@@ -425,6 +444,7 @@ func endTrial(card string) {
 // levelFailed records the failure and tells the user once; btc is locked.
 func levelFailed(card, key, name, level, why string) {
 	endTrial(card)
+	was := btDeviceRecord(key)
 	isNew := failLevel(key, level)
 	startRecover(key, name) // it may hang now, or have lost its music channel
 	back := restLevel(btDeviceRecord(key))
@@ -432,6 +452,12 @@ func levelFailed(card, key, name, level, why string) {
 		delete(btc.auto, card) // one switch to it, if the device is not there yet
 	}
 	log.Printf("bluetooth music: %s failed at %s: %s; back to %s", card, level, why, back)
+	rememberRecord(key, was)
+	other := worksElse(was, level)
+	if (other || soundCalls.calls() >= soundStuckFrom) &&
+		addDoubt(key, doubt{level: level, back: back, chosen: was.Codec == level, isNew: isNew, own: !other}) {
+		return // the user is told when it is clear what failed
+	}
 	if isNew {
 		go func() {
 			if err := notifyFailed(name, back); err != nil {
@@ -491,6 +517,9 @@ func checkBtTrials() {
 			}
 			btc.judged[card] = t.level
 			if t.proven {
+				if btDeviceRecord(t.key).Excused == t.level {
+					saveBtDevice(t.key, func(d *btDevice) { d.Excused = "" })
+				}
 				continue
 			}
 			passLevel(t.key, t.level)
@@ -509,12 +538,10 @@ func checkBtTrials() {
 	trialPlays.Store(plays)
 }
 
-// watchTrials looks after every change, and regularly while a player plays.
-func watchTrials() {
-	for range time.Tick(trialLook) {
-		if trialActive.Load() && (trialWake.Swap(false) || trialPlays.Load()) {
-			checkBtTrials()
-		}
+// lookAtTrials looks after every change, and regularly while a player plays.
+func lookAtTrials() {
+	if trialActive.Load() && (trialWake.Swap(false) || trialPlays.Load()) {
+		checkBtTrials()
 	}
 }
 

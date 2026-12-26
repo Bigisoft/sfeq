@@ -1,0 +1,149 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+type fakeRestart struct {
+	out map[string]string
+	mce string
+	log []string
+	err error
+}
+
+func newFakeRestart() *fakeRestart {
+	return &fakeRestart{mce: "none", out: map[string]string{
+		"list cards":          "Card #0\n\tName: droid_card.primary\n\tActive Profile: default\nCard #1\n\tName: bluez_card.AA_BB_CC_DD_EE_FF\n\tActive Profile: a2dp_sink\n",
+		"list sink-inputs":    "Sink Input #3\n\tSink: 1\n\tCorked: no\n\tProperties:\n\t\tpolicy.group = \"player\"\n",
+		"list source-outputs": "",
+		"list modules":        "\t\tpolicy.sink_route.target = \"bta2dp\"\n",
+	}}
+}
+
+func (f *fakeRestart) ops() restartOps {
+	return restartOps{
+		pactl: func(a ...string) (string, error) {
+			out, ok := f.out[strings.Join(a, " ")]
+			if !ok {
+				return "", errors.New("no answer")
+			}
+			return out, nil
+		},
+		callState: func() (string, error) {
+			if f.mce == "" {
+				return "", errors.New("no mce")
+			}
+			return f.mce, nil
+		},
+		playing: func() []string { return []string{"a", "b"} },
+		pause:   func(n string) error { f.log = append(f.log, "pause "+n); return nil },
+		play:    func(n string) error { f.log = append(f.log, "play "+n); return nil },
+		sleep:   func(time.Duration) {},
+		start:   func() error { f.log = append(f.log, "start"); return f.err },
+	}
+}
+
+func TestRestartSound(t *testing.T) {
+	f := newFakeRestart()
+	if no := restartSound(f.ops()); no != "" {
+		t.Fatalf("refused: %s", no)
+	}
+	// the music must not come back on the phone's speaker
+	if want := []string{"pause a", "pause b", "start"}; !slices.Equal(f.log, want) {
+		t.Errorf("got %v, want %v", f.log, want)
+	}
+	f = newFakeRestart()
+	f.err = errors.New("no such unit")
+	if no := restartSound(f.ops()); no == "" {
+		t.Error("it did not start: say so")
+	}
+}
+
+func TestRestartSoundRefused(t *testing.T) {
+	for why, c := range map[string]struct {
+		change func(*fakeRestart)
+		want   string // "" allowed
+	}{
+		"a phone call":    {func(f *fakeRestart) { f.mce = "active" }, "call"},
+		"the phone rings": {func(f *fakeRestart) { f.mce = "ringing" }, "call"},
+		"mce gone, call profile": {func(f *fakeRestart) {
+			f.mce = ""
+			f.set("list cards", "Active Profile: default", "Active Profile: voicecall")
+		}, "call"},
+		"no mce, call on headphones":    {func(f *fakeRestart) { f.mce = ""; f.set("list cards", "a2dp_sink", "handsfree_head_unit") }, "call"},
+		"their call profile, no call":   {func(f *fakeRestart) { f.set("list cards", "a2dp_sink", "handsfree_head_unit") }, ""},
+		"an app call":                   {func(f *fakeRestart) { f.set("list sink-inputs", "\"player\"", "\"othercall\"") }, "call"},
+		"the policy routes a call":      {func(f *fakeRestart) { f.set("list modules", "bta2dp", "ihfforcall") }, "call"},
+		"the policy routes an app call": {func(f *fakeRestart) { f.set("list modules", "bta2dp", "earpieceforalien") }, "call"},
+		"music of an Android app":       {func(f *fakeRestart) { f.set("list modules", "bta2dp", "bta2dpforalien") }, ""},
+		"a recording":                   {func(f *fakeRestart) { f.out["list source-outputs"] = "Source Output #5\n\tSource: 3\n\tCorked: no\n" }, "recording"},
+		"a paused one and a running": {func(f *fakeRestart) {
+			f.out["list source-outputs"] = "Source Output #5\n\tCorked: yes\nSource Output #6\n\tCorked: no\n"
+		}, "recording"},
+		"only a paused one":          {func(f *fakeRestart) { f.out["list source-outputs"] = "Source Output #5\n\tCorked: yes\n" }, ""},
+		"no answer about recordings": {func(f *fakeRestart) { delete(f.out, "list source-outputs") }, "answer"},
+		"mce gone, all quiet":        {func(f *fakeRestart) { f.mce = "" }, ""},
+	} {
+		f := newFakeRestart()
+		c.change(f)
+		no := restartSound(f.ops())
+		if (no == "") != (c.want == "") || !strings.Contains(no, c.want) {
+			t.Errorf("%s: %q", why, no)
+		}
+		if no != "" && len(f.log) > 0 {
+			t.Errorf("%s: refused, but did %v", why, f.log)
+		}
+	}
+}
+
+func (f *fakeRestart) set(cmd, old, now string) {
+	f.out[cmd] = strings.Replace(f.out[cmd], old, now, 1)
+}
+
+// A player answers late, and meanwhile the phone rings.
+func TestRestartSoundLooksAgain(t *testing.T) {
+	f := newFakeRestart()
+	o := f.ops()
+	o.pause = func(string) error { f.mce = "ringing"; return nil }
+	if no := restartSound(o); no != restartInCall || len(f.log) != 0 {
+		t.Errorf("%q, did %v", no, f.log)
+	}
+	// refused for something else: the music must not stay paused
+	f = newFakeRestart()
+	o = f.ops()
+	o.pause = func(string) error { delete(f.out, "list modules"); return nil }
+	if no := restartSound(o); no != restartNoAnswer || !slices.Equal(f.log, []string{"play a", "play b"}) {
+		t.Errorf("%q, did %v", no, f.log)
+	}
+}
+
+// The unit outlives this service, which it restarts, and does the steps in
+// the order that worked.
+func TestRestartSoundUnit(t *testing.T) {
+	b, err := os.ReadFile("../config/" + restartUnit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var steps []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if s, ok := strings.CutPrefix(strings.TrimSpace(l), "ExecStart="); ok {
+			steps = append(steps, s)
+		}
+	}
+	want := []string{
+		"-/usr/bin/systemctl --user restart pulseaudio.service",
+		"-/usr/bin/systemctl --user try-restart sfeq.service",
+		"-/usr/bin/systemctl --user try-restart appsupportaudio-spawn.service",
+	}
+	if !slices.Equal(steps, want) {
+		t.Errorf("got %q", steps)
+	}
+	if strings.Contains(string(b), "[Install]") {
+		t.Error("it must never start by itself")
+	}
+}

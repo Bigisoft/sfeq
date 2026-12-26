@@ -13,11 +13,11 @@ package main
 //
 // HD voice is off by default (a phone whose audio chip ignores bt_wbs would
 // buzz in every Bluetooth call). enable_msbc is chosen when the sound
-// service starts, by /etc/pulse/bluez5_discover_custom.pa (shipped by this
-// package): true only while the flag file ~/.config/sfeq/hdvoice exists. The flag is created when the user turns HD
-// voice on and the audio chip accepted a bt_wbs probe, and removed when the
-// user turns it off, on --release and on package erase; it survives stops
-// and restarts, because the sound service starts before this service. The
+// service starts, by a file that exists only while HD voice is on; what is in
+// it and who writes it says internal/hdvoice. It is asked for when the user
+// turns HD voice on and the audio chip accepted a bt_wbs probe, and taken
+// away when the user turns it off and on package erase; it survives stops and
+// restarts, because the sound service starts before this service. The
 // module is never reloaded live: unloading module-bluez5-discover crashes
 // this PulseAudio.
 
@@ -32,6 +32,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"sfeq/internal/forget"
+	"sfeq/internal/hdvoice"
 )
 
 var hd struct {
@@ -70,7 +73,7 @@ var reCardBlock = regexp.MustCompile(`(?m)^\s+Name: (bluez_card\.\S+)\n(?s:.*?)^
 
 // btCallCard returns the Bluetooth card that is in call mode, if any.
 func btCallCard() string {
-	out, err := pactl("list", "cards")
+	out, err := looks.list("cards")
 	if err != nil {
 		return ""
 	}
@@ -183,7 +186,12 @@ func checkHDVoice() {
 	}
 }
 
-var hdFlag = filepath.Join(dir, "hdvoice")
+var (
+	hdFlag   = hdvoice.File
+	hdSystem = hdvoice.SystemPA
+	hdAskDir = forget.RequestDir
+	hdOld    = filepath.Join(dir, "hdvoice") // of versions before 1.7.0
+)
 
 // hdRefused: the last bt_wbs probe failed
 var hdRefused atomic.Bool
@@ -195,15 +203,62 @@ func hdWanted() bool {
 	return cur.HDVoice
 }
 
-// applyHDFlag keeps the flag file in step with the user's choice; it takes
-// effect at the next start of the sound service. The flag is only created
-// when the audio chip accepts bt_wbs: one that does not would buzz.
+// hdMissing: HD voice cannot be switched on here: the phone's start file for
+// the sound is built in another way, or the helper does not answer.
+var hdMissing atomic.Bool
+
+// hdContent is what the file has to be on this phone, false: see hdMissing.
+func hdContent() (string, bool) {
+	b, err := os.ReadFile(hdSystem)
+	if err != nil {
+		return "", false
+	}
+	return hdvoice.Content(string(b))
+}
+
+const hdAnswer = 10 * time.Second
+
+// askHD asks the root helper and says whether it did it.
+func askHD(name string, done func() bool) bool {
+	req := filepath.Join(hdAskDir, name)
+	w, err := os.OpenFile(req, os.O_WRONLY|os.O_CREATE, 0600)
+	if err != nil {
+		return false
+	}
+	w.Close()
+	for i, end := 0, time.Now().Add(hdAnswer); time.Now().Before(end); i++ {
+		if done() {
+			return true
+		}
+		if i%20 == 19 {
+			touchRequest(req)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	_ = os.Remove(req)
+	return done()
+}
+
+var hdApply sync.Mutex
+
+// applyHDFlag keeps the file in step with the user's choice; it takes effect
+// at the next start of the sound service. It is only asked for when the audio
+// chip accepts bt_wbs: one that does not would buzz.
 func applyHDFlag() {
-	if !hdWanted() {
-		_ = os.Remove(hdFlag)
+	hdApply.Lock()
+	defer hdApply.Unlock()
+	_ = os.Remove(hdOld)
+	gone := func() bool { _, err := os.Stat(hdFlag); return os.IsNotExist(err) }
+	want, ok := hdContent()
+	hdMissing.Store(!ok)
+	if !hdWanted() || !ok {
+		if !gone() && !askHD(hdvoice.Off, gone) {
+			log.Printf("hd voice: the helper that switches it off does not answer")
+		}
 		return
 	}
-	if _, err := os.Stat(hdFlag); err == nil {
+	right := func() bool { b, err := os.ReadFile(hdFlag); return err == nil && string(b) == want }
+	if right() {
 		return
 	}
 	hd.Lock()
@@ -220,29 +275,39 @@ func applyHDFlag() {
 		time.AfterFunc(10*time.Second, applyHDFlag) // probe after the call
 		return
 	}
+	hdRefused.Store(err != nil)
 	if err != nil {
-		hdRefused.Store(true)
 		log.Printf("hd voice: the audio chip does not take bt_wbs (%v): staying narrowband", err)
 		return
 	}
-	hdRefused.Store(false)
-	if f, err := os.OpenFile(hdFlag, os.O_CREATE|os.O_WRONLY, 0644); err == nil {
-		f.Close()
+	if !askHD(hdvoice.On, right) {
+		hdMissing.Store(true)
+		log.Printf("hd voice: the helper that switches it on does not answer")
 	}
 }
 
-// msbcLoaded: the running sound service offers mSBC.
+// hdState is what State says: pending until the next start of the sound
+// service, missing on this phone.
+func hdState(msbc bool, fileSince, soundSince time.Time) (pending, missing bool) {
+	on := !fileSince.IsZero()
+	if on && !msbc && !soundSince.IsZero() && soundSince.After(fileSince) {
+		return false, true // it was there at the start and changed nothing
+	}
+	return msbc != on, hdMissing.Load()
+}
+
+// msbcLoaded: the running sound service offers mSBC; as before when it does
+// not answer.
 func msbcLoaded() bool {
-	out, err := pactl("list", "short", "modules")
-	if err != nil {
-		return false
-	}
-	for _, l := range strings.Split(out, "\n") {
-		if strings.Contains(l, "module-bluez5-discover") {
-			return strings.Contains(l, "enable_msbc=true")
-		}
-	}
-	return false
+	return offersMSBC(looks.last("modules"))
+}
+
+var reDiscover = regexp.MustCompile(`(?m)^\s+Name: module-bluez5-discover\n\s+Argument: (.*)$`)
+
+// offersMSBC reads `pactl list modules`.
+func offersMSBC(modules string) bool {
+	m := reDiscover.FindStringSubmatch(modules)
+	return m != nil && strings.Contains(m[1], "enable_msbc=true")
 }
 
 // stopHDVoice, when the service stops: audio chip back to narrowband if
@@ -260,7 +325,9 @@ func stopHDVoice() {
 // start. A separate process does not know what the chip was told, so it
 // switches it off once if HD voice was in use (the flag existed).
 func releaseHDVoice() {
-	used := os.Remove(hdFlag) == nil
+	_, err := os.Stat(hdFlag) // the package takes the file away
+	used := err == nil
+	_ = os.Remove(hdOld)
 	hd.Lock()
 	defer hd.Unlock()
 	if used && btCallCard() == "" {

@@ -7,6 +7,7 @@ package main
 import (
 	"log"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,8 +56,10 @@ func compatState() (bool, string) {
 
 // sinkInfo is one sink of `pactl list sinks`: index, name, the master it
 // plays on and the plugin revision (filter sinks only; "" for plugins from
-// before revisions) and the module that owns it.
-type sinkInfo struct{ idx, name, master, module, rev string }
+// before revisions), the module that owns it and the plugin's label.
+type sinkInfo struct{ idx, name, master, module, rev, label string }
+
+var rePluginLabel = regexp.MustCompile(`^\s+device\.ladspa\.label = "([^"]*)"`)
 
 var rePluginRev = regexp.MustCompile(`^\s+device\.ladspa\.name = ".*, revision ([0-9a-f]+)"`)
 
@@ -83,6 +86,8 @@ func parseSinks(out string) []sinkInfo {
 			c.master = m[1]
 		} else if m := rePluginRev.FindStringSubmatch(l); m != nil {
 			c.rev = m[1]
+		} else if m := rePluginLabel.FindStringSubmatch(l); m != nil {
+			c.label = m[1]
 		}
 	}
 	return res
@@ -166,19 +171,28 @@ var (
 	pausedEq = map[string]bool{} // equalizers left out after a stall, guarded by routeMu
 )
 
-// releaseFrom moves the streams playing through the given equalizer
-// sinks to the output each plays on.
-func releaseFrom(sk []sinkInfo, ins []input, names []string) {
-	want := map[string]bool{}
-	for _, n := range names {
-		want[n] = true
-	}
-	to := map[string]string{} // equalizer sink index -> its output
+// releaseTargets: equalizer sink index -> an output that exists.
+func releaseTargets(sk []sinkInfo, names []string, phone func() string) map[string]string {
+	to := map[string]string{}
 	for _, s := range sk {
-		if want[s.name] && s.master != "" {
-			to[s.idx] = s.master
+		if !slices.Contains(names, s.name) || s.master == "" {
+			continue
+		}
+		dst := s.master
+		if _, ok := findSink(sk, dst); !ok {
+			dst = phone()
+		}
+		if dst != "" {
+			to[s.idx] = dst
 		}
 	}
+	return to
+}
+
+// releaseFrom moves the streams playing through the given equalizer
+// sinks to the output each plays on, or to the phone's when that is gone.
+func releaseFrom(sk []sinkInfo, ins []input, names []string) {
+	to := releaseTargets(sk, names, phoneOutput)
 	for _, in := range ins {
 		if dst, ok := to[in.sink]; ok && !isEqStream(in) {
 			if _, err := pactl("move-sink-input", in.id, dst); err != nil {
@@ -198,19 +212,19 @@ func watchdog() {
 	if !gate.on {
 		return
 	}
-	out, err := pactl("list", "sinks")
-	if err != nil {
+	sk, ins, ok := soundState()
+	if !ok {
 		return
 	}
-	sk := parseSinks(out)
-	ins := inputs()
-	bad := stalls.see(stalledEqs(sk, ins), time.Now())
+	bad := stalls.see(stalledEqs(sk, ins), looks.clock())
 	if len(bad) == 0 {
 		return
 	}
 	for _, n := range bad {
 		log.Printf("watchdog: the stream of %s is stopped while music plays through it: moving the music back to the output", n)
 		pausedEq[n] = true
+		publishPaused()
+		go checkOutput()
 	}
 	releaseFrom(sk, ins, bad)
 }

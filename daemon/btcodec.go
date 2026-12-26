@@ -77,8 +77,8 @@ var btc struct {
 	bluezErr string
 }
 
-// btLive is what State reports about the connected A2DP device (the first
-// one if there are several).
+// btLive is what State reports about the connected A2DP device (the one in
+// use if there are several).
 var btLive struct {
 	sync.Mutex
 	st *btDeviceState
@@ -170,6 +170,7 @@ type btDevice struct {
 	Forget    bool     `json:"forget,omitempty"`    // BlueZ may still open a level it must not (see btforget.go)
 	Rule      int      `json:"rule,omitempty"`      // the btRule its results were judged by
 	OldProven []string `json:"oldProven,omitempty"` // levels that passed an older, shorter trial
+	Excused   string   `json:"excused,omitempty"`   // a level that failed when Standard did not start either, until it plays again
 	Fast      string   `json:"fast,omitempty"`      // its radio has the 3 Mbit/s mode: yes or no, "" unknown
 }
 
@@ -193,6 +194,15 @@ func wantLevel(key, level string, now time.Time) {
 	delete(wanted.m, key)
 	if level != "" {
 		wanted.m[key] = wantedLevel{level, now}
+	}
+}
+
+// keepWanted: it could not be done yet, its time begins anew.
+func keepWanted(key string, w wantedLevel, now time.Time) {
+	wanted.Lock()
+	defer wanted.Unlock()
+	if wanted.m[key] == w {
+		wanted.m[key] = wantedLevel{w.level, now}
 	}
 }
 
@@ -229,7 +239,7 @@ func a2dpCards() []btCard {
 // btCards returns those and the names of all Bluetooth cards, nil if the
 // sound service did not answer.
 func btCards() (cards []btCard, all map[string]bool) {
-	out, err := pactl("list", "cards")
+	out, err := looks.list("cards")
 	if err != nil {
 		return nil, nil
 	}
@@ -605,6 +615,13 @@ func checkBtCodec() {
 	var live *btDeviceState
 	present := map[string]bool{}
 	cards, all := btCards()
+	mu.Lock()
+	inUse := outs.active
+	mu.Unlock()
+	// the one in use first: that is the one State shows
+	if i := slices.IndexFunc(cards, func(c btCard) bool { return cardAddr(c.name) == inUse }); i > 0 {
+		cards[0], cards[i] = cards[i], cards[0]
+	}
 	for _, card := range cards {
 		present[card.name] = true
 		since, ok := btc.seen[card.name]
@@ -635,6 +652,7 @@ func checkBtCodec() {
 		deviceNames.add(card.desc, c.match, c.name)
 		if c.name != "" && c.rec.Name != c.name {
 			saveBtDevice(c.key, func(d *btDevice) { d.Name = c.name })
+			outputChanged()
 		}
 		if f := radioFast(c.key); f != "" && c.rec.Fast != f {
 			saveBtDevice(c.key, func(d *btDevice) { d.Fast = f })
@@ -659,7 +677,7 @@ func checkBtCodec() {
 				btc.seen[card.name] = time.Now()
 				continue
 			}
-			if maybeCall() {
+			if inCall() {
 				lookAgain(autoLater)
 				continue
 			}
@@ -684,7 +702,7 @@ func checkBtCodec() {
 				done: btc.auto[card.name] || btc.corrected[card.name], recovering: recovering(c.key)}
 			to, now := look.next()
 			if now {
-				look.call = maybeCall()
+				look.call = inCall()
 				if to, now = look.next(); !now {
 					lookAgain(autoLater)
 				}
@@ -723,6 +741,11 @@ func checkBtCodec() {
 			log.Printf("bluetooth music: %s cannot use %s", card.name, w.level)
 			saveBtDevice(c.key, func(d *btDevice) { d.Codec = "" })
 			levelDone(c.key, w)
+			continue
+		}
+		if inCall() {
+			keepWanted(c.key, w, time.Now())
+			lookAgain(autoLater)
 			continue
 		}
 		btc.auto[card.name] = true
@@ -777,7 +800,7 @@ func newBtCard(card btCard) {
 		if to == "" && needsTrial(rec, have) && !btc.auto[card.name] {
 			to = choiceLevel(have, rec, nil)
 		}
-		if to != "" && maybeCall() {
+		if to != "" && inCall() {
 			to = "" // the regular look takes care of it
 		}
 		if to != "" {

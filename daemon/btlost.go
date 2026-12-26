@@ -115,7 +115,7 @@ func checkLost() {
 	}
 	routeMu.Lock() // not during a switch
 	defer routeMu.Unlock()
-	sinksOut, err := pactl("list", "sinks")
+	sinksOut, err := looks.list("sinks")
 	if err != nil {
 		return
 	}
@@ -123,7 +123,7 @@ func checkLost() {
 	ins := inputs()
 	ids := stranded(sinksOut, ins, "bta2dp")
 	if len(ids) > 0 {
-		mods, err := pactl("list", "modules")
+		mods, err := looks.list("modules")
 		if err != nil {
 			return
 		}
@@ -149,6 +149,8 @@ func checkLost() {
 		log.Printf("the Bluetooth output is gone: moving stream %s to %s", id, out)
 		if _, err := pactl("move-sink-input", id, out); err != nil {
 			log.Printf("move %s to %s: %v", id, out, err)
+		} else {
+			displaced[id] = "" // back when there is a Bluetooth output again
 		}
 	}
 }

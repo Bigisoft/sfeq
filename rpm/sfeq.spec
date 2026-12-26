@@ -43,6 +43,7 @@ install -D -m 755 %{_sourcedir}/sfeq.so %{buildroot}/usr/lib64/ladspa/sfeq-%{plu
 ln -s sfeq-%{pluginrev}.so %{buildroot}/usr/lib64/ladspa/sfeq.so
 install -D -m 755 %{_sourcedir}/sfeq-session %{buildroot}/usr/libexec/sfeq/sfeq-session
 install -D -m 644 %{_sourcedir}/sfeq.service %{buildroot}/usr/lib/systemd/user/sfeq.service
+install -D -m 644 %{_sourcedir}/sfeq-restart-sound.service %{buildroot}/usr/lib/systemd/user/sfeq-restart-sound.service
 install -D -m 755 %{_sourcedir}/sfeq-bt-forget %{buildroot}/usr/libexec/sfeq/sfeq-bt-forget
 install -D -m 644 %{_sourcedir}/sfeq-bt-forget.path %{buildroot}/usr/lib/systemd/system/sfeq-bt-forget.path
 install -D -m 644 %{_sourcedir}/sfeq-bt-forget.service %{buildroot}/usr/lib/systemd/system/sfeq-bt-forget.service
@@ -50,7 +51,8 @@ install -D -m 644 %{_sourcedir}/sfeq-tmpfiles.conf %{buildroot}/usr/lib/tmpfiles
 install -D -m 644 %{_sourcedir}/zz-sfeq.pa %{buildroot}/etc/pulse/default_sailfish.pa.d/zz-sfeq.pa
 install -D -m 644 %{_sourcedir}/sfeq-policy.conf %{buildroot}/etc/pulse/xpolicy.conf.d/sfeq.conf
 install -D -m 644 %{_sourcedir}/zz-sfeq-voip.conf %{buildroot}/etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf
-install -D -m 644 %{_sourcedir}/bluez5_discover_custom.pa %{buildroot}/etc/pulse/bluez5_discover_custom.pa
+# leads nowhere until HD voice is switched on: then the phone's own line is used
+ln -s /var/lib/sfeq/bluez5-hdvoice.pa %{buildroot}/etc/pulse/bluez5_discover_custom.pa
 install -D -m 644 %{_sourcedir}/bt-quirks.conf %{buildroot}/usr/share/sfeq/bt-quirks.conf
 install -D -m 644 %{_sourcedir}/CallMusicSlider.qml %{buildroot}/usr/share/sfeq/topmenu/CallMusicSlider.qml
 install -D -m 644 %{_sourcedir}/sfeq.json %{buildroot}/usr/share/jolla-settings/entries/sfeq.json
@@ -101,7 +103,13 @@ if [ ! -e /var/lib/sfeq/bt-forget-added ]; then
     fi
     systemctl start sfeq-bt-forget.path >/dev/null 2>&1 || :
 else
-    systemctl try-restart sfeq-bt-forget.path >/dev/null 2>&1 || :
+    # one that failed is not started by try-restart; one that is off stays off
+    if systemctl -q is-failed sfeq-bt-forget.path 2>/dev/null; then
+        systemctl reset-failed sfeq-bt-forget.path sfeq-bt-forget.service >/dev/null 2>&1 || :
+        systemctl start sfeq-bt-forget.path >/dev/null 2>&1 || :
+    else
+        systemctl try-restart sfeq-bt-forget.path >/dev/null 2>&1 || :
+    fi
 fi
 # daily update check: enabled for every user, started in the running session
 # (it also takes away an update notice right after the update is installed)
@@ -170,10 +178,10 @@ exit 0
 systemctl daemon-reload >/dev/null 2>&1 || :
 # erase: no Bluetooth HD voice at the next start of the sound service (the
 # running one keeps its setting until the phone restarts). The app-call
-# routing and this package's bluez5_discover_custom.pa are package files
+# routing and the link bluez5_discover_custom.pa are package files
 # and are already gone.
 if [ "$1" -eq 0 ]; then
-    rm -f /home/*/.config/sfeq/hdvoice /home/*/.cache/sfeq/service.log
+    rm -f /var/lib/sfeq/bluez5-hdvoice.pa /home/*/.config/sfeq/hdvoice /home/*/.cache/sfeq/service.log
     echo "$(date +%%s) - /etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf" >> /run/sfeq/replaced 2>/dev/null || :
 fi
 exit 0
@@ -197,11 +205,11 @@ exit 0
 /usr/lib64/ladspa/sfeq.so
 /usr/lib64/ladspa/sfeq-%{pluginrev}.so
 /usr/lib/systemd/user/sfeq.service
+/usr/lib/systemd/user/sfeq-restart-sound.service
 /etc/pulse/default_sailfish.pa.d/zz-sfeq.pa
 /etc/pulse/xpolicy.conf.d/sfeq.conf
 /etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf
-# plain %%config: fixed versions replace it on update
-%config /etc/pulse/bluez5_discover_custom.pa
+/etc/pulse/bluez5_discover_custom.pa
 /usr/share/sfeq
 /usr/share/applications/sfeq.desktop
 /usr/share/jolla-settings/entries/sfeq.json
