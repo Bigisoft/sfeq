@@ -35,6 +35,8 @@ Sailfish OS has no equalizer. This adds one for everything you listen to, in Sai
 
 **Updating:** download the newer RPM from the Releases page and tap it; your settings are kept and the new version works right away, no restart needed. If a part of it has to wait for the next restart, the app says which: in its pull-down menu under **About and updates**, or on the **Calls** page.
 
+**Going back to an older version:** 1.6.3 and older know only one sound for everything. They start with the sound of the device in use, and as soon as you change something there the sounds of all other devices are lost.
+
 ## How it works (technical)
 
 Three parts: a LADSPA plugin that processes the audio inside PulseAudio, a small user service that routes streams and stores settings, and a Silica app.
@@ -122,7 +124,7 @@ Sailfish's App Support throws Android music away while an app call runs, so on i
 
 Commands below go in the **Terminal** app (turn on **Settings > Developer tools** first); `devel-su` asks for the developer password you set there. Removing the add-on (see Uninstall) always puts the phone back the way it was.
 
-- **No sound, or only in some apps**: open **Equalizer** and switch it off; sound then plays untouched. If it stays silent, restart the sound with `systemctl --user restart pulseaudio` (as your normal user, no `devel-su`) or restart the phone.
+- **No sound, or only in some apps**: open **Equalizer** and switch it off; sound then plays untouched. If it stays silent, restart the sound, but not during a call: in a terminal, as your normal user (no `devel-su`), with `systemctl --user start sfeq-restart-sound.service`. It restarts the sound service and what depends on it in the right order. Then press play again. Restarting only `pulseaudio` can leave Android apps silent.
 - **The app says the equalizer is not loaded, or that something waits for a restart**: restart the phone once.
 - **Sound distorts**: lower the bass, the enhancer or the preamp, or pick the **Flat** preset.
 - **Bluetooth calls buzz or are silent** (only with **Bluetooth HD voice** on): switch the call to the phone's speaker or earpiece, turn **Bluetooth HD voice** off on the app's **Calls** page and restart the phone.
