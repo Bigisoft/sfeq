@@ -59,9 +59,11 @@ Page {
             TextSwitch {
                 text: "Bluetooth HD voice"
                 description: "Calls on Bluetooth headphones in wideband (16 kHz) instead of 8 kHz, when the headphones support it: clearer voices both ways."
-                             + (eq.hdVoiceRefused ? " This phone's audio chip did not accept it: calls stay at 8 kHz."
+                             + (eq.hdVoiceMissing ? " Not available on this phone."
+                                : eq.hdVoiceRefused ? " This phone's audio chip did not accept it: calls stay at 8 kHz."
                                 : eq.hdVoicePending ? " Restart the phone to apply the change." : "")
                 automaticCheck: false
+                enabled: !eq.hdVoiceMissing || eq.hdVoice // off is always possible
                 checked: eq.hdVoice
                 onClicked: eq.setHdVoice(!eq.hdVoice)
             }

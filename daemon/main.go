@@ -187,8 +187,11 @@ var serviceSince = time.Now()
 func (api) State() (string, *dbus.Error) {
 	// pactl calls before taking mu, so a slow sound service cannot block Set
 	active, msbc := sinkExists(), msbcLoaded()
-	_, err := os.Stat(hdFlag)
-	flag := err == nil
+	hdSince := time.Time{}
+	if fi, err := os.Stat(hdFlag); err == nil {
+		hdSince = fi.ModTime()
+	}
+	flag := !hdSince.IsZero()
 	bt := currentBtDevice()
 	silent, linked := silentDevices()
 	cm, cg := compatState()
@@ -197,6 +200,7 @@ func (api) State() (string, *dbus.Error) {
 	if t := soundServiceStart(); !t.IsZero() {
 		since = t.UnixMilli()
 	}
+	hdPending, hdNone := hdState(msbc, hdSince, soundServiceStart())
 	mu.Lock()
 	defer mu.Unlock()
 	if bt != nil {
@@ -224,6 +228,8 @@ func (api) State() (string, *dbus.Error) {
 		HDVoicePending bool `json:"hdVoicePending"`
 		// HD voice is on but the audio chip refused bt_wbs: stays narrowband
 		HDVoiceRefused bool `json:"hdVoiceRefused"`
+		// HD voice cannot be switched on on this phone
+		HDVoiceMissing bool `json:"hdVoiceMissing"`
 		// no usable output on this device: the equalizer cannot work here
 		Unsupported bool `json:"unsupported"`
 		// nothing could be loaded into the running sound service: restart the phone
@@ -253,7 +259,7 @@ func (api) State() (string, *dbus.Error) {
 		ServiceSince int64 `json:"serviceSince"`
 		// a restart of the sound is advised (soundrun.go)
 		SoundAdvice bool `json:"soundAdvice"`
-	}{top, outs.active, states, active, kind == outSpeaker, isBtKey(kind), msbc != flag, cur.HDVoice && !flag && !msbc && hdRefused.Load(), unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules, since, serviceSince.UnixMilli(), soundCalls.advised()}
+	}{top, outs.active, states, active, kind == outSpeaker, isBtKey(kind), hdPending, cur.HDVoice && !flag && !msbc && hdRefused.Load(), hdNone, unsupported.Load(), needsRestart.Load(), appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules, since, serviceSince.UnixMilli(), soundCalls.advised()}
 	b, _ := json.Marshal(st)
 	return string(b), nil
 }

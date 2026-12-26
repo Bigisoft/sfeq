@@ -33,6 +33,7 @@ ApplicationWindow {
     property bool hdVoice: false
     property bool hdVoicePending: false
     property bool hdVoiceRefused: false
+    property bool hdVoiceMissing: false
     // the settings were read from the service: only then may they be sent
     property bool settingsOk: false
     property bool appCall: false
@@ -208,6 +209,7 @@ ApplicationWindow {
             hdVoice = s.hdVoice === true
             hdVoicePending = s.hdVoicePending === true
             hdVoiceRefused = s.hdVoiceRefused === true
+            hdVoiceMissing = s.hdVoiceMissing === true
             appCall = s.appCall === true
             if (typeof s.callMusicLevel === "number")
                 callMusicLevel = s.callMusicLevel
@@ -237,6 +239,7 @@ ApplicationWindow {
             onBluetooth = s.bluetooth === true
             hdVoicePending = s.hdVoicePending === true
             hdVoiceRefused = s.hdVoiceRefused === true
+            hdVoiceMissing = s.hdVoiceMissing === true
             appCall = s.appCall === true
             btDev = s.btDevice || null
             btSilent = s.btSilent || []

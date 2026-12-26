@@ -885,6 +885,11 @@ def test_calls_page():
     a.service(appCall=False, hdVoicePending=True)
     assert not s.isVisible()
     assert a.with_prop("text", "Bluetooth HD voice").property("description").endswith(" Restart the phone to apply the change.")
+    a.service(hdVoice=True, hdVoicePending=False, hdVoiceMissing=True)
+    hd = a.with_prop("text", "Bluetooth HD voice")
+    assert hd.property("description").endswith(" Not available on this phone.") and hd.property("enabled")
+    a.js("hdVoice = false")
+    assert not hd.property("enabled")
     a.clean()
 
 

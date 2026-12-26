@@ -1,5 +1,5 @@
 [Unit]
-Description=Forget the last format of a Bluetooth device
+Description=Forget the last format of a Bluetooth device, switch HD voice
 # requests come seldom; never spin
 StartLimitIntervalSec=60
 StartLimitBurst=20
@@ -8,11 +8,12 @@ StartLimitBurst=20
 Type=oneshot
 ExecStart=/usr/libexec/sfeq/sfeq-bt-forget
 TimeoutStartSec=60
-# root only for the files BlueZ owns: nothing else is writable or needed
+# root only for the files BlueZ owns and the HD voice file: nothing else is
+# writable or needed
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=-/var/lib/bluetooth /run/sfeq
+ReadWritePaths=-/var/lib/bluetooth -/var/lib/sfeq /run/sfeq
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

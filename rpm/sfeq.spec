@@ -51,7 +51,8 @@ install -D -m 644 %{_sourcedir}/sfeq-tmpfiles.conf %{buildroot}/usr/lib/tmpfiles
 install -D -m 644 %{_sourcedir}/zz-sfeq.pa %{buildroot}/etc/pulse/default_sailfish.pa.d/zz-sfeq.pa
 install -D -m 644 %{_sourcedir}/sfeq-policy.conf %{buildroot}/etc/pulse/xpolicy.conf.d/sfeq.conf
 install -D -m 644 %{_sourcedir}/zz-sfeq-voip.conf %{buildroot}/etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf
-install -D -m 644 %{_sourcedir}/bluez5_discover_custom.pa %{buildroot}/etc/pulse/bluez5_discover_custom.pa
+# leads nowhere until HD voice is switched on: then the phone's own line is used
+ln -s /var/lib/sfeq/bluez5-hdvoice.pa %{buildroot}/etc/pulse/bluez5_discover_custom.pa
 install -D -m 644 %{_sourcedir}/bt-quirks.conf %{buildroot}/usr/share/sfeq/bt-quirks.conf
 install -D -m 644 %{_sourcedir}/CallMusicSlider.qml %{buildroot}/usr/share/sfeq/topmenu/CallMusicSlider.qml
 install -D -m 644 %{_sourcedir}/sfeq.json %{buildroot}/usr/share/jolla-settings/entries/sfeq.json
@@ -171,10 +172,10 @@ exit 0
 systemctl daemon-reload >/dev/null 2>&1 || :
 # erase: no Bluetooth HD voice at the next start of the sound service (the
 # running one keeps its setting until the phone restarts). The app-call
-# routing and this package's bluez5_discover_custom.pa are package files
+# routing and the link bluez5_discover_custom.pa are package files
 # and are already gone.
 if [ "$1" -eq 0 ]; then
-    rm -f /home/*/.config/sfeq/hdvoice /home/*/.cache/sfeq/service.log
+    rm -f /var/lib/sfeq/bluez5-hdvoice.pa /home/*/.config/sfeq/hdvoice /home/*/.cache/sfeq/service.log
     echo "$(date +%%s) - /etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf" >> /run/sfeq/replaced 2>/dev/null || :
 fi
 exit 0
@@ -202,8 +203,7 @@ exit 0
 /etc/pulse/default_sailfish.pa.d/zz-sfeq.pa
 /etc/pulse/xpolicy.conf.d/sfeq.conf
 /etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf
-# plain %%config: fixed versions replace it on update
-%config /etc/pulse/bluez5_discover_custom.pa
+/etc/pulse/bluez5_discover_custom.pa
 /usr/share/sfeq
 /usr/share/applications/sfeq.desktop
 /usr/share/jolla-settings/entries/sfeq.json
