@@ -81,6 +81,9 @@ func (r *trialRun) see(v trialView, seconds, step int, kbps int64) *trialRun {
 	return r
 }
 
+// hang: a look got no answer from the sound service.
+func (r *trialRun) hang() *trialRun { r.tr.hung = true; return r }
+
 func TestTrial(t *testing.T) {
 	playing, silent := btScene("a2dp_sink", "RUNNING", true), btScene("a2dp_sink", "SUSPENDED", true)
 	quiet, off, call := btScene("a2dp_sink", "SUSPENDED", false), btScene("off", "", false), btScene("handsfree_head_unit", "", false)
@@ -122,6 +125,8 @@ func TestTrial(t *testing.T) {
 		{"on its way out: the music channel ends first", on().see(quiet, 40, 2, 0).see(hung, 2, 2, 0).see(off, 2, 2, 0), trialEnded},
 		{"another Bluetooth output took over", on().see(quiet, 10, 2, 0).see(unused, 2, 2, 0), trialEnded},
 		{"no answer to the pause, then the connection times out", on().see(playing, 40, 2, 552).see(idle, 16, 2, 0).see(timeout, 2, 2, 0), trialFailed},
+		{"the sound service hung since the last look, then the connection timed out", on().see(playing, 126, 2, 552).hang().see(timeout, 20, 20, 0), trialFailed},
+		{"it hung for a moment, but the music went on", on().see(playing, 40, 2, 552).hang().see(playing, 4, 2, 552).see(timeout, 2, 2, 0), trialEnded},
 		{"out of range long after the music", on().see(playing, 40, 2, 552).see(idle, 60, 2, 0).see(timeout, 2, 2, 0), trialEnded},
 		{"out of range in the middle of the music", on().see(playing, 40, 2, 552).see(timeout, 2, 2, 0), trialEnded},
 		{"a call is no failure", on().see(call, 60, 2, 0).see(quiet, 2, 2, 0), trialOpen},

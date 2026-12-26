@@ -73,8 +73,9 @@ func (f *forgetter) step(l btLink, now time.Time) forgetNews {
 	req, res := filepath.Join(f.requests, name), filepath.Join(f.results, name)
 	a := f.asked[l.addr]
 	if a.open {
+		t := answerTime(res) // first: the text is never older than it
 		b, err := os.ReadFile(res)
-		if t := answerTime(res); err == nil && !t.Equal(a.answers) {
+		if err == nil && !t.Equal(a.answers) {
 			a.open = false
 			f.asked[l.addr] = a
 			switch strings.TrimSpace(string(b)) {

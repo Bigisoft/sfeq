@@ -144,6 +144,7 @@ type btTrial struct {
 	proven           bool      // the level passed a trial before
 	flows            bool      // at the last look the data went out as it should
 	sounded          bool      // it played long enough; only the pause is missing
+	hung             bool      // the sound service gave no answer since the last look
 	idle             time.Time // since when its transport is idle after that
 	rest             time.Time // since when no player plays
 	adapter          int       // the number of its Bluetooth adapter, -1 unknown
@@ -162,6 +163,8 @@ func newTrial(key, name, level string, switched bool, now time.Time) *btTrial {
 
 // see takes one look into account.
 func (t *btTrial) see(v trialView, now time.Time) trialResult {
+	hung := t.hung
+	t.hung = false
 	gap, before := now.Sub(t.last), t.before
 	since, flowed := t.last, t.flows
 	t.last, t.before, t.kbps, t.flows = now, v, -1, false
@@ -183,8 +186,11 @@ func (t *btTrial) see(v trialView, now time.Time) trialResult {
 			t.why = "the device dropped the connection or its music mode"
 			return trialFailed
 		}
-		if v.lost && !t.proven && t.flowed > 0 && !t.rest.IsZero() && now.Sub(t.rest) < trialRest {
-			t.why = "the device did not answer any more when the music paused"
+		// a device that does not answer a pause may block the sound service
+		// before anybody sees the pause
+		paused := !t.rest.IsZero() && now.Sub(t.rest) < trialRest
+		if v.lost && !t.proven && t.flowed > 0 && (paused || hung) {
+			t.why = "the device did not answer any more"
 			return trialFailed
 		}
 		return trialEnded
@@ -440,18 +446,19 @@ func checkBtTrials() {
 	if len(btc.trials) == 0 {
 		return
 	}
-	cardsOut, err := pactl("list", "cards")
-	if err != nil {
-		return // the sound service is busy or gone: no verdict
+	var out [3]string
+	for i, what := range []string{"cards", "sinks", "sink-inputs"} {
+		var err error
+		if out[i], err = pactl("list", what); err != nil {
+			// the sound service is busy or gone: no verdict, look again
+			for _, t := range btc.trials {
+				t.hung = true
+			}
+			trialWake.Store(true)
+			return
+		}
 	}
-	sinksOut, err := pactl("list", "sinks")
-	if err != nil {
-		return
-	}
-	insOut, err := pactl("list", "sink-inputs")
-	if err != nil {
-		return
-	}
+	cardsOut, sinksOut, insOut := out[0], out[1], out[2]
 	cards, ins, now, plays := parseCards(cardsOut), parseInputs(insOut), time.Now(), false
 	for card, t := range btc.trials {
 		v := viewBtCard(card, cards, sinksOut, ins)
