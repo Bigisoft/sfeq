@@ -758,7 +758,7 @@ func release() {
 	findStalled()
 	releaseStreams()
 	passThrough()
-	guardNow(func() bool { return false })
+	guardNow(false)
 }
 
 // releaseStreams moves every stream that plays through an equalizer to
@@ -879,6 +879,7 @@ func watch() {
 			time.Sleep(5 * time.Second)
 			continue
 		}
+		checkGuard()   // before anything asks for the streams or moves one
 		resetRouting() // a (re)started sound service numbers its streams anew
 		ensureSink()
 		mendRoute()
@@ -891,7 +892,6 @@ func watch() {
 		checkOutput()
 		checkCallMusic()
 		route()
-		checkGuard()     // after route: that tells whether the policy leaves us alone
 		resetHDVoice()   // a (re)started sound service: the audio chip was reset too
 		go applyHDFlag() // probe again if it failed while the sound service was down
 		go checkHDVoice()

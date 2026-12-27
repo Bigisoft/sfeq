@@ -241,14 +241,14 @@ var (
 	guardAgain atomic.Bool // the regular look tries again
 	guardPath  = filepath.Join(dir, "guard.json")
 	// replaced in tests
-	checkGuard = func() { go guardNow(func() bool { return !compat.Load() }) }
+	checkGuard = func() { guardNow(true) }
 )
 
-func guardNow(want func() bool) {
+func guardNow(want bool) {
 	guardMu.Lock()
 	defer guardMu.Unlock()
 	guardAgain.Store(false)
-	if s := keepGuard(liveGuardOps(), want()); s != "" && s != guardSaid {
+	if s := keepGuard(liveGuardOps(), want); s != "" && s != guardSaid {
 		guardSaid = s
 		log.Printf("guard: %s", s)
 	}
