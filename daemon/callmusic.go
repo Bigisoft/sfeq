@@ -46,6 +46,9 @@ func callDuck(s settings) float32 {
 
 // checkCallMusic runs after every stream change.
 func checkCallMusic() {
+	if limited.Load() {
+		return
+	}
 	out, err := looks.list("sink-inputs")
 	if err != nil {
 		return // as before, until it can be told
@@ -57,7 +60,9 @@ func checkCallMusic() {
 			break
 		}
 	}
-	setAppCall(call)
+	if setAppCall(call); call && limited.Load() {
+		callEnded() // the module went meanwhile
+	}
 }
 
 // callEnded: the music is not turned down any more.

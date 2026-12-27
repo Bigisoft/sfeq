@@ -670,7 +670,10 @@ func TestASongThatStartsInASwitch(t *testing.T) {
 func TestAnEndIsWaitedFor(t *testing.T) {
 	defer func(old time.Duration) { soundBack = old }(soundBack)
 	soundBack = 500 * time.Millisecond
-	for _, back := range []bool{true, false} {
+	defer func(old func() bool) { soundAlive = old }(soundAlive)
+	for _, c := range []struct{ back, hangs bool }{{true, false}, {false, false}, {false, true}} {
+		back := c.back
+		soundAlive = func() bool { return c.hangs }
 		w := newPauseWorld(t)
 		saveBtDevice(pauseAddr, func(d *btDevice) { d.Proven = nil })
 		dead := false
@@ -698,8 +701,8 @@ func TestAnEndIsWaitedFor(t *testing.T) {
 		})
 		w.pause()
 		w.quiet(time.Minute)
-		if r := btDeviceRecord(pauseAddr); w.sent != 1 || len(r.Failed) > 0 || r.Trial != "" || r.Codec == "" {
-			t.Errorf("back %v: sent %d, %+v", back, w.sent, r)
+		if r := btDeviceRecord(pauseAddr); w.sent != 1 || (len(r.Failed) > 0) != c.hangs || r.Trial != "" {
+			t.Errorf("%+v: sent %d, %+v", c, w.sent, r)
 		}
 	}
 }

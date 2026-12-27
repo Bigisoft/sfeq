@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -56,8 +57,9 @@ type parkOps struct {
 	phone   func() string // the phone's own output
 	// a player had to leave the device's output; nil: nobody wants to know
 	displaced func(id, dev string)
-	music     bool // music goes to this device, also what starts meanwhile
-	idle      bool // only when nothing plays
+	music     bool   // music goes to this device, also what starts meanwhile
+	idle      bool   // only when nothing plays
+	left      func() // some stream may still be on the stand-in
 }
 
 // errPlays: an idle switch was not made, because something plays.
@@ -194,18 +196,26 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 		}
 	}
 	if dst == "" {
-		sweepAgain.Store(true)
+		o.leave()
 		return cerr
 	}
 	for _, id := range park {
 		if _, err := o.pactl("move-sink-input", id, dst); err != nil {
-			sweepAgain.Store(true) // it ended, or it is still on the stand-in
+			o.leave() // it ended, or it is still on the stand-in
 		}
 	}
 	if back && o.music {
 		o.fetch(known, dst)
 	}
 	return cerr
+}
+
+// leave: somebody has to look at the stand-in, soon and later once more.
+func (o parkOps) leave() {
+	sweepAgain.Store(true)
+	if o.left != nil {
+		o.left()
+	}
 }
 
 // fetch moves the songs that started during the switch to the device: the
@@ -340,6 +350,13 @@ func liveParkOps() parkOps {
 		phone:   phoneOutput,
 		// a switch runs with routeMu held
 		displaced: func(id, dev string) { displaced[id] = dev },
+		left: sync.OnceFunc(func() {
+			time.AfterFunc(2*time.Second, func() {
+				routeMu.Lock()
+				defer routeMu.Unlock()
+				clearStandin(lookingParkOps(), false)
+			})
+		}),
 	}
 }
 

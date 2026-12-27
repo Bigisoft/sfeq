@@ -42,6 +42,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -371,6 +373,16 @@ func sameRun(a, b string) bool {
 	return a == b
 }
 
+// soundAlive: the sound service that wrote the file runs.
+var soundAlive = func() bool {
+	pid, err := os.ReadFile(filepath.Join(pulseRuntime(), "pid"))
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join("/proc", strings.TrimSpace(string(pid))))
+	return err == nil
+}
+
 var soundBack = 5 * time.Second // systemd starts an ended sound service after a second
 
 // sameSound: the sound service answers and is the one of run. One that has
@@ -381,7 +393,8 @@ func sameSound(run string) bool {
 			return sameRun(soundRunID(), run)
 		}
 		if !time.Now().Before(end) {
-			return false
+			// it hangs, or it is gone
+			return soundAlive() && sameRun(soundRunID(), run)
 		}
 	}
 }

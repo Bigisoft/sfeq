@@ -97,7 +97,14 @@ type guardOps struct {
 	now      func() time.Time
 	rev      string                     // of the installed module, "": there is none
 	again    func()                     // it may work out in a while
+	gaveUp   func(forGood bool)         // this sound service ended too often or too soon with it
 	ready    func(modules string) error // nil: no stream is without an output; the module only knows those it sees taken off
+}
+
+func (o guardOps) given(forGood bool) {
+	if o.gaveUp != nil {
+		o.gaveUp(forGood)
+	}
 }
 
 // later: say, and try again.
@@ -195,7 +202,8 @@ func keepGuard(o guardOps, want bool) string {
 	next := guardState{Rev: o.rev, Server: sum, Boot: o.boot(), Run: run, Restarts: restarts}
 	st, known := o.read()
 	if known && st.Rev == o.rev && st.Server == sum {
-		if bad, _ := st.givenUp(o.boot()); bad {
+		if bad, forGood := st.givenUp(o.boot()); bad {
+			o.given(forGood)
 			return "not loaded, the sound service ended too often or too soon with it"
 		}
 		if next.Strikes = st.Strikes; !st.Bad && run.Sub(st.Loaded) > guardFine {
@@ -223,6 +231,7 @@ func keepGuard(o guardOps, want bool) string {
 				if err := o.write(st); err != nil {
 					log.Printf("guard: %v", err)
 				}
+				o.given(st.Strikes >= guardStrikes)
 				return "not loaded, the sound service ended too often or too soon with it"
 			}
 		}
@@ -258,7 +267,8 @@ var (
 	guardAgain atomic.Bool // the regular look tries again
 	guardLater atomic.Bool // given up, but only until the phone starts again
 	guardAsked atomic.Bool
-	guardWaits int // tries in a row that did not settle it
+	serving    atomic.Bool // this is the service, not sfeq --diag or --release: only that one loads it
+	guardWaits int         // tries in a row that did not settle it
 	guardPath  = filepath.Join(dir, "guard.json")
 	// replaced in tests
 	checkGuard = func() { guardNow(true) }
@@ -268,6 +278,7 @@ func guardNow(want bool) {
 	guardMu.Lock()
 	defer guardMu.Unlock()
 	guardAgain.Store(false)
+	guardLater.Store(false)
 	if s := keepGuard(liveGuardOps(), want); s != "" && s != guardSaid {
 		guardSaid = s
 		log.Printf("guard: %s", s)
@@ -277,9 +288,6 @@ func guardNow(want bool) {
 		if guardWaits++; there || !guardAgain.Load() {
 			guardWaits = 0
 		}
-		st, _ := liveGuardOps().read()
-		bad, forGood := st.givenUp(liveGuardOps().boot())
-		guardLater.Store(bad && !forGood)
 		setLimited(want && !there && (!guardAgain.Load() || guardWaits >= guardGives))
 	}
 }
@@ -287,7 +295,7 @@ func guardNow(want bool) {
 // guardMissing: a question about the streams was refused. Somebody may have
 // unloaded the module; then it is said.
 func guardMissing() {
-	if !limited.Load() && !guardAgain.Load() && guardAsked.CompareAndSwap(false, true) {
+	if serving.Load() && !limited.Load() && !guardAgain.Load() && guardAsked.CompareAndSwap(false, true) {
 		go func() {
 			defer guardAsked.Store(false)
 			checkGuard()
@@ -341,10 +349,11 @@ func liveGuardOps() guardOps {
 			}
 			return os.Rename(tmp, guardPath)
 		},
-		now:   time.Now,
-		rev:   rev,
-		again: func() { guardAgain.Store(true) },
-		ready: routeWithOutput,
+		now:    time.Now,
+		rev:    rev,
+		again:  func() { guardAgain.Store(true) },
+		gaveUp: func(forGood bool) { guardLater.Store(!forGood) },
+		ready:  routeWithOutput,
 	}
 }
 

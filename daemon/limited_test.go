@@ -168,10 +168,16 @@ func TestLimitedAsLongAsTheModuleIsMissing(t *testing.T) {
 	p.modules = moduleText(9, "module-policy-enforcement")
 	looks.changed(true)
 	told := make(chan bool, 9)
+	defer serving.Store(false)
 	defer func(old func()) { checkGuard = old }(checkGuard)
 	checkGuard = func() { told <- true }
-	if err := musicHasOutput(); err == nil {
-		t.Error("streams without the module")
+	for _, ours := range []bool{false, true} { // not from sfeq --diag
+		if serving.Store(ours); musicHasOutput() == nil {
+			t.Error("streams without the module")
+		}
+		if time.Sleep(20 * time.Millisecond); !ours && len(told) > 0 {
+			t.Error("another program loads it")
+		}
 	}
 	select {
 	case <-told:
@@ -202,6 +208,7 @@ func TestAnAppCallEndsWithTheModule(t *testing.T) {
 	appCall.Store(true)
 	defer func() { appCall.Store(false); appMicNow = appMic{} }()
 	setLimited(true)
+	checkCallMusic() // with what is known from before
 	looks.changed(true)
 	checkCallMusic()
 	if checkAppMic(); appCall.Load() || len(sent) > 0 {

@@ -877,6 +877,7 @@ func watch() {
 			time.Sleep(5 * time.Second)
 			continue
 		}
+		serving.Store(true)
 		checkGuard()   // before anything asks for the streams or moves one
 		resetRouting() // a (re)started sound service numbers its streams anew
 		ensureSink()
@@ -901,6 +902,9 @@ func watch() {
 				l := sc.Text()
 				e := looks.event(l) // at once, also while the routing waits
 				levelNews(l)
+				if limited.Load() && strings.Contains(l, "'new' on module #") {
+					go checkGuard() // it may have been loaded by hand
+				}
 				if soundCalls.event(l); e.when == evNow || strings.Contains(l, " on sink") || strings.Contains(l, " on card") || strings.Contains(l, " on source #") {
 					lines <- e
 				}
