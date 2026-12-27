@@ -181,7 +181,7 @@ func (b *systemBluez) objects() (map[dbus.ObjectPath]map[string]map[string]dbus.
 	defer cancel()
 	var objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant
 	err := b.conn.Object("org.bluez", "/").CallWithContext(ctx,
-		"org.freedesktop.DBus.ObjectManager.GetManagedObjects", 0).Store(&objs)
+		"org.freedesktop.DBus.ObjectManager.GetManagedObjects", dbus.FlagNoAutoStart).Store(&objs)
 	if err != nil {
 		// connect again next time (the bus or BlueZ may have restarted)
 		b.conn.Close()
@@ -189,6 +189,14 @@ func (b *systemBluez) objects() (map[dbus.ObjectPath]map[string]map[string]dbus.
 		return nil, err
 	}
 	return objs, nil
+}
+
+// bluezGone: BlueZ does not run. It is not started by asking it: every call to
+// it says so (FlagNoAutoStart), and the bus answers with one of these.
+func bluezGone(err error) bool {
+	var e dbus.Error
+	return errors.As(err, &e) && (e.Name == "org.freedesktop.DBus.Error.ServiceUnknown" ||
+		e.Name == "org.freedesktop.DBus.Error.NameHasNoOwner")
 }
 
 func variantString(v dbus.Variant) string { s, _ := v.Value().(string); return s }

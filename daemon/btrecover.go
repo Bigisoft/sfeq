@@ -342,7 +342,7 @@ func (b *systemBluez) call(dev dbus.ObjectPath, method string, args ...interface
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	return conn.Object("org.bluez", dev).CallWithContext(ctx, "org.bluez.Device1."+method, 0, args...).Err
+	return conn.Object("org.bluez", dev).CallWithContext(ctx, "org.bluez.Device1."+method, dbus.FlagNoAutoStart, args...).Err
 }
 
 var recovery struct {
