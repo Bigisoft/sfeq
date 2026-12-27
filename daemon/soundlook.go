@@ -77,7 +77,6 @@ type soundLooks struct {
 	since   time.Time // the first of them, they do not wait for ever
 	busy    time.Time // until then a stream that changes counts at once
 	moved   time.Time // the last change of a stream, output, card or route
-	borns   uint64    // the streams that appeared
 	after   func(time.Duration, func())
 	ask     func(what string) (string, error)
 	now     func() time.Time
@@ -185,13 +184,6 @@ func (l *soundLooks) waits() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.later
-}
-
-// births counts the streams that appeared.
-func (l *soundLooks) births() uint64 {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.borns
 }
 
 // still says for how long no stream, output, card or route has changed and
@@ -346,9 +338,6 @@ func (l *soundLooks) event(line string) soundEvent {
 	k := eventKind(line)
 	if k != "" && k != "source-outputs" {
 		l.moved = l.now()
-	}
-	if k == "sink-inputs" && strings.Contains(line, "'new'") {
-		l.borns++
 	}
 	if k == "source-outputs" {
 		if l.mics[eventIndex(line)] = true; strings.Contains(line, "'remove'") {
@@ -579,7 +568,6 @@ func lookAtSound() {
 		watchdog()
 	}
 	checkLost()
-	resumeHeld()
 	if sweep {
 		// the move memory keeps it from moving a stream the policy put back
 		ensureSink()

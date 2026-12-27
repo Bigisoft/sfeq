@@ -209,8 +209,7 @@ func (api) State() (string, *dbus.Error) {
 	defer mu.Unlock()
 	if bt != nil {
 		// as set now, also before the next check
-		w, _ := levelWanted(bt.Addr, time.Now())
-		bt.show(cur.BtDevices[bt.Addr].Codec, w.level)
+		bt.show(cur.BtDevices[bt.Addr].Codec, levelWanted(bt.Addr))
 	}
 	states := outputStates(cur, outs, batteryLevels())
 	for i, o := range states {
@@ -507,11 +506,6 @@ func route() {
 			delete(failedBt, bt)
 		}
 	}
-	for bt := range btHeld {
-		if !present[bt] {
-			delete(btHeld, bt)
-		}
-	}
 	for id, bt := range strayBtEqs(sk, ins) {
 		if _, err := pactl("move-sink-input", id, bt); err != nil {
 			log.Printf("move the equalizer %s back to %s: %v", id, bt, err)
@@ -534,8 +528,8 @@ func route() {
 		if !failedBt[s.name].due(looks.clock()) {
 			continue
 		}
-		if holdBtEq(s.name) {
-			continue
+		if channelStarts(s.name) {
+			continue // its own stream would come in the middle of that
 		}
 		if inCall() { // nothing is changed on the device then
 			sweepAgain.Store(true)
@@ -650,23 +644,19 @@ func btEqName(bt string) string {
 	return btPrefix + d
 }
 
-// btHeld is guarded by routeMu.
-var btHeld = btHold{}
+var channelTimer *time.Timer // guarded by routeMu
 
-// holdBtEq: the device is about to leave its level, load the equalizer
-// after that.
-func holdBtEq(sink string) bool {
-	dev, _, _ := strings.Cut(strings.TrimPrefix(sink, "bluez_sink."), ".")
-	c, _ := readBtCard(btCard{name: "bluez_card." + dev})
-	_, waiting := btHeld[sink]
-	to := choiceLevel(c.have, c.rec, c.rates)
-	leaving := c.leave != "" || to != "" && codecRank(to) > codecRank(c.have)
-	if !btHeld.wait(sink, leaving, time.Now()) {
+// channelStarts: the music channel of the device behind this output is just
+// being set up or started. Then the routing looks again soon.
+func channelStarts(sink string) bool {
+	info, err := bluez.lookup(btKeyOf(sink))
+	if err != nil || info.transport != "pending" {
 		return false
 	}
-	if !waiting {
-		time.AfterFunc(btHoldMax, route)
+	if channelTimer != nil {
+		channelTimer.Stop()
 	}
+	channelTimer = time.AfterFunc(btPending, route)
 	return true
 }
 
@@ -856,15 +846,6 @@ func policyRuleLoaded() bool {
 	return !start.IsZero() && !changedAt(fi).After(start)
 }
 
-func sinkByName(name string) (string, bool) {
-	for i, n := range sinks() {
-		if n == name {
-			return i, true
-		}
-	}
-	return "", false
-}
-
 // watch follows sound service events and re-routes on new or changed
 // streams; it restarts pactl subscribe when the sound service restarts.
 func watch() {
@@ -995,9 +976,6 @@ func followEvents(lines <-chan soundEvent) {
 				checkCallMusic() // first: route() follows a call with the equalizer off
 				route()
 			}
-			if n.route || n.output || n.card {
-				go resumeHeld() // after route: that brings the players back
-			}
 			if n.route || n.card {
 				go checkAppMic() // after checkCallMusic: it follows the app call
 			}
@@ -1046,7 +1024,7 @@ func main() {
 		deviceNames.add(d.Name)
 	}
 	startOwnLog()
-	failOpenTrials()
+	closeTrials()
 	if err := writeSounds(); err != nil {
 		log.Printf("bands: %v", err)
 	}
@@ -1068,7 +1046,6 @@ func main() {
 	go func() {
 		<-sig
 		// never leave a player on the equalizer without the service
-		stopTrials()
 		routeMu.Lock()
 		releaseStreams()
 		dropSlots()
@@ -1082,7 +1059,7 @@ func main() {
 	go runJobs([]*job{
 		newJob(soundLook, lookAtSound),
 		newJob(trialLook, lookAtTrials),
-		newJob(recoverLook, lookAtRecovery),
+		newJob(forgetLook, lookAtForget),
 	}, time.Tick(jobTick))
 	watch()
 }

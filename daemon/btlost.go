@@ -156,15 +156,11 @@ func checkLost() {
 	}
 	if pause {
 		log.Printf("the Bluetooth output is gone: pausing the music")
-		var stopped []string
 		for _, p := range mprisPlaying() {
 			if err := mprisCall(p, "Pause"); err != nil {
 				log.Printf("pause %s: %v", p, err)
-			} else {
-				stopped = append(stopped, p)
 			}
 		}
-		holdMusic(switchedAway(time.Now()), stopped) // it was our switch: the music goes on after it
 	}
 	for _, id := range move {
 		if id == unknownStream {

@@ -83,18 +83,18 @@ func TestDropReason(t *testing.T) {
 	sig := func(path, reason string) *dbus.Signal {
 		return &dbus.Signal{Path: dbus.ObjectPath(path), Name: "org.bluez.Device1.Disconnected", Body: []interface{}{reason, "text"}}
 	}
-	for _, r := range []string{dropLocal, dropTimeout, "org.bluez.Reason.Remote"} {
+	for _, r := range []string{dropTimeout, "org.bluez.Reason.Remote"} {
 		if a, got := dropReason(sig(testDev, r)); a != soundcore || got != r {
 			t.Errorf("%q %q", a, got)
 		}
 	}
-	for _, s := range []*dbus.Signal{nil, sig("/org/bluez/hci0", dropLocal), {Path: testDev, Name: "org.bluez.Device1.Disconnected"}} {
+	for _, s := range []*dbus.Signal{nil, sig("/org/bluez/hci0", dropTimeout), {Path: testDev, Name: "org.bluez.Device1.Disconnected"}} {
 		if a, _ := dropReason(s); a != "" {
 			t.Errorf("%+v", s)
 		}
 	}
-	b := systemBluez{drops: map[string]btDrop{soundcore: {dropLocal, time.Unix(1000, 0)}}}
-	if b.dropped(soundcore, time.Unix(999, 0)) != dropLocal || b.dropped(soundcore, time.Unix(1001, 0)) != "" || b.dropped(earbuds, time.Time{}) != "" {
+	b := systemBluez{drops: map[string]btDrop{soundcore: {dropTimeout, time.Unix(1000, 0)}}}
+	if b.dropped(soundcore, time.Unix(999, 0)) != dropTimeout || b.dropped(soundcore, time.Unix(1001, 0)) != "" || b.dropped(earbuds, time.Time{}) != "" {
 		t.Error("only this device, and only since then")
 	}
 }

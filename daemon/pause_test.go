@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,7 +17,8 @@ type stubBluez struct{ info func() btDeviceInfo }
 
 func (s stubBluez) lookup(string) (btDeviceInfo, error) { return s.info(), nil }
 
-// pauseWorld is a device at Standard for which High is chosen and proven.
+// pauseWorld is a device at Standard for which the user tapped High, which is
+// proven.
 type pauseWorld struct {
 	sync.Mutex
 	t         *testing.T
@@ -24,10 +27,15 @@ type pauseWorld struct {
 	group     string // of the stream that plays, "": it is paused
 	starts    bool   // it goes on in the last moment before a switch
 	refuse    bool
+	sent      int // how often a switch was asked for
 	at        time.Time
 	switches  []string
-	asked     int // for the streams
-	suspended []string
+	asked     int    // for the streams
+	begins    string // the channel's state when it is looked at right before a switch
+	looked    int    // at the channel
+	run       string // soundRunID
+	ends      bool   // the sound service ends in the switch
+	hangs     bool   // the switch gets no answer and does not come through
 }
 
 const (
@@ -46,17 +54,24 @@ func newPauseWorld(t *testing.T) *pauseWorld {
 		w.Lock()
 		defer w.Unlock()
 		s, _ := parseSBC([]byte{0xff, 0xff, 2, 53})
-		return btDeviceInfo{Name: "Test Buds", Alias: "Test Buds", adapter: -1, caps: []sbcInfo{s}, transport: w.transport}
+		state := w.transport
+		if w.looked++; w.looked > 1 && w.begins != "" {
+			state = w.begins
+		}
+		return btDeviceInfo{Name: "Test Buds", Alias: "Test Buds", adapter: -1, caps: []sbcInfo{s}, transport: state}
 	}}
+	oldRun, oldSettle := soundRunID, btSettle
+	soundRunID, btSettle = func() string { w.Lock(); defer w.Unlock(); return w.run }, 10*time.Millisecond
 	looks.reset(func() time.Time { w.Lock(); defer w.Unlock(); return w.at })
 	w.event("Event 'new' on card #1")
 	btc.Lock()
 	btc.seen = map[string]time.Time{pauseCard: time.Now().Add(-time.Minute)}
-	btc.auto, btc.autoRuns, btc.corrected, btc.switched, btc.trials, btc.judged = nil, nil, nil, nil, nil, nil
+	btc.switched, btc.trials, btc.judged = map[string]string{}, nil, nil
 	btc.Unlock()
 	saveBtDevice(pauseAddr, func(d *btDevice) { *d = btDevice{Codec: "sbc_xq_453", Proven: []string{"sbc_xq_453"}, Told: true} })
+	wantLevel(pauseAddr, "sbc_xq_453")
 	t.Cleanup(func() {
-		bluez, checkLater = old, oldLater
+		bluez, checkLater, soundRunID, btSettle = old, oldLater, oldRun, oldSettle
 		looks.reset(time.Now)
 		levelWaits.Store(false)
 		levelTimer.Lock()
@@ -64,13 +79,12 @@ func newPauseWorld(t *testing.T) *pauseWorld {
 			levelTimer.t.Stop()
 		}
 		levelTimer.Unlock()
-		stopRecover(pauseAddr)
 		liveBluez.connected(pauseAddr, false, time.Now())
 		btc.Lock()
-		btc.seen, btc.auto, btc.autoRuns, btc.corrected, btc.switched, btc.trials, btc.judged = nil, nil, nil, nil, nil, nil, nil
+		btc.seen, btc.switched, btc.trials, btc.judged = nil, nil, nil, nil
 		btc.Unlock()
 		trialActive.Store(false)
-		wantLevel(pauseAddr, "", time.Now())
+		wantLevel(pauseAddr, "")
 		mu.Lock()
 		delete(cur.BtDevices, pauseAddr)
 		mu.Unlock()
@@ -81,6 +95,9 @@ func newPauseWorld(t *testing.T) *pauseWorld {
 	return w
 }
 
+// sink is the number of the device's output, a new one after a switch.
+func (w *pauseWorld) sink() string { return strconv.Itoa(4 + 10*len(w.switches)) }
+
 func (w *pauseWorld) pactl(a ...string) (string, error) {
 	w.Lock()
 	defer w.Unlock()
@@ -88,7 +105,7 @@ func (w *pauseWorld) pactl(a ...string) (string, error) {
 	case s == "list cards":
 		return "Card #1\n\tName: " + pauseCard + "\n\tProfiles:\n\t\ta2dp_sink: x\n\tActive Profile: a2dp_sink\n", nil
 	case s == "list sinks":
-		return strings.Replace(btRouteSinks, "PROFILE", "a2dp_sink", 1) + "Sink #9\n\tName: " + standinSink + "\n\tOwner Module: 42\n", nil
+		return strings.Replace(strings.Replace(btRouteSinks, "PROFILE", "a2dp_sink", 1), "Sink #4", "Sink #"+w.sink(), 1) + "Sink #9\n\tName: " + standinSink + "\n\tOwner Module: 42\n", nil
 	case s == "list sink-inputs":
 		w.asked++
 		corked, group := "no", w.group
@@ -98,19 +115,25 @@ func (w *pauseWorld) pactl(a ...string) (string, error) {
 		if group == "" {
 			corked, group = "yes", "player"
 		}
-		return "Sink Input #6\n\tSink: 4\n\tCorked: " + corked + "\n\tProperties:\n\t\tpolicy.group = \"" + group + "\"\n", nil
+		return "Sink Input #6\n\tSink: " + w.sink() + "\n\tCorked: " + corked + "\n\tProperties:\n\t\tpolicy.group = \"" + group + "\"\n", nil
 	case s == "list modules":
 		return "\t\tpolicy.sink_route.target = \"bta2dp\"\n", nil
 	case strings.Contains(s, "switch-codec"):
+		w.sent++
+		if w.ends {
+			w.run = "another"
+			return "", errors.New("connection lost")
+		}
 		if w.refuse {
 			return "", errors.New("refused")
+		}
+		if w.hangs {
+			return "", context.DeadlineExceeded
 		}
 		w.have = strings.Trim(a[len(a)-1], `"`)
 		w.switches = append(w.switches, w.have)
 	case strings.HasSuffix(s, "get-codec"):
 		return `"` + w.have + "\"\n", nil
-	case a[0] == "suspend-sink":
-		w.suspended = append(w.suspended, a[2])
 	}
 	return "", nil
 }
@@ -121,7 +144,7 @@ func (w *pauseWorld) event(l string) { looks.event(l) }
 func (w *pauseWorld) quiet(d time.Duration) {
 	w.Lock()
 	w.at = w.at.Add(d)
-	w.asked = 0
+	w.asked, w.looked = 0, 0
 	w.Unlock()
 	looks.news() // the regular look
 	checkBtCodec()
@@ -135,7 +158,11 @@ func (w *pauseWorld) want(what, later string, switches ...string) {
 	if !slices.Equal(got, switches) {
 		w.t.Errorf("%s: switched to %v, want %v", what, got, switches)
 	}
-	if st := currentBtDevice(); len(switches) == 0 && (st == nil || st.Later != later) {
+	st := currentBtDevice()
+	if st != nil {
+		st.show(btDeviceRecord(pauseAddr).Codec, levelWanted(pauseAddr))
+	}
+	if len(switches) == 0 && (st == nil || st.Later != later) {
 		w.t.Errorf("%s: the app is told %+v, want later %q", what, st, later)
 	}
 	if levelWaits.Load() != (later != "") {
@@ -150,7 +177,7 @@ func (w *pauseWorld) pause() {
 	w.event("Event 'change' on sink-input #6")
 }
 
-func TestUpWaitsForAPause(t *testing.T) {
+func TestASwitchWaitsForAPause(t *testing.T) {
 	w := newPauseWorld(t)
 	w.quiet(time.Hour)
 	w.want("it plays without a pause", "sbc_xq_453")
@@ -174,9 +201,6 @@ func TestUpWaitsForAPause(t *testing.T) {
 	w.want("not long enough", "sbc_xq_453")
 	w.quiet(time.Second)
 	w.want("a pause", "", "sbc_xq_453")
-	if !slices.Equal(w.suspended, []string{"1", "0"}) {
-		t.Errorf("the stand-in: %v", w.suspended)
-	}
 	w.quiet(time.Hour)
 	w.want("once", "", "sbc_xq_453")
 }
@@ -207,7 +231,7 @@ func TestThePauseIsSeenWhenTheSoundSleeps(t *testing.T) {
 	w.want("a pause", "", "sbc_xq_453")
 }
 
-func TestUpNotRightAfterConnecting(t *testing.T) {
+func TestNoSwitchRightAfterConnecting(t *testing.T) {
 	w := newPauseWorld(t)
 	w.pause()
 	liveBluez.connected(pauseAddr, true, time.Now().Add(-btCalm/2))
@@ -218,7 +242,7 @@ func TestUpNotRightAfterConnecting(t *testing.T) {
 	w.want("connected for long enough", "", "sbc_xq_453")
 }
 
-func TestUpNotWhileTheChannelIsBusy(t *testing.T) {
+func TestNoSwitchWhileTheChannelIsBusy(t *testing.T) {
 	for _, state := range []string{"pending", "active"} {
 		w := newPauseWorld(t)
 		w.pause()
@@ -238,9 +262,6 @@ func TestPlayPressedInTheLastMoment(t *testing.T) {
 	w.Unlock()
 	w.quiet(btPause)
 	w.want("it started", "sbc_xq_453")
-	if btc.auto[pauseCard] || !btc.autoRuns[pauseAddr].at.IsZero() {
-		t.Error("counted as a switch")
-	}
 	w.Lock()
 	w.starts = false
 	w.Unlock()
@@ -249,43 +270,116 @@ func TestPlayPressedInTheLastMoment(t *testing.T) {
 	w.want("the next pause", "", "sbc_xq_453")
 }
 
-func TestATapDuringTheWait(t *testing.T) {
-	w := newPauseWorld(t)
-	w.quiet(time.Hour)
-	w.want("it plays", "sbc_xq_453")
-	wantLevel(pauseAddr, "sbc_xq_453", time.Now())
-	liveBluez.connected(pauseAddr, true, time.Now().Add(-btCalm/2))
-	w.quiet(time.Second)
-	if w.switches != nil {
-		t.Error("just connected: not yet")
-	}
-	liveBluez.connected(pauseAddr, true, time.Now().Add(-btCalm))
-	w.Lock()
-	w.transport = "pending"
-	w.Unlock()
-	w.quiet(time.Second)
-	if w.switches != nil {
-		t.Error("the channel is just being started: not yet")
-	}
-	w.Lock()
-	w.transport = "active"
-	w.Unlock()
-	w.quiet(time.Second)
-	w.want("at once, also while it plays", "", "sbc_xq_453")
-	if w.suspended != nil {
-		t.Error("music that plays is not held up")
+// Whatever comes of a switch, it is asked for once, and nothing else is sent.
+func TestASwitchThatFails(t *testing.T) {
+	for name, c := range map[string]struct {
+		set    func(w *pauseWorld)
+		failed bool
+	}{
+		"refused":                       {func(w *pauseWorld) { w.refuse = true }, true},
+		"no answer":                     {func(w *pauseWorld) { w.hangs = true }, true},
+		"the sound service ended in it": {func(w *pauseWorld) { w.ends = true }, false},
+	} {
+		w := newPauseWorld(t)
+		saveBtDevice(pauseAddr, func(d *btDevice) { d.Proven = nil })
+		// known: no notification from the test
+		w.pause()
+		w.Lock()
+		c.set(w)
+		w.Unlock()
+		for range 3 {
+			w.quiet(time.Hour)
+		}
+		d := btDeviceRecord(pauseAddr)
+		if w.sent != 1 || levelWanted(pauseAddr) != "" || levelWaits.Load() {
+			t.Errorf("%s: asked %d times, still wanted %q", name, w.sent, levelWanted(pauseAddr))
+		}
+		if got := slices.Contains(d.Failed, "sbc_xq_453"); got != c.failed || !d.Forget || d.Trial != "" {
+			t.Errorf("%s: %+v", name, d)
+		}
+		if (d.Codec == "") != c.failed {
+			t.Errorf("%s: the choice is %q", name, d.Codec)
+		}
 	}
 }
 
-func TestDownIsNotHeldUp(t *testing.T) {
+// BlueZ is asked once more when everything is ready.
+func TestTheChannelStartsInTheLastMoment(t *testing.T) {
+	for _, state := range []string{"pending", "active", "unknown"} {
+		w := newPauseWorld(t)
+		w.pause()
+		w.Lock()
+		w.begins = state
+		w.Unlock()
+		w.quiet(time.Minute)
+		w.want(state, "sbc_xq_453")
+		if w.sent != 0 {
+			t.Errorf("%s: sent", state)
+		}
+		w.Lock()
+		w.begins = ""
+		w.Unlock()
+		w.quiet(btRetry)
+		w.want("it is idle again", "", "sbc_xq_453")
+	}
+}
+
+// Without a tap nothing is switched: not to the choice, and not away from a
+// level that failed.
+func TestNothingIsSwitchedWithoutATap(t *testing.T) {
+	for _, have := range []string{"sbc", "sbc_xq_552"} {
+		w := newPauseWorld(t)
+		wantLevel(pauseAddr, "")
+		saveBtDevice(pauseAddr, func(d *btDevice) { d.Failed = []string{"sbc_xq_552"} })
+		w.Lock()
+		w.have = have
+		w.Unlock()
+		w.pause()
+		w.quiet(time.Hour)
+		if w.sent != 0 || levelWaits.Load() {
+			t.Errorf("from %s", have)
+		}
+	}
+}
+
+func TestDownWaitsToo(t *testing.T) {
 	w := newPauseWorld(t)
 	w.Lock()
 	w.have = "sbc_xq_552"
 	w.Unlock()
-	saveBtDevice(pauseAddr, func(d *btDevice) { d.Failed = []string{"sbc_xq_552"} })
-	liveBluez.connected(pauseAddr, true, time.Now())
-	w.quiet(0)
-	w.want("a level that failed", "", "sbc_xq_453")
+	wantLevel(pauseAddr, "sbc")
+	w.quiet(time.Hour)
+	w.want("it plays", "sbc")
+	w.pause()
+	w.quiet(btPause)
+	w.want("a pause", "", "sbc")
+	if d := btDeviceRecord(pauseAddr); d.Trial != "" {
+		t.Errorf("%+v", d)
+	}
+}
+
+func TestAWishEndsWithTheConnection(t *testing.T) {
+	w := newPauseWorld(t)
+	w.quiet(time.Hour)
+	w.want("it plays", "sbc_xq_453")
+	usePactl(t, func(a ...string) (string, error) {
+		if strings.Join(a, " ") == "list cards" {
+			return "", nil
+		}
+		return w.pactl(a...)
+	})
+	looks.changed(true)
+	checkBtCodec()
+	usePactl(t, w.pactl)
+	looks.changed(true)
+	btc.Lock()
+	btc.seen = map[string]time.Time{pauseCard: time.Now().Add(-time.Minute)}
+	btc.Unlock()
+	w.pause()
+	w.quiet(time.Hour)
+	if w.sent != 0 {
+		t.Error("it surprised the user in a later connection")
+	}
 }
 
 func TestNoSwitchInACallOrWithoutTheDevice(t *testing.T) {
@@ -303,61 +397,6 @@ func TestNoSwitchInACallOrWithoutTheDevice(t *testing.T) {
 	checkBtCodec()
 	if levelWaits.Load() || currentBtDevice() != nil {
 		t.Error("the device is gone, and it still waits")
-	}
-}
-
-func TestLaterIsNotAnotherConnection(t *testing.T) {
-	b := btDeviceState{CodecNow: "sbc", Later: "sbc_xq_453"}
-	if b.show("sbc_xq_453", ""); b.Level != "sbc" || b.Later != "sbc_xq_453" || b.Reason != "" {
-		t.Errorf("%+v", b)
-	}
-	if b.show("sbc_xq_453", "sbc_xq_453"); b.Level != "sbc_xq_453" || b.Later != "" {
-		t.Errorf("tapped: %+v", b)
-	}
-}
-
-// A song that begins while the output is away.
-func TestANewSongDuringASwitchIsParked(t *testing.T) {
-	f := newFakeAudio()
-	pl := &fakePlayers{playing: []string{"p"}}
-	o := pl.ops(f)
-	n, looked := uint64(0), 0
-	o.born = func() uint64 { return n }
-	o.pactl = func(a ...string) (string, error) {
-		out, err := f.pactl(a...)
-		s := strings.Join(a, " ")
-		if s == "list sinks" && n == 1 {
-			if looked++; looked == 2 {
-				f.btGone, f.btIdx = false, "17"
-			}
-		}
-		if s == "list sink-inputs" && n == 1 && f.where["30"] != "" {
-			out += "Sink Input #30\n\tOwner Module: 3\n\tSink: " + f.where["30"] + "\n\tCorked: no\n\tProperties:\n\t\tpolicy.group = \"player\"\n"
-		}
-		return out, err
-	}
-	o.timeout = time.Second
-	_ = keepPlaying(o, "bluez_card.AA_BB_CC_DD_EE_FF", func() error {
-		f.btGone, f.btIdx, f.where["30"] = true, "x", "0"
-		n++
-		return nil
-	})
-	i := slices.Index(f.log, "move 30 "+standinSink)
-	j := slices.Index(f.log, "move 30 bluez_sink.AA_BB_CC_DD_EE_FF.a2dp_sink")
-	if i < 0 || j < i || len(pl.log) > 0 {
-		t.Errorf("%v, players %v", f.log, pl.log)
-	}
-}
-
-func TestPausedPlayersAreHandedOn(t *testing.T) {
-	f := newFakeAudio()
-	pl := &fakePlayers{playing: []string{"p"}}
-	o := pl.ops(f)
-	var got []string
-	o.paused = func(p []string) { got = p }
-	_ = keepPlaying(o, "bluez_card.AA_BB_CC_DD_EE_FF", func() error { f.btGone, f.btIdx = true, "x"; return nil })
-	if !slices.Equal(got, []string{"p"}) {
-		t.Errorf("%v", got)
 	}
 }
 
@@ -380,117 +419,6 @@ func TestMusicElsewhereIsLeftAlone(t *testing.T) {
 	}
 }
 
-// Nothing has a stream when the switch begins, and then a song starts.
-func TestASongStartsInAnEmptySwitch(t *testing.T) {
-	f := newFakeAudio()
-	f.where = map[string]string{}
-	o := (&fakePlayers{}).ops(f)
-	n := uint64(0)
-	o.idle, o.born, o.timeout = true, func() uint64 { return n }, time.Second
-	o.pactl = func(a ...string) (string, error) {
-		out, err := f.pactl(a...)
-		if n == 1 && strings.Join(a, " ") == "list sink-inputs" {
-			f.btGone, f.btIdx = false, "17"
-			out += "Sink Input #30\n\tOwner Module: 3\n\tSink: 0\n\tCorked: no\n\tProperties:\n\t\tpolicy.group = \"player\"\n"
-		}
-		return out, err
-	}
-	_ = keepPlaying(o, "bluez_card.AA_BB_CC_DD_EE_FF", func() error { f.btGone, f.btIdx = true, "x"; n++; return nil })
-	i := slices.Index(f.log, "move 30 "+standinSink)
-	j := slices.Index(f.log, "move 30 bluez_sink.AA_BB_CC_DD_EE_FF.a2dp_sink")
-	if i < 0 || j < i {
-		t.Errorf("%v", f.log)
-	}
-}
-
-// The song starts in the moment the output is back; or on another device.
-func TestTheLastSongOfASwitch(t *testing.T) {
-	for on, moved := range map[string]bool{"0": true, "50": false, "17": false} {
-		f := newFakeAudio()
-		f.where = map[string]string{}
-		o := (&fakePlayers{}).ops(f)
-		n := uint64(0)
-		o.born, o.timeout = func() uint64 { return n }, time.Second
-		o.pactl = func(a ...string) (string, error) {
-			out, err := f.pactl(a...)
-			switch s := strings.Join(a, " "); {
-			case s == "list sinks":
-				out += "Sink #50\n\tName: bluez_sink.00_00_00_00_00_02.a2dp_sink\n\tOwner Module: 60\n"
-			case s == "list sink-inputs" && n == 1:
-				out += "Sink Input #30\n\tOwner Module: 3\n\tSink: " + on + "\n\tCorked: no\n\tProperties:\n\t\tpolicy.group = \"player\"\n"
-			}
-			return out, err
-		}
-		_ = keepPlaying(o, "bluez_card.AA_BB_CC_DD_EE_FF", func() error { f.btIdx = "17"; n++; return nil })
-		if got := slices.Contains(f.log, "move 30 bluez_sink.AA_BB_CC_DD_EE_FF.a2dp_sink"); got != moved {
-			t.Errorf("a song on sink %s: %v", on, f.log)
-		}
-	}
-}
-
-// Seen in PulseAudio: a player that starts on the suspended stand-in lets the
-// equalizer run while its own stream stays paused.
-func TestAnEqualizerThatStandsStillAfterASwitch(t *testing.T) {
-	for _, plays := range []bool{true, false} {
-		f := newFakeAudio()
-		f.where = map[string]string{"20": "7", "22": "8"}
-		f.corked = "22"
-		o := (&fakePlayers{}).ops(f)
-		var did []string
-		o.idle, o.timeout = true, time.Second
-		o.pactl = func(a ...string) (string, error) {
-			if a[0] == "suspend-sink" {
-				did = append(did, a[1]+" "+a[2])
-				return "", nil
-			}
-			return f.pactl(a...)
-		}
-		_ = keepPlaying(o, "bluez_card.AA_BB_CC_DD_EE_FF", func() error {
-			if f.btIdx = "17"; plays { // now the player runs, and the equalizer's stream does not
-				f.corked = "20"
-			}
-			return nil
-		})
-		want := []string{standinSink + " 1", standinSink + " 0"}
-		if plays {
-			eq := "sink.sfeq_bt_AA_BB_CC_DD_EE_FF"
-			want = []string{standinSink + " 1", eq + " 1", eq + " 0", standinSink + " 0"}
-		}
-		if !slices.Equal(did, want) {
-			t.Errorf("plays %v: %v, want %v", plays, did, want)
-		}
-	}
-}
-
-// The stand-in stays loaded: waking it in every sweep would be a change each
-// time, and the regular look would never end.
-func TestTheStandinIsWokenOnce(t *testing.T) {
-	asleep := standinAsleep.Load()
-	defer standinAsleep.Store(asleep)
-	standinAsleep.Store(true)
-	f := newFakeAudio()
-	f.standin, f.standinOf = true, "42"
-	o := (&fakePlayers{}).ops(f)
-	fail, woken := true, 0
-	o.pactl = func(a ...string) (string, error) {
-		if a[0] == "suspend-sink" {
-			if woken++; fail {
-				return "", errors.New("it hangs")
-			}
-			return "", nil
-		}
-		return f.pactl(a...)
-	}
-	clearStandin(o, false)
-	fail = false
-	for range 5 {
-		clearStandin(o, false)
-	}
-	if woken != 2 {
-		t.Errorf("%d times", woken)
-	}
-}
-
 func TestNoAnswerDoesNotEndTheWait(t *testing.T) {
 	w := newPauseWorld(t)
 	w.quiet(time.Hour)
@@ -509,43 +437,6 @@ func TestNoAnswerDoesNotEndTheWait(t *testing.T) {
 	w.want("the next pause", "", "sbc_xq_453")
 }
 
-func TestATapWhilePendingForLong(t *testing.T) {
-	w := newPauseWorld(t)
-	set := func(s string) { w.Lock(); w.transport = s; w.Unlock() }
-	set("pending")
-	defer func() { pendingSince.m = nil }()
-	wantLevel(pauseAddr, "sbc_xq_453", time.Now())
-	w.quiet(0)
-	if w.switches != nil {
-		t.Error("at once")
-	}
-	older := func() {
-		p := pendingSince.m[pauseAddr]
-		p.first = p.first.Add(-pendingFor)
-		pendingSince.m[pauseAddr] = p
-	}
-	older()
-	set("active")
-	w.quiet(0) // it started, and the choice is carried out
-	w.want("it started", "", "sbc_xq_453")
-	w.Lock()
-	w.have, w.switches = "sbc", nil
-	w.Unlock()
-	set("pending")
-	btc.Lock()
-	btc.auto, btc.switched = map[string]bool{}, map[string]string{}
-	btc.seen = map[string]time.Time{pauseCard: time.Now().Add(-time.Minute)}
-	btc.Unlock()
-	wantLevel(pauseAddr, "sbc_xq_453", time.Now())
-	w.quiet(0)
-	if w.switches != nil {
-		t.Error("another start counts from its beginning")
-	}
-	older()
-	w.quiet(0)
-	w.want("it stays pending", "", "sbc_xq_453")
-}
-
 // A choice is not lost when the sound service does not answer just then.
 func TestATapWithoutAnAnswer(t *testing.T) {
 	w := newPauseWorld(t)
@@ -553,7 +444,7 @@ func TestATapWithoutAnAnswer(t *testing.T) {
 		btc.Lock()
 		btc.again = time.Time{}
 		btc.Unlock()
-		wantLevel(pauseAddr, "sbc_xq_453", time.Now())
+		wantLevel(pauseAddr, "sbc_xq_453")
 		usePactl(t, func(a ...string) (string, error) {
 			if a[len(a)-1] == what {
 				return "", errors.New("no answer")
@@ -573,7 +464,7 @@ func TestATapWithoutAnAnswer(t *testing.T) {
 // While the adapter sends what the level needs, nobody is asked.
 func TestATrialThatFlows(t *testing.T) {
 	now := time.Unix(1000, 0)
-	tr := newTrial(pauseAddr, "x", "sbc_xq_453", true, now)
+	tr := newTrial(pauseAddr, "x", "sbc_xq_453", now)
 	play := trialView{present: true, player: true, running: true, txOK: true, tx: 1000}
 	tr.see(play, now)
 	rate := levelKbps["sbc_xq_453"] * 1000 / 8 // bytes a second
@@ -609,7 +500,7 @@ func TestATrialLongAfterTheLastLook(t *testing.T) {
 	sent, rate := int64(1000), levelKbps["sbc_xq_453"]*1000/8
 	sentBy = func(int) (int64, bool) { return sent, true }
 	btc.Lock()
-	beginTrial(pauseCard, pauseAddr, "x", "sbc_xq_453", 0, false, false)
+	beginTrial(pauseCard, pauseAddr, "x", "sbc_xq_453", 0, false)
 	trialAfter.Store(false)
 	trialPlays.Store(false)
 	tr := btc.trials[pauseCard]
@@ -686,101 +577,6 @@ func TestNoIdleSwitchWhileMusicPlaysElsewhere(t *testing.T) {
 	}
 }
 
-func TestWhenHeldMusicGoesOn(t *testing.T) {
-	t0 := time.Unix(1000, 0)
-	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
-	here := heldView{here: true}
-	for name, c := range map[string]struct {
-		looks []heldView // at 1, 4, 7 ... s
-		want  heldAct
-	}{
-		"back on the device":           {[]heldView{{}, here, here}, heldPlay},
-		"not at once":                  {[]heldView{{}, here}, heldWait},
-		"it went again":                {[]heldView{here, {}, here}, heldWait},
-		"on the speaker":               {[]heldView{{}, {}, {}, {}}, heldWait},
-		"a call":                       {[]heldView{here, {here: true, call: true}}, heldWait},
-		"something plays":              {[]heldView{here, {here: true, playing: true}}, heldDrop},
-		"the user disconnected it":     {[]heldView{{drop: btDrop{dropLocal, at(3)}}}, heldDrop},
-		"put in the case":              {[]heldView{{drop: btDrop{"org.bluez.Reason.Remote", at(3)}}}, heldDrop},
-		"put away during the switch":   {[]heldView{{drop: btDrop{"org.bluez.Reason.Remote", at(-4)}}}, heldDrop},
-		"it hung and connected again":  {[]heldView{{drop: btDrop{dropTimeout, at(3)}}, {here: true, drop: btDrop{dropTimeout, at(3)}}, {here: true, drop: btDrop{dropTimeout, at(3)}}}, heldPlay},
-		"the service disconnected it":  {[]heldView{{here: true, ours: at(2), drop: btDrop{dropLocal, at(3)}}, {here: true, ours: at(2), drop: btDrop{dropLocal, at(3)}}}, heldPlay},
-		"an old end of the connection": {[]heldView{{here: true, drop: btDrop{dropLocal, at(-9)}}, {here: true, drop: btDrop{dropLocal, at(-9)}}}, heldPlay},
-		"it took too long":             {append(make([]heldView, 50), here), heldDrop},
-	} {
-		h, act := &heldMusic{at: t0, from: at(-6)}, heldWait
-		for i, v := range c.looks {
-			if act, _ = h.next(v, at(1+3*i)); act != heldWait {
-				break
-			}
-		}
-		if act != c.want {
-			t.Errorf("%s: %v, want %v", name, act, c.want)
-		}
-	}
-}
-
-func TestHeldHere(t *testing.T) {
-	sk := parseSinks(strings.Replace(btRouteSinks, "PROFILE", "a2dp_sink", 1))
-	in := func(sink, group string) []input {
-		return []input{{id: "6", sink: sink, corked: true, props: map[string]string{"policy.group": group}}}
-	}
-	for name, c := range map[string]struct {
-		sk     []sinkInfo
-		ins    []input
-		target string
-		want   bool
-	}{
-		"there":                   {sk, in("4", "player"), "bta2dp", true},
-		"left on the speaker":     {sk, in("3", "player"), "bta2dp", false},
-		"music goes elsewhere":    {sk, in("4", "player"), "ihf", false},
-		"no output":               {sk[:2], nil, "bta2dp", false},
-		"an alarm on the speaker": {sk, in("1", "alarm"), "bta2dp", true},
-		"music of an Android app": {sk, in("4", "player"), "bta2dpforalien", true},
-	} {
-		if got := heldHere(pauseAddr, c.sk, c.ins, c.target); got != c.want {
-			t.Errorf("%s: %v", name, got)
-		}
-	}
-}
-
-func TestTheUserTakesOver(t *testing.T) {
-	sig := func(k, v string) *dbus.Signal {
-		return &dbus.Signal{Name: "org.freedesktop.DBus.Properties.PropertiesChanged", Body: []any{"org.mpris.MediaPlayer2.Player", map[string]dbus.Variant{k: dbus.MakeVariant(v)}, []string{}}}
-	}
-	for s, want := range map[*dbus.Signal]bool{sig("PlaybackStatus", "Playing"): true, sig("PlaybackStatus", "Stopped"): true, sig("PlaybackStatus", "Paused"): false, sig("Metadata", "Playing"): false, nil: false} {
-		if tookOver(s) != want {
-			t.Errorf("%v", s)
-		}
-	}
-	old := watchPlayers
-	defer func() { watchPlayers = old }()
-	stopped := 0
-	can := false
-	watchPlayers = func(func()) (func(), bool) { return func() { stopped++ }, can }
-	holdMusic(pauseAddr, nil)
-	if held.m != nil {
-		t.Error("nothing was paused")
-	}
-	if holdMusic(pauseAddr, []string{"a"}); held.m != nil {
-		t.Error("what the user does is not seen")
-	}
-	can = true
-	holdMusic(pauseAddr, []string{"a"})
-	h := held.m
-	holdMusic(pauseAddr, []string{"b"})
-	if held.m != h || !slices.Equal(h.players, []string{"a", "b"}) {
-		t.Errorf("%+v", held.m)
-	}
-	userPlayed(&heldMusic{})
-	if held.m != h {
-		t.Error("that was an older one")
-	}
-	if userPlayed(h); held.m != nil || stopped != 1 {
-		t.Error("it goes on although the user took over")
-	}
-}
-
 func TestConnectionSignal(t *testing.T) {
 	s := &dbus.Signal{Path: "/org/bluez/hci0/dev_02_00_00_00_00_01", Name: "org.freedesktop.DBus.Properties.PropertiesChanged",
 		Body: []any{"org.bluez.Device1", map[string]dbus.Variant{"Connected": dbus.MakeVariant(true)}, []string{}}}
@@ -793,5 +589,38 @@ func TestConnectionSignal(t *testing.T) {
 	}
 	if _, _, ok := connection(nil); ok {
 		t.Error("nil")
+	}
+}
+
+// Songs that begin while the output is away: the policy sent them to the
+// device, but the phone's output got them. On another device they stay.
+func TestASongThatStartsInASwitch(t *testing.T) {
+	for _, c := range []struct {
+		on           string
+		music, moved bool
+	}{{"0", true, true}, {"50", true, false}, {"17", true, false}, {"0", false, false}} {
+		for _, empty := range []bool{true, false} {
+			f := newFakeAudio()
+			if empty {
+				f.where = map[string]string{"20": "7"}
+			}
+			o := (&fakePlayers{}).ops(f)
+			o.music = c.music
+			began := false
+			o.pactl = func(a ...string) (string, error) {
+				out, err := f.pactl(a...)
+				switch s := strings.Join(a, " "); {
+				case s == "list sinks":
+					out += "Sink #50\n\tName: bluez_sink.00_00_00_00_00_02.a2dp_sink\n\tOwner Module: 60\n"
+				case s == "list sink-inputs" && began:
+					out += "Sink Input #30\n\tOwner Module: 3\n\tSink: " + c.on + "\n\tCorked: no\n\tProperties:\n\t\tpolicy.group = \"player\"\n"
+				}
+				return out, err
+			}
+			_ = keepPlaying(o, "bluez_card.AA_BB_CC_DD_EE_FF", func() error { f.btIdx, began = "17", true; return nil })
+			if got := slices.Contains(f.log, "move 30 bluez_sink.AA_BB_CC_DD_EE_FF.a2dp_sink"); got != c.moved {
+				t.Errorf("a song on sink %s, music %v: %v", c.on, c.music, f.log)
+			}
+		}
 	}
 }

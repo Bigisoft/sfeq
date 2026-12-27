@@ -30,8 +30,6 @@ import (
 const (
 	soundStartCalls = 6   // what the policy module sends when it starts
 	soundAdviceAt   = 400 // of 512: time to tell
-	soundStuckFrom  = 250 // below that the limit is not the reason, even if half was missed
-	soundStuckFast  = 3 * time.Second
 )
 
 var reSoundCall = regexp.MustCompile(`^Event '(?:(?:new|remove)' on (?:sink|source|card)|change' on card) #`)
@@ -219,11 +217,4 @@ func adviseRestart() {
 			soundCalls.untell()
 		}
 	}()
-}
-
-// soundStuck: a card could not be switched on because the sound service gets
-// nothing through to BlueZ any more. A device that hangs takes its time;
-// link: BlueZ answers this service and has the device's music channel.
-func soundStuck(took time.Duration, link bool, calls int) bool {
-	return took < soundStuckFast && link && calls >= soundStuckFrom
 }

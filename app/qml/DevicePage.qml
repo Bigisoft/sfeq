@@ -84,7 +84,7 @@ Page {
 
             RestartSound {
                 eq: page.eq
-                offered: page.eq ? page.eq.restartHelps(page.silent) : false
+                offered: page.silent !== null
             }
 
             PageText {
@@ -135,7 +135,7 @@ Page {
                 visible: page.hasQuality
                 width: parent.width
                 label: "Bluetooth quality"
-                // what plays, or is being switched to; hidden items count too
+                // what plays, or the one that was tapped; hidden items count too
                 Binding on currentIndex { value: page.hasQuality ? Math.max(0, eq.btLevelIds.indexOf(eq.btDev.level)) : 0 }
                 description: page.hasQuality ? eq.btDevText() : ""
                 menu: ContextMenu {

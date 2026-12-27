@@ -47,7 +47,7 @@ func notifyXQ(addr, name string) error {
 	if name == "" {
 		name = "your Bluetooth device"
 	}
-	return notify("High quality on "+name, "Sounds wrong? Tap to use Standard for this speaker.",
+	return notify("High quality on "+name, "Sounds wrong? Tap to use Standard for this speaker, and pause the music for a moment.",
 		remoteAction("org.sfeq", "/org/sfeq", "org.sfeq", "SetBtDeviceCodec", addr, "sbc"))
 }
 
@@ -62,35 +62,14 @@ func levelName(level string) string {
 	return "Standard"
 }
 
-// notifyFailed tells that a level did not work on a device; it goes back
-// to another one.
-func notifyFailed(name, back string) error {
+// notifyFailed tells that a level did not work on a device. Nothing is done to
+// the device; BlueZ forgets the level while it is away (btforget.go).
+func notifyFailed(name, level string) error {
 	if name == "" {
-		name = "Your Bluetooth device"
+		name = "your Bluetooth device"
 	}
-	return notify(name+" is back to "+levelName(back)+" quality",
-		"The higher quality did not work on it. If it stays silent or does not connect, put the headphones in their case and take them out again (or switch the speaker off and on).", "")
-}
-
-// notifyNoMusic tells that a device stays without music after a level
-// failed. A device that connects by itself starts at Standard; pairing it
-// again is only needed if the case does not help.
-func notifyNoMusic(name string) error {
-	if name == "" {
-		name = "Your Bluetooth device"
-	}
-	return notifyRestart("No music on "+name,
-		"Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). If that does not help, restart the sound: the music stops for a few seconds. As the last resort, remove the device in the Bluetooth settings and pair it again.")
-}
-
-// notifyStuck tells that no sound can go to a device because the sound
-// service gets nothing through to BlueZ any more: the device is fine.
-func notifyStuck(name string) error {
-	if name == "" {
-		name = "Your Bluetooth device"
-	}
-	return notifyRestart("No music on "+name,
-		"The phone's sound system cannot reach Bluetooth devices any more. The device is fine. Restart the sound to get it back: the music stops for a few seconds.")
+	return notify(levelName(level)+" quality did not work on "+name,
+		"If it is silent, disconnect it and connect it again: put headphones in their case and take them out, or switch a speaker off and on. If that does not help, restart the phone's sound in the Equalizer app while it is disconnected.", "")
 }
 
 // notifyAdvice: soon it may not reach them any more.

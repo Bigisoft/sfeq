@@ -48,11 +48,15 @@ ApplicationWindow {
     // the connected Bluetooth music device from the service, or null:
     // { addr, name, codecNow, kbps, level, later, choice, reason, slowRadio,
     //   levels: [{ id, kbps, state }] }, the levels it can be asked for;
-    // later: the one it goes to at the next pause of the music
+    // level: the one that plays or that the user tapped; later: the same one
+    // while it waits for a pause of the music
     property var btDev: null
-    // connected devices no sound can go to: { addr, name, working, stuck },
-    // stuck: only a restart of the sound helps
+    // connected devices no sound can go to: { addr, name }
     property var btSilent: []
+    // the last of them, for some minutes after it went: it has to be
+    // disconnected before the sound can be restarted, and the button must
+    // still be there then
+    property var wasSilent: null
     // a restart of the sound is advised, before Bluetooth devices go silent
     property bool soundAdvice: false
     // since when the sound service and the equalizer's run: both start anew
@@ -148,7 +152,10 @@ ApplicationWindow {
             p.push({ "title": "Paused on this phone", "error": false,
                      "text": "The equalizer is paused on this phone: its sound system does not handle it the way the equalizer needs, so your music plays without it instead of stopping. To help get it working here, run sfeq --diag in the Terminal and share the file it saves." })
         for (var i = 0; i < btSilent.length; i++)
-            p.push({ "name": btSilent[i].name || "A Bluetooth device", "title": ": no sound", "error": true, "restart": !btSilent[i].working, "text": btSilentText(btSilent[i]) })
+            p.push({ "name": btSilent[i].name || "A Bluetooth device", "title": ": no sound", "error": true, "restart": true, "text": btSilentText(btSilent[i]) })
+        if (wasSilent && btSilent.length === 0)
+            p.push({ "name": wasSilent.name || "A Bluetooth device", "title": " had no sound", "error": false, "restart": true,
+                     "text": "Connect it again. If it stays silent, disconnect it, tap Restart sound, and connect it after that." })
         if (soundAdvice && !p.some(function (x) { return x.restart === true }))
             p.push({ "title": "Sound restart advised", "error": false, "restart": true,
                      "text": "The phone's sound system has run for long. After many connections it can no longer reach Bluetooth devices: they connect, but stay silent. Restarting the sound when it suits you prevents that." })
@@ -162,7 +169,7 @@ ApplicationWindow {
                                         && btSilent.length === 0 && !soundAdvice
     readonly property string restartNoteTitle: soundSteps > 1 ? "Two steps left: restart the sound twice" : "One step left: restart the sound"
     readonly property string restartNoteText: restartingSound ? "Restarting the sound..."
-        : soundDevice ? "Disconnect " + soundDevice + " first. Restart the sound, then connect it again."
+        : soundDevice ? "Disconnect " + soundDevice + ", restart the sound, connect it again."
                       : "Music stops for a few seconds, the phone stays on."
     // A connected Bluetooth device, "": none. Restarting the sound leaves it
     // without its music channel, so the service refuses then, also for one that
@@ -190,6 +197,22 @@ ApplicationWindow {
         function callChanged(on) { app.appCall = on; app.refreshStatus() }
         // also while the app is in the background, for its cover
         function outputChanged() { app.refreshStatus() }
+    }
+
+    function readSilent(s) {
+        var now = s.btSilent || []
+        if (now.length > 0) {
+            wasSilent = now[0]
+            wasSilentTimer.restart()
+        } else if (wasSilent && (s.outputs || []).some(function (o) { return o.key === wasSilent.addr && (o.connected || o.linked) })) {
+            wasSilent = null // it works
+        }
+        btSilent = now
+    }
+    Timer {
+        id: wasSilentTimer
+        interval: 300000
+        onTriggered: app.wasSilent = null
     }
 
     function readSound(s) {
@@ -244,7 +267,7 @@ ApplicationWindow {
                 callMusicLevel = s.callMusicLevel
             appCallMic = s.appCallMic || ""
             btDev = s.btDevice || null
-            btSilent = s.btSilent || []
+            readSilent(s)
             soundAdvice = s.soundAdvice === true
             soundSince = s.soundSince || 0
             serviceSince = s.serviceSince || 0
@@ -272,7 +295,7 @@ ApplicationWindow {
             hdVoiceMissing = s.hdVoiceMissing === true
             appCall = s.appCall === true
             btDev = s.btDevice || null
-            btSilent = s.btSilent || []
+            readSilent(s)
             soundAdvice = s.soundAdvice === true
             soundSince = s.soundSince || 0
             serviceSince = s.serviceSince || 0
@@ -358,8 +381,6 @@ ApplicationWindow {
 
     // "Rock, enhancer Music, Standard quality"
     function soundText(key) {
-        if (silentOf(key) && silentOf(key).waiting)
-            return "Waiting to connect again"
         if (silentOf(key))
             return "Connected, but no sound can go to it"
         var o = outputOf(key)
@@ -443,7 +464,6 @@ ApplicationWindow {
             t += ", " + l.kbps + " kbit/s"
         return t + (l.state === "testing" ? " (being tested)"
                   : l.state === "failed" ? " (did not work)"
-                  : l.state === "refused" ? " (refused)"
                   : l.state === "noise" ? " (plays as noise)"
                   : l.state === "maybe" ? " (may not work)" : "")
     }
@@ -454,10 +474,8 @@ ApplicationWindow {
             return ""
         var now = btLevelName(btDev.codecNow), l = btLevel(btDev.codecNow)
         var t = "Playing now: " + now + (btDev.kbps > 0 ? ", " + btDev.kbps + " kbit/s" : "") + "."
-        if (btDev.level !== btDev.codecNow)
-            return t + " Switching to " + btLevelName(btDev.level) + "."
         if (btDev.later)
-            return t + " " + btLevelName(btDev.later) + " comes at the next pause of the music. Choose it here to switch now."
+            return t + " " + btLevelName(btDev.later) + " comes at the next pause of the music: pause it for about ten seconds."
         if (l && l.state === "testing")
             t += " This level is being tested: play music for a few minutes, then pause it for half a minute."
         if (btDev.reason === "reconnected")
@@ -474,19 +492,12 @@ ApplicationWindow {
 
     // a device that is connected, but no sound can go to it
     function btSilentText(d) {
-        if (d.waiting)
-            return "Waiting for another Bluetooth connection, then " + (d.name || "the device") + " connects again. This can take two minutes."
         var here = onBluetooth ? outputName(output) : onSpeaker ? "the phone's speaker" : "the wired headphones"
         return (d.name || "A Bluetooth device") + " is connected, but its music channel does not work: no sound can go to it. "
                + (d.addr && d.addr === output ? "" : "Music plays on " + here + " instead. ")
-               + (d.working ? "Trying to get it back, this can take a minute."
-                : d.stuck ? "The device is fine: the phone's sound system cannot reach Bluetooth devices any more. Tap Restart sound to get it back."
-                : soundAdvice ? "The phone's sound system has run for long and may not reach Bluetooth devices any more: tap Restart sound first. If that does not help, put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on)."
-                            : "Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). If that does not help, tap Restart sound. As the last resort, remove the device in the Bluetooth settings and pair it again.")
+               + (soundAdvice ? "The phone's sound system has run for long and may not reach Bluetooth devices any more: disconnect the device, tap Restart sound, then connect it again."
+                              : "Disconnect it and connect it again: put headphones in their case and take them out, or switch a speaker off and on. If that does not help, disconnect it, tap Restart sound, then connect it again. As the last resort, remove the device in the Bluetooth settings and pair it again.")
     }
-
-    // a device whose sound a restart of the sound may bring back
-    function restartHelps(d) { return d !== null && !d.working }
 
     // only ever called by a tap on "Restart sound"
     function restartSound() {
@@ -503,6 +514,7 @@ ApplicationWindow {
                 refusedTimer.restart()
                 return
             }
+            wasSilent = null
             restartFrom = from
             restartingSound = true
             restartLimit.restart()
@@ -558,6 +570,7 @@ ApplicationWindow {
     function showBtDevLevel(id) {
         var d = JSON.parse(JSON.stringify(btDev))
         d.level = id
+        d.later = id === d.codecNow ? "" : id
         btDev = d
     }
 
@@ -606,9 +619,8 @@ ApplicationWindow {
                     color: Theme.highlightColor
                     text: warn === "noise" ? deviceName + " is known to play the higher levels as noise. Turn the volume down before you try."
                         : (warn === "failed" ? level + " did not work on " + deviceName + " before."
-                           : warn === "refused" ? deviceName + " refused " + level + " before."
                                              : level + " may not work on " + deviceName + (slowRadio ? ": its radio is slower than this level is made for." : "."))
-                          + " The headphones may freeze: they go silent and do not connect until you put them in their case and take them out again (or switch the speaker off and on). If it does not work, the equalizer goes back to a level that does."
+                          + " The headphones may freeze: they go silent and do not connect until you put them in their case and take them out again (or switch the speaker off and on). After that they normally play at Standard again."
                 }
             }
         }

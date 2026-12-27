@@ -2,6 +2,9 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -108,6 +111,48 @@ func TestLateEqualizerGetsTheMusic(t *testing.T) {
 	} {
 		if on, moved := lateLoads(t, "a2dp_sink", at); len(on) == 0 || !moved {
 			t.Errorf("%s: loaded %d times, music moved: %v", name, len(on), moved)
+		}
+	}
+}
+
+// The equalizer brings a stream of its own to the device: not while its music
+// channel is just being set up or started.
+func TestTheEqualizerWaitsForTheChannel(t *testing.T) {
+	old := bluez
+	defer func() { bluez = old }()
+	state := "pending"
+	bluez = stubBluez{func() btDeviceInfo { return btDeviceInfo{adapter: -1, transport: state} }}
+	defer func() {
+		routeMu.Lock()
+		defer routeMu.Unlock()
+		if channelTimer != nil {
+			channelTimer.Stop()
+		}
+	}()
+	if got := loads(t, "a2dp_sink", "player", true); len(got) != 0 {
+		t.Errorf("loaded %d times", len(got))
+	}
+	if channelTimer == nil {
+		t.Error("nobody looks again")
+	}
+	for _, state = range []string{"active", "idle", ""} {
+		if got := loads(t, "a2dp_sink", "player", true); len(got) == 0 {
+			t.Errorf("%q: not loaded", state)
+		}
+	}
+}
+
+// Connecting and disconnecting is the user's to do.
+func TestNoConnectionIsMadeOrEnded(t *testing.T) {
+	files, _ := filepath.Glob("*.go")
+	bad := regexp.MustCompile(`"(org\.bluez\.)?(Device1\.)?(Connect|ConnectProfile|Disconnect|DisconnectProfile|Pair|RemoveDevice)"`)
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil || strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		if m := bad.Find(b); m != nil {
+			t.Errorf("%s: %s", f, m)
 		}
 	}
 }

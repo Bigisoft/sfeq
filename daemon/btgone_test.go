@@ -152,78 +152,6 @@ func TestOldLookDoesNotWarnAtOnce(t *testing.T) {
 	}
 }
 
-func TestWhenStandardDidNotStartEither(t *testing.T) {
-	off := cardIsOff
-	off.standard = true
-	stuck := fine
-	stuck.standard, stuck.waits = true, true
-	at453 := cardIsOff // not Standard: it proves nothing
-	run := func(v recoverView, after recoverView) (bool, recoverAct) {
-		t0, r := time.Unix(1000, 0), newRecover("Buds", time.Unix(1000, 0))
-		w := v
-		for s := 0; s < 300; s += 2 {
-			switch a := r.next(w, t0.Add(time.Duration(s)*time.Second)); a {
-			case recoverDisconnect:
-				w = unlinked
-			case recoverConnect:
-				w = after
-			case recoverDone, recoverStop, recoverGiveUp:
-				return r.std, a
-			}
-		}
-		return r.std, ""
-	}
-	for _, c := range []struct {
-		name     string
-		v, after recoverView
-		std      bool
-		end      recoverAct
-	}{
-		{"it never starts", off, off, true, recoverGiveUp},
-		{"a reconnect helps", off, fine, true, recoverDone},
-		{"a player waits and nothing starts", stuck, stuck, true, recoverGiveUp},
-		{"it was never at Standard", at453, at453, false, recoverGiveUp},
-		{"no music channel at all", lost, lost, false, recoverGiveUp},
-		{"it works", fine, fine, false, recoverDone},
-	} {
-		if std, end := run(c.v, c.after); std != c.std || end != c.end {
-			t.Errorf("%s: %v %q, want %v %q", c.name, std, end, c.std, c.end)
-		}
-	}
-}
-
-func TestTwoLevelsInDoubt(t *testing.T) {
-	settingsPath = t.TempDir() + "/settings.json"
-	old := cur
-	defer func() { cur = old; stopRecover(earbuds) }()
-	const top, high = "sbc_xq_552", "sbc_xq_453"
-	setup := func() []doubt {
-		cur = settings{BtDevices: map[string]btDevice{earbuds: {Codec: top, Proven: []string{high, top}}}}
-		stopRecover(earbuds)
-		if addDoubt(earbuds, doubt{level: top}) {
-			t.Fatal("no recovery runs: tell at once")
-		}
-		startRecover(earbuds, "Buds")
-		failLevel(earbuds, top)
-		failLevel(earbuds, high)
-		addDoubt(earbuds, doubt{level: top, back: high, chosen: true, isNew: true})
-		addDoubt(earbuds, doubt{level: high, back: "sbc", isNew: true})
-		return recovery.doubts[earbuds]
-	}
-	if tell := judgeDoubts(earbuds, setup(), true); tell != nil {
-		t.Errorf("nothing to tell: %+v", tell)
-	}
-	if d := btDeviceRecord(earbuds); len(d.Failed) != 0 || len(d.Proven) != 2 || d.Codec != top {
-		t.Errorf("both as before: %+v", d)
-	}
-	if tell := judgeDoubts(earbuds, setup(), false); tell == nil || tell.back != "sbc" {
-		t.Errorf("where it is now: %+v", tell)
-	}
-	if d := btDeviceRecord(earbuds); len(d.Failed) != 2 {
-		t.Errorf("both failed: %+v", d)
-	}
-}
-
 // Connected with a music channel that BlueZ calls idle, but the sound
 // service cannot use it: that is no sound either.
 func TestChannelWithoutAnOutputIsSilent(t *testing.T) {
@@ -239,44 +167,5 @@ func TestChannelWithoutAnOutputIsSilent(t *testing.T) {
 	l.noOut = false
 	if got := at(14); len(got) != 0 {
 		t.Errorf("it is back: %v", got)
-	}
-}
-
-// ---------- a level that is not to blame ----------
-
-func TestALevelThatIsNotToBlame(t *testing.T) {
-	settingsPath = t.TempDir() + "/settings.json"
-	old := cur
-	defer func() { cur = old }()
-	const l = "sbc_xq_453"
-	rec := func() btDevice { return btDeviceRecord(earbuds) }
-	cur = settings{BtDevices: map[string]btDevice{earbuds: {Codec: l, Proven: []string{l}}}}
-	was := rec()
-	failLevel(earbuds, l)
-	if !worksElse(was, l) {
-		t.Fatal("it worked before: Standard may not start either")
-	}
-	excuseLevel(earbuds, l, was.Codec == l)
-	if d := rec(); len(d.Failed) != 0 || !slices.Equal(d.Proven, []string{l}) || d.Codec != l {
-		t.Errorf("as before the failure: %+v", d)
-	}
-	// it may be the level after all: not again and again
-	if worksElse(rec(), l) {
-		t.Error("a second time in a row counts")
-	}
-	passLevel(earbuds, l)
-	if !worksElse(rec(), l) {
-		t.Error("it played in between: count anew")
-	}
-	// the user chose Standard meanwhile
-	failLevel(earbuds, l)
-	saveBtDevice(earbuds, func(d *btDevice) { d.Codec = "sbc" })
-	excuseLevel(earbuds, l, true)
-	if d := rec(); d.Codec != "sbc" {
-		t.Errorf("the user's choice stays: %+v", d)
-	}
-	// an untried level can freeze a device so that nothing starts any more
-	if worksElse(btDevice{}, "sbc_xq_552") {
-		t.Error("a level that never worked is to blame")
 	}
 }

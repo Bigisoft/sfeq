@@ -96,23 +96,3 @@ func TestSoundCountFirstLookFails(t *testing.T) {
 		t.Errorf("a new run: close the old notification, got %d, %+v", old, c.run)
 	}
 }
-
-func TestSoundStuck(t *testing.T) {
-	quick := 200 * time.Millisecond
-	for _, c := range []struct {
-		why   string
-		took  time.Duration
-		link  bool
-		calls int
-		want  bool
-	}{
-		{"refused at once, BlueZ is fine, long run", quick, true, 450, true},
-		{"the device hangs", 6 * time.Second, true, 450, false},
-		{"BlueZ does not answer, or the device went away", quick, false, 450, false},
-		{"the sound service has just started", quick, true, 60, false},
-	} {
-		if got := soundStuck(c.took, c.link, c.calls); got != c.want {
-			t.Errorf("%s: %v", c.why, got)
-		}
-	}
-}

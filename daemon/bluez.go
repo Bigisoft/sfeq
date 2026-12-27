@@ -57,13 +57,9 @@ type btDrop struct {
 	at     time.Time
 }
 
-// Why a connection ended, as far as it says something: the phone ended it,
-// which is the user's doing, or the device did not answer any more. A device
-// that ends it itself may have been put away or have a problem.
-const (
-	dropLocal   = "org.bluez.Reason.Local"
-	dropTimeout = "org.bluez.Reason.Timeout"
-)
+// Why a connection ended, as far as it says something: the device did not
+// answer any more. One that was ended by either side says nothing.
+const dropTimeout = "org.bluez.Reason.Timeout"
 
 // dropReason reads BlueZ's signal Device1.Disconnected(reason, message).
 func dropReason(sig *dbus.Signal) (addr, reason string) {
@@ -86,13 +82,6 @@ func (b *systemBluez) dropped(addr string, since time.Time) string {
 		return d.reason
 	}
 	return ""
-}
-
-// lastDrop is the last end of a connection of a device.
-func (b *systemBluez) lastDrop(addr string) btDrop {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.drops[addr]
 }
 
 // connection reads Device1's Connected from a signal about its properties.
@@ -189,6 +178,24 @@ func (b *systemBluez) objects() (map[dbus.ObjectPath]map[string]map[string]dbus.
 		return nil, err
 	}
 	return objs, nil
+}
+
+// owner is the name of the BlueZ that runs now on the bus, another one after it
+// ended and was started again; "": none, or not known.
+func (b *systemBluez) owner() string {
+	b.mu.Lock()
+	conn := b.conn
+	b.mu.Unlock()
+	if conn == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var name string
+	if conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, "org.bluez").Store(&name) != nil {
+		return ""
+	}
+	return name
 }
 
 // bluezGone: BlueZ does not run. It is not started by asking it: every call to

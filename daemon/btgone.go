@@ -52,6 +52,28 @@ func btEqAlone(sk []sinkInfo, s sinkInfo) bool {
 	return !ok
 }
 
+// strayBtEqs: Bluetooth equalizers whose own stream is not on the
+// headphones they are for although those are connected (a switch that lost
+// them left it on the phone's output): stream -> the sink it belongs on.
+func strayBtEqs(sk []sinkInfo, ins []input) map[string]string {
+	res := map[string]string{}
+	for _, s := range sk {
+		if !strings.HasPrefix(s.name, btPrefix) || s.module == "" {
+			continue
+		}
+		bt, ok := btSinkOf(sk, "bluez_card."+strings.TrimPrefix(btEqBase(s.name), btPrefix))
+		if !ok {
+			continue
+		}
+		for _, in := range ins {
+			if in.module == s.module && isEqStream(in) && in.sink != bt.idx {
+				res[in.id] = bt.name
+			}
+		}
+	}
+	return res
+}
+
 func withoutSinks(sk []sinkInfo, gone map[string]bool) []sinkInfo {
 	return slices.DeleteFunc(slices.Clone(sk), func(s sinkInfo) bool { return gone[s.idx] })
 }

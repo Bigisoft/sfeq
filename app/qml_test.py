@@ -224,10 +224,10 @@ def test_first_page_fits():
         "speaker": {},
         "bluetooth": dict(BT, enhancer="music", width=35, bass=40, loudness=30),
         "everything": dict(BT, conf={"/apps/sfupdate/available/sfeq": "9.9.9"}, preset="rock", gains=[12] * 10, compat=True, appCall=True, enhancer="custom",
-                           btSilent=[{"name": "Test Headphones", "working": True}]),
+                           btSilent=[{"name": "Test Headphones"}]),
         "restart": dict(active=False, restart=True), "restart again": dict(active=False, restart=True, soundSteps=1), "note": dict(soundSteps=1, conf={"/apps/sfupdate/available/sfeq": "9.9.9"}), "note two": dict(soundSteps=2),
         "note bluetooth": dict(BT, soundSteps=1, enhancer="custom", gains=[12] * 10), "unsupported": dict(active=False, unsupported=True), "notloaded": dict(active=False),
-        "off": dict(enabled=False), "silent": dict(btSilent=[{"addr": BUDS, "name": "Test Headphones", "working": False}]), "warning": dict(BT, compat=True), "advice": dict(soundAdvice=True), "service": dict(up=False),
+        "off": dict(enabled=False), "silent": dict(btSilent=[{"addr": BUDS, "name": "Test Headphones"}]), "warning": dict(BT, compat=True), "advice": dict(soundAdvice=True), "service": dict(up=False),
     }.items():
         a = App(**kw)
         worst[name] = a.need()
@@ -245,7 +245,7 @@ def test_nothing_moves():
 
     def look(why):
         assert places() == was, "moved: " + why
-    for why, change in [("problem", dict(compat=True)), ("no sound", dict(btSilent=[{"name": "Test", "working": True}])), ("sound restart", dict(soundAdvice=True)),
+    for why, change in [("problem", dict(compat=True)), ("no sound", dict(btSilent=[{"name": "Test"}])), ("sound restart", dict(soundAdvice=True)),
                         ("call", dict(appCall=True)), ("not loaded", dict(active=False)), ("restart", dict(restart=True)), ("note", dict(soundSteps=2))]:
         a.service(**change)
         look(why)
@@ -277,7 +277,7 @@ def test_nothing_moves():
 
 
 def test_status_line():
-    silent = [{"name": "Test Headphones", "working": True}]
+    silent = [{"addr": BUDS, "name": "Test Headphones"}]
     for kw, text, more in [
         ({}, "Playing on Phone speaker", None), (BT, "Playing on Test Speaker", None),
         (dict(speaker=False, output="wired"), "Playing on Wired headphones", None),
@@ -290,7 +290,6 @@ def test_status_line():
         (dict(active=False, restart=True, soundSteps=1), "Not loaded yet", "This phone's sound system has to read the equalizer's settings first, and does that only when it starts. Restart the sound;"),
         (dict(active=False), "Not loaded yet", "The equalizer is not loaded yet. If this stays, it starts with the next restart of the phone"),
         (dict(active=False, soundSteps=1), "Not loaded yet", "The equalizer is not loaded yet. If this stays, restart the sound."),
-        (dict(btSilent=[dict(silent[0], working=True, waiting=True)]), ": no sound", "Waiting for another Bluetooth connection, then Test Headphones connects again. This can take two minutes."),
         (dict(btSilent=silent), ": no sound", "Test Headphones is connected, but its music channel does not work: no sound can go to it. Music plays on the phone's speaker instead."),
     ]:
         a = App(**kw)
@@ -311,14 +310,14 @@ def test_status_line():
     assert "The equalizer service is not running." in a.texts() and "Equalizer" in a.texts()
     a.clean()
     # a long name is cut, not what is wrong with it
-    a = App(btSilent=[{"name": "A Very Long Device Name " * 4, "working": False}])
+    a = App(btSilent=[{"name": "A Very Long Device Name " * 4}])
     s = a.item("statusText")
     assert s.width() >= s.implicitWidth() and s.x() + s.width() <= s.parentItem().width()
     # all problems are on the page, and it closes when they are gone
     a = App(compat=True, btSilent=silent)
     a.tap(a.item("status"))
     assert "Test Headphones: no sound" in a.texts() and "Paused on this phone" in a.texts()
-    a.service(compat=False, btSilent=[])
+    a.service(compat=False, btSilent=[], outputs=[dict(o, linked=o["key"] == BUDS) for o in OUTPUTS])
     assert a.item("statusText").property("text") == "Playing on Phone speaker"
     a.clean()
 
@@ -369,15 +368,14 @@ def test_quality_row():
     high = dict(codecNow="sbc_xq_453", level="sbc_xq_453", kbps=452)
     testing = [LEVELS[0], dict(LEVELS[1], state="testing")]
     linked = [dict(o, linked=o["key"] == BUDS) for o in OUTPUTS]
-    buds = [{"addr": BUDS, "name": "Test Earbuds", "working": False}]
+    buds = [{"addr": BUDS, "name": "Test Earbuds"}]
     for kw, want, key in [
         ({}, None, None), (dict(speaker=False, output="wired"), None, None),
         (BT, "Standard, 328 kbit/s", SPK), (dev(**high), "High, 452 kbit/s", SPK), (dev(kbps=0), "Standard", SPK),
         (dev(levels=testing, **high), "High, being tested", SPK),
         # what plays is about to change
-        (dev(level="sbc_xq_453"), "Switching to High", SPK),
-        (dev(later="sbc_xq_453", choice="sbc_xq_453"), "Standard now, High at the next pause", SPK),
-        (dev(later="sbc_xq_552", choice="sbc_xq_552", **high), "High now, Highest at the next pause", SPK),
+        (dev(later="sbc_xq_453", level="sbc_xq_453", choice="sbc_xq_453"), "Standard now, High at the next pause", SPK),
+        (dev(later="sbc_xq_552", choice="sbc_xq_552", **dict(high, level="sbc_xq_552")), "High now, Highest at the next pause", SPK),
         # connected, but without a level: why, in the words of its page
         (dict(BT, btDevice=None), "Not known yet", SPK), (dict(btSilent=buds), "When its music channel works again", BUDS),
         (dict(outputs=linked), "When music goes to it", BUDS),
@@ -405,7 +403,7 @@ def test_quality_row():
         a.clean()
     # one that never had an output: the service has no sound for it yet
     new = "02:00:00:00:00:09"
-    a = App(btSilent=[{"addr": new, "name": "New Buds", "working": False}])
+    a = App(btSilent=[{"addr": new, "name": "New Buds"}])
     a.tap(a.item("qualityRow"))
     a.shot("page-device-new")
     assert a.texts()[0] == "New Buds" and "Its Bluetooth quality can be chosen when its music channel works again." in a.texts(), a.texts()
@@ -435,7 +433,7 @@ def test_quality_row():
 
 def test_quality_in_view():
     # also where the page has to be scrolled for it
-    for scale, kw, name in [(1, BT, None), (2.2, BT, None), (2.2, dict(btSilent=[{"addr": BUDS, "name": "Test Earbuds", "working": False}]), "noQuality")]:
+    for scale, kw, name in [(1, BT, None), (2.2, BT, None), (2.2, dict(btSilent=[{"addr": BUDS, "name": "Test Earbuds"}]), "noQuality")]:
         a = App(scale=scale, **kw)
         a.js("pageStack.currentPage.openQuality()")
         wait(80)
@@ -447,7 +445,7 @@ def test_quality_in_view():
         assert a.page.property("showQuality") is False, "now the user scrolls"
         a.clean()
     # from the Devices page it starts at the top
-    a = App(scale=2.2, btSilent=[{"addr": BUDS, "name": "Test Earbuds", "working": False}])
+    a = App(scale=2.2, btSilent=[{"addr": BUDS, "name": "Test Earbuds"}])
     a.js("openPage('DevicePage.qml', { 'key': '%s' })" % BUDS)
     wait(80)
     assert a.flick().property("contentY") == 0
@@ -502,7 +500,7 @@ def open_device(a, name=None):
 
 
 def test_devices_page():
-    a = App(**dict(BT, preset="rock", enhancer="music", btSilent=[{"name": "Test Headphones", "working": True}]))
+    a = App(**dict(BT, preset="rock", enhancer="music", btSilent=[{"name": "Test Headphones"}]))
     a.tap(a.item("devicesRow"))
     a.shot("page-devices")
     rows = [(i.property("title"), i.property("value")) for i in a.items() if i.metaObject().indexOfProperty("value") >= 0 and i.metaObject().indexOfProperty("title") >= 0]
@@ -557,7 +555,7 @@ def test_every_way_to_a_level_asks():
     top = lambda state: LEVELS + [{"id": "sbc_xq_552", "kbps": 552, "state": state}]
     came_back = dict(codecNow="sbc_xq_552", kbps=552, level="sbc_xq_552", choice="sbc_xq_453", reason="reconnected")
     for state, words in [("", "may not work on"), ("maybe", "may not work on"), ("testing", "may not work on"),
-                         ("failed", "did not work on"), ("refused", "refused Highest before"), ("noise", "as noise"), ("proven", None)]:
+                         ("failed", "did not work on"), ("noise", "as noise"), ("proven", None)]:
         for how, dev in [("chosen", {}), ("tapped to keep it", came_back)]:
             a = App(**dict(BT, btDevice=dict(SPEAKER, levels=top(state), **dev)))
             open_device(a)
@@ -578,17 +576,21 @@ def test_every_way_to_a_level_asks():
 
 
 def test_quality_waits_for_a_pause():
-    a = App(**dict(BT, btDevice=dict(SPEAKER, later="sbc_xq_453", choice="sbc_xq_453", levels=[LEVELS[0], dict(LEVELS[1], state="proven")])))
+    a = App(**dict(BT, btDevice=dict(SPEAKER, later="sbc_xq_453", level="sbc_xq_453", choice="sbc_xq_453", levels=[LEVELS[0], dict(LEVELS[1], state="proven")])))
     a.shot("quality-waits")
     a.tap(a.item("qualityRow"))
     box = a.with_prop("label", "Bluetooth quality")
-    assert box.property("currentIndex") == 0
-    assert any("High comes at the next pause of the music." in t for t in a.texts() + [box.property("description")])
+    assert box.property("currentIndex") == 1
+    assert any("High comes at the next pause of the music: pause it for about ten seconds." in t for t in a.texts() + [box.property("description")])
     a.shot("page-quality-waits")
-    a.js("choose(1)", box)     # not wait: now
-    assert a.calls("SetBtDeviceCodec") == [[SPK, "sbc_xq_453"]]
+    # a tap shows it at once, before the service answers
+    a = App(**dict(BT, btDevice=dict(SPEAKER, levels=[LEVELS[0], dict(LEVELS[1], state="proven")])))
+    a.js("showBtDevLevel('sbc_xq_453')")
+    assert a.item("qualityRow").property("value") == "Standard now, High at the next pause"
+    a.js("showBtDevLevel('sbc')")
+    assert a.item("qualityRow").property("value") == "Standard, 328 kbit/s"
     a.clean()
-    a = App(**dict(BT, btDevice=dict(SPEAKER, later="sbc_xq_453", choice="sbc_xq_453")))
+    a = App(**dict(BT, btDevice=dict(SPEAKER, later="sbc_xq_453", level="sbc_xq_453", choice="sbc_xq_453")))
     open_device(a)
     a.js("choose(0)", a.with_prop("label", "Bluetooth quality"))     # stay at what plays
     assert a.calls("SetBtDeviceCodec") == [[SPK, "sbc"]]
@@ -642,12 +644,9 @@ def test_battery():
 
 
 def test_old_or_unsaved_things_are_not_shown():
-    a = App(btSilent=[{"addr": BUDS, "name": "Test Earbuds", "working": True, "waiting": True}])
-    assert a.js("soundText('%s')" % BUDS) == "Waiting to connect again"
-    a.clean()
     # a new device that goes while its page is open, before it has a sound
     new = "02:00:00:00:00:09"
-    a = App(btSilent=[{"addr": new, "name": "New Buds", "working": False}])
+    a = App(btSilent=[{"addr": new, "name": "New Buds"}])
     a.js("openPage('DevicePage.qml', { 'key': '%s' })" % new)
     wait(40)
     header = lambda: next(i for i in a.items() if i.metaObject().className().startswith("PageHeader")).property("title")
@@ -688,7 +687,7 @@ def test_old_or_unsaved_things_are_not_shown():
 def test_connected_without_sound():
     # the earbuds are connected, but the music is on the phone's speaker
     connected = [dict(o, connected=True) if o["key"] == BUDS else o for o in OUTPUTS]
-    a = App(btSilent=[{"addr": BUDS, "name": "Test Earbuds", "working": False}])
+    a = App(btSilent=[{"addr": BUDS, "name": "Test Earbuds"}])
     row = a.item("devicesRow")
     assert row.property("name") + row.property("value") == "Test Earbuds, no sound"
     assert not any("Playing on" in t for t in a.texts())
@@ -699,7 +698,7 @@ def test_connected_without_sound():
     a.tap(a.with_prop("title", "Test Earbuds"))
     a.shot("page-device-nosound")
     said = a.item("deviceState").property("text")
-    assert "Music plays on the phone's speaker instead." in said and "in their case" in said and "tap Restart sound" in said and "restart the phone" not in said, said
+    assert "Music plays on the phone's speaker instead." in said and "in their case" in said and "disconnect it, tap Restart sound" in said and "restart the phone" not in said, said
     assert a.item("noQuality").property("text") == "Its Bluetooth quality can be chosen when its music channel works again."
     assert not any("Forget" in (i.property("text") or "") and i.isVisible() for i in a.items() if isinstance(i.property("text"), str))
     # each other reason has its own words
@@ -722,18 +721,13 @@ def shown(a, name):
 
 
 def test_restart_sound():
-    buds = {"addr": BUDS, "name": "Test Earbuds", "working": True}
+    buds = {"addr": BUDS, "name": "Test Earbuds"}
     a = App(btSilent=[buds], soundSince=1000, serviceSince=2000)
     a.tap(a.item("status"))
-    assert not shown(a, "restartSound"), "the service is still trying"
-    a.service(btSilent=[dict(buds, working=False)])
     assert shown(a, "restartSound") and any("tap Restart sound" in t for t in a.texts())
     # also a silent one has to go first: the service refuses until then
     assert any("First disconnect Test Earbuds, then tap the button, then connect it again." in t for t in a.texts()), a.texts()
     a.shot("restart-offered")
-    a.service(btSilent=[dict(buds, working=False, stuck=True)])
-    assert any("The device is fine" in t and "case" not in t for t in a.texts()), a.texts()
-    a.shot("restart-stuck")
     assert a.calls("RestartSound") == [], "only after a tap"
     # refused during a call
     a.bus.setProperty("refusal", "Not now: there is a call. Try again after it.")
@@ -761,29 +755,41 @@ def test_restart_sound():
     now = a.js("Date.now()")
     a.service(active=True, btSilent=[], serviceSince=now)
     assert a.js("restartingSound"), "the new service cannot know yet that the device is silent"
-    a.service(btSilent=[dict(buds, working=False, stuck=True)])
-    assert not a.js("restartingSound") and any("The device is fine" in t for t in a.texts()), "the real state, not a success"
+    a.service(btSilent=[buds])
+    assert not a.js("restartingSound") and any("its music channel does not work" in t for t in a.texts()), "the real state, not a success"
+    # disconnected first, as asked: the button is still there
     a.service(btSilent=[])
-    assert a.item("statusText").property("text") == "Playing on Phone speaker"
+    assert shown(a, "restartSound") and "Test Earbuds had no sound" in a.texts() and not any("First disconnect" in t for t in a.texts()), a.texts()
+    a.shot("restart-disconnected")
+    a.tap(a.item("restartSound"))
+    a.service(soundSince=5000, serviceSince=6000)
+    assert not a.js("restartingSound") and a.item("statusText").property("text") == "Playing on Phone speaker"
+    a.service(btSilent=[buds])
+    a.service(btSilent=[], outputs=[dict(o, linked=o["key"] == BUDS) for o in OUTPUTS])
+    assert a.js("wasSilent") is None, "it works again"
+    a.service(btSilent=[buds])
+    a.service(btSilent=[], outputs=OUTPUTS)
+    a.js("wasSilentTimer.triggered()")
+    assert a.js("problems") == [], "not for ever"
     a.clean()
 
     # the device plays again, or is gone
     for change in (dict(BT), dict(serviceSince=1)):
-        a = App(btSilent=[dict(buds, working=False)], soundSince=1000, serviceSince=2000)
+        a = App(btSilent=[buds], soundSince=1000, serviceSince=2000)
         a.js("restartSound()")
         a.service(**dict(dict(btSilent=[], soundSince=3000, serviceSince=a.js("Date.now()")), **change))
         assert not a.js("restartingSound"), change
         a.clean()
 
     # no second request before the first is answered
-    a = App(btSilent=[dict(buds, working=False)])
+    a = App(btSilent=[buds])
     a.js("restartAsked = true")
     a.js("restartSound()")
     assert a.calls("RestartSound") == []
     a.clean()
 
     # it never came back: not "restarting" for ever
-    a = App(btSilent=[dict(buds, working=False)], soundSince=1000, serviceSince=2000)
+    a = App(btSilent=[buds], soundSince=1000, serviceSince=2000)
     a.js("restartSound()")
     a.bus.setProperty("up", False)
     a.js("refreshStatus()")
@@ -792,7 +798,7 @@ def test_restart_sound():
     a.clean()
 
     # the service is of a version without it, or does not answer
-    a = App(btSilent=[dict(buds, working=False)])
+    a = App(btSilent=[buds])
     a.bus.setProperty("up", False)
     a.js("restartSound()")
     assert a.js("restartRefused") and not a.js("restartingSound")
@@ -808,8 +814,8 @@ def test_restart_advice():
     a.shot("restart-advice")
     a.clean()
     # a silent device says it already, and does not send the user to the case first
-    a = App(soundAdvice=True, btSilent=[{"addr": BUDS, "name": "Test Earbuds", "working": False}])
-    assert len(a.js("problems")) == 1 and "tap Restart sound first" in a.js("problems[0].text")
+    a = App(soundAdvice=True, btSilent=[{"addr": BUDS, "name": "Test Earbuds"}])
+    assert len(a.js("problems")) == 1 and "disconnect the device, tap Restart sound" in a.js("problems[0].text")
     for page in ("DevicesPage.qml", "DevicePage.qml"):
         a.js("openPage('%s', { 'key': '%s' })" % (page, BUDS) if page == "DevicePage.qml" else "openPage('%s')" % page)
         wait(40)
@@ -821,7 +827,7 @@ def test_restart_advice():
 def test_restart_note():
     title, text = "One step left: restart the sound", "Music stops for a few seconds, the phone stays on."
     # nothing left, or it would not help, or something else asks for it already
-    silent = [{"addr": BUDS, "name": "Test Earbuds", "working": False}]
+    silent = [{"addr": BUDS, "name": "Test Earbuds"}]
     for kw in ({}, dict(soundSteps=0, restart=True, active=False), dict(soundSteps=1, soundAdvice=True), dict(soundSteps=1, btSilent=silent),
                dict(soundSteps=1, up=False), dict(soundSteps=1, active=False)):
         a = App(**kw)
@@ -858,7 +864,7 @@ def test_restart_note():
     for kw in (BT, dict(outputs=OUTPUTS[:3] + [dict(OUTPUTS[3], linked=True)])):
         a = App(soundSteps=1, **kw)
         assert shown(a, "restartNote") and not shown(a, "noteButton")
-        assert "Disconnect Test Speaker first. Restart the sound, then connect it again." in a.texts(), a.texts()
+        assert "Disconnect Test Speaker, restart the sound, connect it again." in a.texts(), a.texts()
         a.clean()
     a = App(soundSteps=1, **dict(BT, btDevice=dict(SPEAKER, name="A Very Long Device Name " * 5), outputs=[]))
     assert a.need() <= HEIGHT

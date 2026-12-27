@@ -24,7 +24,6 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -145,42 +144,12 @@ func restartSound(o restartOps) string {
 	return ""
 }
 
-// pendingFor: a music channel that is being started for longer than this hangs.
-const pendingFor = 20 * time.Second
-
-// pendings: since when the channels are pending, as far as somebody looked.
-type pendings struct {
-	sync.Mutex
-	m map[string]struct{ first, last time.Time }
-}
-
-// long: this one is pending for longer than it takes to start. It is locked by
-// the caller.
-func (p *pendings) long(addr string, pending bool, now time.Time) bool {
-	if !pending {
-		delete(p.m, addr)
-		return false
-	}
-	if p.m == nil {
-		p.m = map[string]struct{ first, last time.Time }{}
-	}
-	t, ok := p.m[addr]
-	if !ok || now.Sub(t.last) > 3*pendingFor { // nobody looked for long: another start
-		t.first = now
-	}
-	t.last = now
-	p.m[addr] = t
-	return now.Sub(t.first) >= pendingFor
-}
-
 func linkName(l btLink) string {
 	if l.name == "" {
 		return "a Bluetooth device"
 	}
 	return l.name
 }
-
-var pendingSince pendings
 
 // connectedDevice is for restartOps.bluetooth. Whether it has sound does not
 // matter.

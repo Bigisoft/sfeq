@@ -26,7 +26,7 @@ Page {
             }
             RestartSound {
                 eq: page.eq
-                offered: page.eq ? page.eq.btSilent.some(page.eq.restartHelps) : false
+                offered: page.eq ? page.eq.btSilent.length > 0 : false
             }
 
             SectionHeader { text: "Playing now" }

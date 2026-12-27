@@ -111,8 +111,7 @@ func (p *fakePlayers) ops(f *fakeAudio) parkOps {
 		playing: func() []string { return p.playing },
 		pause:   func(n string) error { p.log = append(p.log, "pause "+n); return nil },
 		sleep:   func(time.Duration) {},
-		timeout: 10 * time.Millisecond,
-		blocked: time.Second,
+		timeout: 100 * time.Millisecond,
 		phone:   func() string { return "sink.deep_buffer" },
 	}
 }
@@ -235,8 +234,7 @@ func TestKeepPlayingWaitsForABlockedSoundService(t *testing.T) {
 	}
 }
 
-// While a level is corrected the equalizer is not loaded on the device yet:
-// the player sits on the Bluetooth sink itself.
+// Without the equalizer the player sits on the Bluetooth sink itself.
 func TestKeepPlayingWithoutTheEqualizer(t *testing.T) {
 	f := newFakeAudio()
 	f.where = map[string]string{"21": "7"}
@@ -288,5 +286,23 @@ func TestStandinIsLoadedOnce(t *testing.T) {
 	}
 	if n := strings.Count(strings.Join(f.log, "\n"), "load standin"); n != 1 || !f.standin {
 		t.Errorf("loaded or unloaded %d times: %v", n, f.log)
+	}
+}
+
+// The routing waits for a switch: a device or a sound service that hangs must
+// not hold it for long.
+func TestASwitchHasAnEnd(t *testing.T) {
+	sweepAgain.Store(false)
+	defer sweepAgain.Store(false)
+	f := newFakeAudio()
+	now, slept := time.Now(), time.Duration(0)
+	o := (&fakePlayers{}).ops(f)
+	o.sleep = func(d time.Duration) { slept += d; time.Sleep(time.Millisecond) }
+	_ = keepPlaying(o, "bluez_card.AA_BB_CC_DD_EE_FF", func() error { f.blocked = 1 << 30; return errors.New("signal: killed") })
+	if d := time.Since(now); d > 2*time.Second || !sweepAgain.Load() {
+		t.Errorf("%v, looks again: %v", d, sweepAgain.Load())
+	}
+	if parkFor > 10*time.Second || parkLook < 200*time.Millisecond {
+		t.Error("too long, or too often")
 	}
 }

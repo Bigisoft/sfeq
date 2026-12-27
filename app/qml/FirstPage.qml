@@ -34,8 +34,6 @@ Page {
             return "Not known"
         if (!d || d.addr !== qualityKey)
             return qualityKey ? eq.noQualityShort(qualityKey) : ""
-        if (d.level !== d.codecNow)
-            return "Switching to " + eq.btLevelName(d.level)
         if (d.later)
             return eq.btLevelName(d.codecNow) + " now, " + eq.btLevelName(d.later) + " at the next pause"
         var l = eq.btLevel(d.codecNow)
