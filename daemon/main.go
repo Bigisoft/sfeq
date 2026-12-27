@@ -35,8 +35,9 @@
 //   - Calls, alarms, ringtones and system sounds are left alone.
 //   - D-Bus API on the session bus for the settings app: org.sfeq
 //     /org/sfeq State() -> JSON, Set(JSON), SetCallMusic(int),
-//     SetBtDeviceCodec(address, codec), SetSound(output, JSON),
-//     ForgetSound(output); signals CallChanged(bool), OutputChanged().
+//     SetBtDeviceCodec(address, codec), SetBtQuality(bool),
+//     SetSound(output, JSON), ForgetSound(output),
+//     RestartSound(from) -> why not; signals CallChanged(bool), OutputChanged().
 package main
 
 import (
