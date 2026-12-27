@@ -636,9 +636,12 @@ func TestASongThatStartsInASwitch(t *testing.T) {
 		on           string
 		music, moved bool
 	}{{"0", true, true}, {"50", true, false}, {"17", true, false}, {"0", false, false}} {
-		for _, empty := range []bool{true, false} {
+		for _, before := range []string{"nothing", "the equalizer", "a song"} {
 			f := newFakeAudio()
-			if empty {
+			switch before {
+			case "nothing":
+				f.where = map[string]string{}
+			case "the equalizer":
 				f.where = map[string]string{"20": "7"}
 			}
 			o := (&fakePlayers{}).ops(f)
@@ -656,7 +659,7 @@ func TestASongThatStartsInASwitch(t *testing.T) {
 			}
 			_ = keepPlaying(o, "bluez_card.AA_BB_CC_DD_EE_FF", func() error { f.btIdx, began = "17", true; return nil })
 			if got := slices.Contains(f.log, "move 30 bluez_sink.AA_BB_CC_DD_EE_FF.a2dp_sink"); got != c.moved {
-				t.Errorf("a song on sink %s, music %v: %v", c.on, c.music, f.log)
+				t.Errorf("%s was there, a song on sink %s, music %v: %v", before, c.on, c.music, f.log)
 			}
 		}
 	}

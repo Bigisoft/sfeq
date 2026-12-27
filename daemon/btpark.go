@@ -142,10 +142,11 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 			park = append(park, in.id)
 		}
 	}
-	if park = append(park, paused...); len(park) == 0 { // the ones that play first
+	park = append(park, paused...) // the ones that play first
+	if len(park) == 0 && !o.music {
 		return change()
 	}
-	if _, ok := findSink(sk, standinSink); !ok {
+	if _, ok := findSink(sk, standinSink); !ok && len(park) > 0 {
 		_, err := o.pactl("load-module", "module-null-sink", "sink_name="+standinSink,
 			"sink_properties=device.description=Equalizer_stand-in")
 		if err != nil {
@@ -173,7 +174,9 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 		}
 	}
 	back := dst != ""
-	if !back {
+	if !back && len(park) == 0 {
+		return cerr
+	} else if !back {
 		dst = o.phone()
 		log.Printf("bluetooth switch: %s did not come back, moving its music to %s", card, dst)
 		if plays {
