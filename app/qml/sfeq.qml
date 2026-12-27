@@ -51,6 +51,8 @@ ApplicationWindow {
     // level: the one that plays or that the user tapped; later: the same one
     // while it waits for a pause of the music
     property var btDev: null
+    // everything about the quality of Bluetooth music, on or off
+    property bool btQuality: true
     // connected devices no sound can go to: { addr, name }
     property var btSilent: []
     // the last of them, for some minutes after it went: it has to be
@@ -267,6 +269,7 @@ ApplicationWindow {
                 callMusicLevel = s.callMusicLevel
             appCallMic = s.appCallMic || ""
             btDev = s.btDevice || null
+            btQuality = !s.noBtQuality
             readSilent(s)
             soundAdvice = s.soundAdvice === true
             soundSince = s.soundSince || 0
@@ -295,6 +298,7 @@ ApplicationWindow {
             hdVoiceMissing = s.hdVoiceMissing === true
             appCall = s.appCall === true
             btDev = s.btDevice || null
+            btQuality = !s.noBtQuality
             readSilent(s)
             soundAdvice = s.soundAdvice === true
             soundSince = s.soundSince || 0
@@ -552,7 +556,8 @@ ApplicationWindow {
 
     // why the quality of a device cannot be shown
     function noQualityText(key) {
-        return restartingSound ? "Its Bluetooth quality is not known while the sound restarts."
+        return !btQuality ? "Bluetooth quality is turned off on the Devices page."
+             : restartingSound ? "Its Bluetooth quality is not known while the sound restarts."
              : !serviceUp ? "Its Bluetooth quality is not known: the equalizer service is not running."
              : silentOf(key) ? "Its Bluetooth quality can be chosen when its music channel works again."
              : outputOf(key).linked ? "Its Bluetooth quality can be chosen when music goes to it."
@@ -565,6 +570,11 @@ ApplicationWindow {
     function noQualityShort(key) {
         return silentOf(key) ? "When its music channel works again"
              : outputOf(key).linked ? "When music goes to it" : "Not known yet"
+    }
+
+    function setBtQuality(on) {
+        btQuality = on
+        svc.typedCall("SetBtQuality", [{ "type": "b", "value": on }], function () { app.refreshStatus() }, function () { app.refreshStatus() })
     }
 
     function showBtDevLevel(id) {

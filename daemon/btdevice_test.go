@@ -78,6 +78,21 @@ func TestTheOldDefaultLevelIsGone(t *testing.T) {
 	}
 }
 
+// An app from before the switch sends its settings without it.
+func TestSetKeepsTheQualityOff(t *testing.T) {
+	useTempSettings(t, settings{Preset: "flat", NoBtQuality: true})
+	if err := (api{}).Set(`{"enabled":false,"preset":"rock"}`); err != nil {
+		t.Fatal(err)
+	}
+	if !savedSettings(t).NoBtQuality || btQualityOn() {
+		t.Error("turned on")
+	}
+	js, _ := (api{}).State()
+	if !strings.Contains(js, `"noBtQuality":true`) {
+		t.Error("the app has to know")
+	}
+}
+
 func TestSetBtDeviceCodec(t *testing.T) {
 	useTempSettings(t, settings{Preset: "flat", BtDevices: map[string]btDevice{
 		soundcore: {Name: "SoundCore 2", Failed: []string{"sbc_xq_453"}, Told: true}}})

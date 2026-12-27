@@ -53,6 +53,16 @@ Page {
                 topPadding: Theme.paddingLarge
                 text: "Every device keeps its own sound. A new one starts with the sound you are using."
             }
+
+            TextSwitch {
+                objectName: "btQuality"
+                text: "Bluetooth quality"
+                description: "Lets you choose a higher quality for a Bluetooth device. When off, the equalizer never changes it."
+                automaticCheck: false
+                enabled: eq.serviceUp
+                checked: eq.btQuality
+                onClicked: eq.setBtQuality(!eq.btQuality)
+            }
         }
         VerticalScrollDecorator {}
     }

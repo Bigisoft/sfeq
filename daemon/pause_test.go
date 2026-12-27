@@ -358,6 +358,43 @@ func TestDownWaitsToo(t *testing.T) {
 	}
 }
 
+// Everything about the quality can be turned off, also while a level waits or is
+// tried out.
+func TestTheQualityIsTurnedOff(t *testing.T) {
+	w := newPauseWorld(t)
+	t.Cleanup(func() { mu.Lock(); cur.NoBtQuality = false; mu.Unlock() })
+	w.quiet(time.Hour)
+	w.want("it plays", "sbc_xq_453")
+	btc.Lock()
+	setTrial(pauseAddr, "sbc")
+	beginTrial(pauseCard, pauseAddr, "x", "sbc", 0, false)
+	btc.Unlock()
+	mu.Lock()
+	cur.NoBtQuality = true
+	mu.Unlock()
+	asked := 0
+	usePactl(t, func(a ...string) (string, error) { asked++; return w.pactl(a...) })
+	w.pause()
+	for range 3 {
+		w.quiet(time.Hour)
+	}
+	d := btDeviceRecord(pauseAddr)
+	if w.sent != 0 || asked != 0 || anyWanted() || levelWaits.Load() || trialActive.Load() || currentBtDevice() != nil || d.Trial != "" || !d.Forget || d.Codec == "" {
+		t.Errorf("sent %d, asked %d, %+v", w.sent, asked, d)
+	}
+	if (api{}).SetBtDeviceCodec(pauseAddr, "sbc") == nil {
+		t.Error("a tap in an old notification")
+	}
+	mu.Lock()
+	cur.NoBtQuality = false
+	mu.Unlock()
+	w.quiet(time.Hour)
+	w.quiet(time.Hour)
+	if w.sent != 0 {
+		t.Error("the old wish must not come back")
+	}
+}
+
 func TestAWishEndsWithTheConnection(t *testing.T) {
 	w := newPauseWorld(t)
 	w.quiet(time.Hour)

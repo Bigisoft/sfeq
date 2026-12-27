@@ -18,6 +18,8 @@ Page {
 
     // the connected Bluetooth device the quality row is about, "": none
     readonly property string qualityKey: {
+        if (!eq.btQuality)
+            return ""
         if (eq.onBluetooth && eq.output)
             return eq.output // the one the row above names
         if (eq.btDev)

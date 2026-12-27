@@ -597,6 +597,24 @@ def test_quality_waits_for_a_pause():
     a.clean()
 
 
+def test_quality_turned_off():
+    a = App(**BT)
+    a.tap(a.item("devicesRow"))
+    s = a.item("btQuality")
+    assert s.property("checked") is True and a.need() <= HEIGHT
+    a.tap(s, 0.05)
+    assert a.calls("SetBtQuality") == [[False]]
+    a.service(noBtQuality=True, btDevice=None)
+    assert s.property("checked") is False
+    a.shot("page-devices-quality-off")
+    a.tap(a.item("playingDevice"))
+    assert a.item("noQuality").property("text") == "Bluetooth quality is turned off on the Devices page." and not a.with_prop("label", "Bluetooth quality").isVisible()
+    a.pop()
+    a.pop()
+    assert not a.item("qualityRow").isVisible() and a.item("statusText").property("text") == "Playing on Test Speaker"
+    a.clean()
+
+
 def test_battery():
     row = lambda a: a.item("devicesRow").property("name") + a.item("devicesRow").property("value")
     with_battery = lambda key, *b: [dict(o, battery=list(b)) if o["key"] == key else o for o in OUTPUTS]

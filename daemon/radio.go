@@ -52,6 +52,11 @@ func radioFast(addr string) string {
 	return radios.fast[addr]
 }
 
+var radioStart sync.Once
+
+// listenToRadios: only while the quality is looked after (btQualityOn).
+func listenToRadios() { radioStart.Do(func() { go watchRadioFeatures() }) }
+
 // watchRadioFeatures listens on every adapter there is. Bluetooth may start
 // late, and an adapter that goes (a restart of Bluetooth) ends the listening:
 // then it looks for a while for the one that comes back.
