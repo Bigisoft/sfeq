@@ -728,6 +728,8 @@ def test_restart_sound():
     assert not shown(a, "restartSound"), "the service is still trying"
     a.service(btSilent=[dict(buds, working=False)])
     assert shown(a, "restartSound") and any("tap Restart sound" in t for t in a.texts())
+    # also a silent one has to go first: the service refuses until then
+    assert any("First disconnect Test Earbuds, then tap the button, then connect it again." in t for t in a.texts()), a.texts()
     a.shot("restart-offered")
     a.service(btSilent=[dict(buds, working=False, stuck=True)])
     assert any("The device is fine" in t and "case" not in t for t in a.texts()), a.texts()
@@ -856,7 +858,7 @@ def test_restart_note():
     for kw in (BT, dict(outputs=OUTPUTS[:3] + [dict(OUTPUTS[3], linked=True)])):
         a = App(soundSteps=1, **kw)
         assert shown(a, "restartNote") and not shown(a, "noteButton")
-        assert "Disconnect Test Speaker first, and connect it again afterwards." in a.texts(), a.texts()
+        assert "Disconnect Test Speaker first. Restart the sound, then connect it again." in a.texts(), a.texts()
         a.clean()
     a = App(soundSteps=1, **dict(BT, btDevice=dict(SPEAKER, name="A Very Long Device Name " * 5), outputs=[]))
     assert a.need() <= HEIGHT

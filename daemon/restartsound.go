@@ -3,9 +3,15 @@ package main
 // "Restart sound": what helps when the sound service gets nothing through to
 // BlueZ any more (soundrun.go), without restarting the phone. It runs only
 // when the user taps it, in the app or in a notification, never during a
-// call or a recording, nor while a Bluetooth device plays. The steps are a unit of their own
-// (config/sfeq-restart-sound.service), because this service is one of the
-// things restarted.
+// call or a recording, nor while a Bluetooth device for music is connected.
+// The steps are a unit of their own (config/sfeq-restart-sound.service),
+// because this service is one of the things restarted.
+//
+// The sound service offers a device its music profile only if BlueZ knew the
+// sound service's own endpoints when it found the device. One that stays
+// connected is found first, and is left without that profile until it connects
+// again; music that is sent to it then ends the sound service. So the user
+// disconnects it first, whether it has sound or not.
 //
 // The players are paused first and stay so: the headphones' output comes
 // back some seconds after the sound, and until then the music would play
@@ -34,16 +40,13 @@ type restartOps struct {
 	play      func(name string) error
 	sleep     func(time.Duration)
 	start     func() error
-	// the name of a Bluetooth device that is connected and has sound, "": none
-	bluetooth func() string
-	// the name of one that connects just now, "": none. It has no sound yet,
-	// and that is no reason for a restart
-	connecting func() string
+	// the name of a Bluetooth device for music that is connected, "": none
+	bluetooth func() (string, error)
 }
 
 const (
-	restartWithDevice  = " is connected. Disconnect it first, then connect it again afterwards."
-	restartConnecting  = " is just connecting. Try again in a few seconds."
+	restartWithDevice  = " is connected. Disconnect it first, then restart the sound, then connect it again."
+	restartNoBluetooth = "Bluetooth does not answer, so it is not known whether a device is connected. Try again in a moment."
 	restartInCall      = "Not now: there is a call. Try again after it."
 	restartInRecording = "Not now: something is recording. Try again when it has ended."
 	restartNoAnswer    = "The sound system does not answer, so it is not known whether a call or a recording is running. Try again in a moment."
@@ -87,12 +90,13 @@ func restartRefusal(o restartOps) string {
 			return restartInRecording
 		}
 	}
-	if d := o.connecting(); d != "" {
-		return "Not now: " + d + restartConnecting
+	// last, so that hardly any time is left for one to connect
+	d, err := o.bluetooth()
+	if err != nil {
+		log.Printf("restart sound: BlueZ: %v", err)
+		return restartNoBluetooth
 	}
-	// a device that is connected may be left without its music channel. One
-	// that has none already is what the restart is for.
-	if d := o.bluetooth(); d != "" {
+	if d != "" {
 		return "Not now: " + d + restartWithDevice
 	}
 	return ""
@@ -102,9 +106,6 @@ func restartRefusal(o restartOps) string {
 func logged(no string) string {
 	if strings.HasSuffix(no, restartWithDevice) {
 		return "a Bluetooth device is connected"
-	}
-	if strings.HasSuffix(no, restartConnecting) {
-		return "a Bluetooth device is just connecting"
 	}
 	return no
 }
@@ -144,24 +145,8 @@ func restartSound(o restartOps) string {
 	return ""
 }
 
-// pendingFor: a music channel that is being started for longer than this hangs,
-// and then the restart may be what helps.
+// pendingFor: a music channel that is being started for longer than this hangs.
 const pendingFor = 20 * time.Second
-
-// startingDevice is for restartOps.connecting: BlueZ takes it badly when the
-// sound service ends while it waits for an answer of a device. young: it
-// connected a moment ago; pending: BlueZ's word for a channel the device or the
-// phone is starting.
-func startingDevice(links []btLink, young func(addr string) bool, pending *pendings, now time.Time) string {
-	name := ""
-	for _, l := range links {
-		long := pending.long(l.addr, l.connected && l.pending, now)
-		if name == "" && l.connected && (young(l.addr) || l.pending && !long) {
-			name = linkName(l)
-		}
-	}
-	return name
-}
 
 // pendings: since when the channels are pending, as far as somebody looked.
 type pendings struct {
@@ -197,22 +182,11 @@ func linkName(l btLink) string {
 
 var pendingSince pendings
 
-func liveStartingDevice() string {
-	links, err := liveBluez.links()
-	if err != nil {
-		return ""
-	}
-	pendingSince.Lock()
-	defer pendingSince.Unlock()
-	return startingDevice(links, func(a string) bool { return connectedLeft(a) > 0 }, &pendingSince, time.Now())
-}
-
-// playingDevice is for restartOps.bluetooth. silent: it is known to get no
-// sound. As it is now, not after the while silentDevices waits: a tap in a
-// notification may be the first look in a long time.
-func playingDevice(links []btLink, silent func(addr string) bool) string {
+// connectedDevice is for restartOps.bluetooth. Whether it has sound does not
+// matter.
+func connectedDevice(links []btLink) string {
 	for _, l := range links {
-		if l.connected && l.music && !l.noOut && !silent(l.addr) {
+		if l.connected {
 			return linkName(l)
 		}
 	}
@@ -226,27 +200,19 @@ func firstOf(links []btLink, plays string) {
 	}
 }
 
-func livePlayingDevice() string {
+func liveConnectedDevice() (string, error) {
 	links, err := liveBluez.links()
-	if err != nil {
-		return ""
+	if bluezGone(err) {
+		return "", nil // Bluetooth does not run, so nothing is connected
 	}
-	if !markNoOutput(links) {
-		return ""
+	if err != nil {
+		return "", err
 	}
 	mu.Lock()
 	plays := outs.active
 	mu.Unlock()
 	firstOf(links, plays)
-	run := int64(0)
-	if t := soundServiceStart(); !t.IsZero() {
-		run = t.UnixNano()
-	}
-	recovery.Lock()
-	defer recovery.Unlock()
-	return playingDevice(links, func(a string) bool {
-		return recovery.run[a] != nil || run != 0 && recovery.stuck[a] == run
-	})
+	return connectedDevice(links), nil
 }
 
 // callState asks mce, which knows of calls on the modem.
@@ -280,7 +246,7 @@ func liveRestartOps() restartOps {
 		play:      func(n string) error { return mprisCall(n, "Play") },
 		sleep:     time.Sleep,
 		start:     startRestartUnit,
-		bluetooth: livePlayingDevice, connecting: liveStartingDevice,
+		bluetooth: liveConnectedDevice,
 	}
 }
 

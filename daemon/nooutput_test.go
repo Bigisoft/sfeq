@@ -50,7 +50,7 @@ func TestRouteHasOutput(t *testing.T) {
 
 // The user's restart of the sound is what helps then, so it is not refused.
 func TestRestartWhileMusicHasNoOutput(t *testing.T) {
-	o := restartOps{bluetooth: func() string { return "" }, connecting: func() string { return "" }, callState: func() (string, error) { return "none", nil }, pactl: func(a ...string) (string, error) {
+	o := restartOps{bluetooth: func() (string, error) { return "", nil }, callState: func() (string, error) { return "none", nil }, pactl: func(a ...string) (string, error) {
 		if touchesStreams(a) {
 			return "", errNoRouteOutput
 		}

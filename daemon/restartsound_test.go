@@ -7,15 +7,17 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/godbus/dbus/v5"
 )
 
 type fakeRestart struct {
-	out        map[string]string
-	mce        string
-	log        []string
-	err        error
-	device     string
-	connecting string
+	out     map[string]string
+	mce     string
+	log     []string
+	err     error
+	device  string
+	noBluez error
 }
 
 func newFakeRestart() *fakeRestart {
@@ -42,13 +44,12 @@ func (f *fakeRestart) ops() restartOps {
 			}
 			return f.mce, nil
 		},
-		playing:    func() []string { return []string{"a", "b"} },
-		pause:      func(n string) error { f.log = append(f.log, "pause "+n); return nil },
-		play:       func(n string) error { f.log = append(f.log, "play "+n); return nil },
-		sleep:      func(time.Duration) {},
-		start:      func() error { f.log = append(f.log, "start"); return f.err },
-		bluetooth:  func() string { return f.device },
-		connecting: func() string { return f.connecting },
+		playing:   func() []string { return []string{"a", "b"} },
+		pause:     func(n string) error { f.log = append(f.log, "pause "+n); return nil },
+		play:      func(n string) error { f.log = append(f.log, "play "+n); return nil },
+		sleep:     func(time.Duration) {},
+		start:     func() error { f.log = append(f.log, "start"); return f.err },
+		bluetooth: func() (string, error) { return f.device, f.noBluez },
 	}
 }
 
@@ -92,7 +93,7 @@ func TestRestartSoundRefused(t *testing.T) {
 		"only a paused one":          {func(f *fakeRestart) { f.out["list source-outputs"] = "Source Output #5\n\tCorked: yes\n" }, ""},
 		"no answer about recordings": {func(f *fakeRestart) { delete(f.out, "list source-outputs") }, "answer"},
 		"a device is connected":      {func(f *fakeRestart) { f.device = "Test Speaker" }, "Test Speaker is connected"},
-		"a device just connects":     {func(f *fakeRestart) { f.connecting = "Test Speaker" }, "Test Speaker is just connecting"},
+		"BlueZ hangs":                {func(f *fakeRestart) { f.noBluez = errors.New("no answer") }, "Bluetooth does not answer"},
 		"mce gone, all quiet":        {func(f *fakeRestart) { f.mce = "" }, ""},
 	} {
 		f := newFakeRestart()
@@ -154,91 +155,52 @@ func TestRestartSoundUnit(t *testing.T) {
 	}
 }
 
-// The restart is what helps a device without sound, so that one is no reason
-// against it.
-func TestPlayingDevice(t *testing.T) {
-	links := []btLink{{name: "Watch", connected: true}, {name: "Away", music: true}, {name: "Test Speaker", connected: true, music: true}}
-	buds := btLink{addr: "B", name: "Test Earbuds", connected: true, music: true}
-	noOut := buds
-	noOut.noOut = true
+// Also one that is silent: found by the new sound service before that is ready,
+// it stays without its music profile.
+func TestConnectedDevice(t *testing.T) {
+	radio := btLink{addr: "A", name: "Test Radio", connected: true, music: true}
+	silent := btLink{addr: "B", name: "Test Earbuds", connected: true}
 	for name, c := range map[string]struct {
 		links []btLink
-		stuck string
+		plays string
 		want  string
 	}{
-		"plays":                 {links, "", "Test Speaker"},
-		"it is stuck":           {[]btLink{buds}, "B", ""},
-		"it has no output":      {[]btLink{noOut}, "", ""},
-		"another is stuck":      {append([]btLink{buds}, links...), "B", "Test Speaker"},
-		"another has no output": {append([]btLink{noOut}, links...), "", "Test Speaker"},
-		"none for music":        {links[:2], "", ""},
-		"no name":               {[]btLink{{connected: true, music: true}}, "", "a Bluetooth device"},
+		"plays":                         {[]btLink{radio}, "A", "Test Radio"},
+		"no music channel":              {[]btLink{silent}, "", "Test Earbuds"},
+		"no output":                     {[]btLink{{name: "Test Earbuds", connected: true, music: true, noOut: true}}, "", "Test Earbuds"},
+		"not connected":                 {[]btLink{{name: "Test Earbuds", music: true}}, "", ""},
+		"none":                          {nil, "", ""},
+		"no name":                       {[]btLink{{connected: true}}, "", "a Bluetooth device"},
+		"of several the one that plays": {[]btLink{silent, radio}, "A", "Test Radio"},
 	} {
-		if got := playingDevice(c.links, func(a string) bool { return a != "" && a == c.stuck }); got != c.want {
+		firstOf(c.links, c.plays)
+		if got := connectedDevice(c.links); got != c.want {
 			t.Errorf("%s: %q", name, got)
 		}
-	}
-	// of several the one that plays is named
-	two := []btLink{{addr: "A", name: "Test Radio", connected: true, music: true}, {addr: "C", name: "Test Speaker", connected: true, music: true}}
-	for plays, want := range map[string]string{"C": "Test Speaker", "A": "Test Radio", "speaker": "Test Radio"} {
-		l := slices.Clone(two)
-		firstOf(l, plays)
-		if got := playingDevice(l, func(string) bool { return false }); got != want || len(l) != 2 || l[0].addr == l[1].addr {
-			t.Errorf("%s plays: %q, want %q", plays, got, want)
-		}
-	}
-	if s := logged("Not now: Test Speaker" + restartConnecting); strings.Contains(s, "Test Speaker") {
-		t.Errorf("the log has the name: %s", s)
 	}
 	if s := logged("Not now: Test Speaker" + restartWithDevice); strings.Contains(s, "Test Speaker") {
 		t.Errorf("the log has the name: %s", s)
 	}
 }
 
-func TestStartingDevice(t *testing.T) {
-	now := time.Unix(1000, 0)
-	pending := &pendings{}
-	buds := btLink{addr: "B", name: "Test Earbuds", connected: true}
-	look := func(l btLink, young bool, after time.Duration) string {
-		return startingDevice([]btLink{l}, func(string) bool { return young }, pending, now.Add(after))
-	}
-	if d := look(buds, true, 0); d != "Test Earbuds" {
-		t.Errorf("just connected: %q", d)
-	}
-	if d := look(buds, false, 0); d != "" {
-		t.Errorf("connected, without sound: %q", d)
-	}
-	buds.pending = true
-	if d := look(buds, false, 0); d != "Test Earbuds" {
-		t.Errorf("its channel is being started: %q", d)
-	}
-	if d := look(buds, false, pendingFor); d != "" {
-		t.Errorf("that hangs: %q", d)
-	}
-	if d := look(buds, false, 10*pendingFor); d == "" {
-		t.Error("minutes later it is another start")
-	}
-	buds.pending = false
-	look(buds, false, pendingFor)
-	buds.pending = true
-	if d := look(buds, false, 11*pendingFor); d == "" {
-		t.Error("another start")
-	}
-	buds.connected = false
-	if d := look(buds, true, 0); d != "" {
-		t.Errorf("not connected: %q", d)
+// It connects while the players stop: looked at again right before the restart.
+func TestADeviceConnectsBeforeTheRestart(t *testing.T) {
+	f := newFakeRestart()
+	o := f.ops()
+	o.sleep = func(time.Duration) { f.device = "Test Earbuds" }
+	if no := restartSound(o); !strings.Contains(no, "Test Earbuds is connected") || slices.Contains(f.log, "start") {
+		t.Errorf("%q, did %v", no, f.log)
 	}
 }
 
-// The first look at a device without an output, as from the notification while
-// the app is closed: the restart is what helps it.
-func TestRestartForASilentDeviceAtOnce(t *testing.T) {
-	noOutputPhone(t, "Module #4\n\tName: module-policy-enforcement\n\tProperties:\n\t\tpolicy.sink_route.target = \"bta2dp\"\n")
-	links := []btLink{{addr: "02:00:00:00:00:02", name: "Test Earbuds", connected: true, music: true}}
-	if !markNoOutput(links) {
-		t.Fatal("not known")
+func TestBluezGone(t *testing.T) {
+	for name, want := range map[string]bool{"org.freedesktop.DBus.Error.ServiceUnknown": true,
+		"org.freedesktop.DBus.Error.NameHasNoOwner": true, "org.freedesktop.DBus.Error.NoReply": false} {
+		if bluezGone(dbus.Error{Name: name}) != want {
+			t.Error(name)
+		}
 	}
-	if d := playingDevice(links, func(string) bool { return false }); d != "" {
-		t.Errorf("%s keeps it from being restarted", d)
+	if bluezGone(nil) || bluezGone(errors.New("a timeout")) {
+		t.Error("not known is not gone")
 	}
 }

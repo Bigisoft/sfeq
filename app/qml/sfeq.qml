@@ -162,14 +162,15 @@ ApplicationWindow {
                                         && btSilent.length === 0 && !soundAdvice
     readonly property string restartNoteTitle: soundSteps > 1 ? "Two steps left: restart the sound twice" : "One step left: restart the sound"
     readonly property string restartNoteText: restartingSound ? "Restarting the sound..."
-        : soundDevice ? "Disconnect " + soundDevice + " first, and connect it again afterwards."
+        : soundDevice ? "Disconnect " + soundDevice + " first. Restart the sound, then connect it again."
                       : "Music stops for a few seconds, the phone stays on."
-    // A connected Bluetooth device, "": none. Restarting the sound may leave it
-    // without its music channel, so the service refuses then. One that is
-    // silent is what the restart is for.
+    // A connected Bluetooth device, "": none. Restarting the sound leaves it
+    // without its music channel, so the service refuses then, also for one that
+    // is silent: it has to connect again after the restart.
     readonly property string soundDevice: {
-        var l = outputs.filter(function (o) { return o.kind === "bluetooth" && (o.connected || o.linked) && !silentOf(o.key) })
-        return l.length > 0 ? outputName(l[0].key) : btDev && !silentOf(btDev.addr) ? btDev.name || "the Bluetooth device" : ""
+        var l = outputs.filter(function (o) { return o.kind === "bluetooth" && (o.connected || o.linked) })
+        return l.length > 0 ? outputName(l[0].key) : btDev ? btDev.name || "the Bluetooth device"
+             : btSilent.length > 0 ? btSilent[0].name || "the Bluetooth device" : ""
     }
 
     // parts of an update the running sound system could not take

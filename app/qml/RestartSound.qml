@@ -18,7 +18,7 @@ Column {
     PageText {
         text: root.running ? "Restarting the sound..."
             : "Music stops for a few seconds, the phone stays on. Press play again afterwards."
-              + (root.eq && root.eq.soundDevice ? " First disconnect " + root.eq.soundDevice + ", and connect it again afterwards." : "")
+              + (root.eq && root.eq.soundDevice ? " First disconnect " + root.eq.soundDevice + ", then tap the button, then connect it again." : "")
     }
     Button {
         objectName: "restartSound"
