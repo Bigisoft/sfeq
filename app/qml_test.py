@@ -628,6 +628,10 @@ def test_unknown_sound_system():
     a.tap(a.item("playingDevice"))
     assert "cannot be chosen" in a.item("noQuality").property("text")
     a.clean()
+    a = App(limited="phone", limitedNow=True)
+    a.tap(a.item("status"))
+    assert any("until you restart the phone" in t for t in a.texts())
+    a.clean()
     a = App(limited="nothing")
     assert a.item("statusText").property("text") == "Paused on this phone"
     # the restart that is left comes first

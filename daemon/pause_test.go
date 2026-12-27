@@ -661,3 +661,134 @@ func TestASongThatStartsInASwitch(t *testing.T) {
 		}
 	}
 }
+
+// The sound service ends in the switch with nothing on the device: the call
+// fails at once, and for a moment it looks as before.
+func TestAnEndIsWaitedFor(t *testing.T) {
+	defer func(old time.Duration) { soundBack = old }(soundBack)
+	soundBack = 500 * time.Millisecond
+	for _, back := range []bool{true, false} {
+		w := newPauseWorld(t)
+		saveBtDevice(pauseAddr, func(d *btDevice) { d.Proven = nil })
+		dead := false
+		usePactl(t, func(a ...string) (string, error) {
+			s := strings.Join(a, " ")
+			w.Lock()
+			gone := dead
+			w.Unlock()
+			switch {
+			case gone:
+				return "", errors.New("connection refused")
+			case s == "list sink-inputs":
+				return "", nil
+			case strings.Contains(s, "switch-codec"):
+				w.Lock()
+				dead = true
+				w.sent++
+				w.Unlock()
+				if back {
+					time.AfterFunc(200*time.Millisecond, func() { w.Lock(); defer w.Unlock(); dead, w.run = false, "another" })
+				}
+				return "", errors.New("exit status 1")
+			}
+			return w.pactl(a...)
+		})
+		w.pause()
+		w.quiet(time.Minute)
+		if r := btDeviceRecord(pauseAddr); w.sent != 1 || len(r.Failed) > 0 || r.Trial != "" || r.Codec == "" {
+			t.Errorf("back %v: sent %d, %+v", back, w.sent, r)
+		}
+	}
+}
+
+func TestSameRun(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		same bool
+	}{
+		{"10:00 +0000 UTC :1.7", "10:00 +0000 UTC :1.7", true},
+		{"10:00 +0000 UTC :1.7", "10:00 +0000 UTC :1.9", false},
+		{"10:00 +0000 UTC :1.7", "10:00 +0000 UTC none", false},
+		{"10:00 +0000 UTC :1.7", "10:00 +0000 UTC ?", true},
+		{"10:00 +0000 UTC :1.7", "11:00 +0000 UTC ?", false},
+	} {
+		if sameRun(c.a, c.b) != c.same || sameRun(c.b, c.a) != c.same {
+			t.Errorf("%q, %q", c.a, c.b)
+		}
+	}
+}
+
+// A stream that changed is not known yet, and a recording settles it unseen:
+// the wish is looked at again all the same.
+func TestAWishIsNotForgotten(t *testing.T) {
+	w := newPauseWorld(t)
+	looks.sleep = func(time.Time) (sleepState, bool) { return soundPlays, true }
+	defer func() { looks.sleep = func(time.Time) (sleepState, bool) { return sleepUnknown, false } }()
+	inputs()
+	w.quiet(time.Hour)
+	w.pause()
+	var in time.Duration
+	checkLater = func(d time.Duration) *time.Timer { in = d; return time.NewTimer(time.Hour) }
+	w.quiet(btPause)
+	if !looks.waits() || in < btPause || in > 2*btRetry {
+		t.Errorf("waits %v, looked at again in %v", looks.waits(), in)
+	}
+}
+
+func TestAfterACall(t *testing.T) {
+	w := newPauseWorld(t)
+	w.pause()
+	inner := *fakePactl.Load()
+	usePactl(t, func(a ...string) (string, error) {
+		if strings.Join(a, " ") == "list sink-inputs" {
+			return "Sink Input #9\n\tSink: 1\n\tCorked: no\n\tProperties:\n\t\tpolicy.group = \"call\"\n", nil
+		}
+		return inner(a...)
+	})
+	var in time.Duration
+	checkLater = func(d time.Duration) *time.Timer { in = d; return time.NewTimer(time.Hour) }
+	w.quiet(time.Hour)
+	if w.sent != 0 || in < callLater || in > 2*callLater {
+		t.Errorf("sent %d, looked at again in %v", w.sent, in)
+	}
+}
+
+func TestTurnedOffRightBeforeTheSwitch(t *testing.T) {
+	w := newPauseWorld(t)
+	lookup := bluez.(stubBluez)
+	n := 0
+	bluez = stubBluez{func() btDeviceInfo {
+		if n++; n > 1 {
+			mu.Lock()
+			cur.NoBtQuality = true
+			mu.Unlock()
+		}
+		return lookup.info()
+	}}
+	defer func() { mu.Lock(); cur.NoBtQuality = false; mu.Unlock() }()
+	w.pause()
+	if w.quiet(time.Hour); w.sent != 0 || n < 2 {
+		t.Errorf("sent %d, looked %d times", w.sent, n)
+	}
+}
+
+// A sound service that hangs in the switch holds the routing up only so long:
+// every question gets the time that is left.
+func TestASwitchEndsInTime(t *testing.T) {
+	var given []time.Duration
+	ask := until(time.Now().Add(300*time.Millisecond), func(d time.Duration, _ ...string) (string, error) {
+		given = append(given, d)
+		time.Sleep(min(d, 200*time.Millisecond))
+		return "", errors.New("killed")
+	})
+	began := time.Now()
+	for range 20 {
+		_, _ = ask("list")
+	}
+	if d := time.Since(began); d > time.Second || len(given) < 2 || len(given) > 4 || given[1] > 150*time.Millisecond {
+		t.Errorf("%v, %v", d, given)
+	}
+	if _, err := ask("list"); !errors.Is(err, errLate) {
+		t.Error(err)
+	}
+}

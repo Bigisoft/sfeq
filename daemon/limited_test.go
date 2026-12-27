@@ -151,12 +151,64 @@ func TestLimitedAsLongAsTheModuleIsMissing(t *testing.T) {
 	defer func(old string) { guardPath = old }(guardPath)
 	guardPath = filepath.Join(t.TempDir(), "guard.json")
 	limited.Store(false)
-	if guardNow(true); !limited.Load() && !guardAgain.Load() {
+	guardNow(true) // there is no module for it to load
+	if !limited.Load() {
 		t.Error("it is not there")
 	}
 	p.modules += "Module #20\n\tName: " + guardModule + "\n\tArgument: rev=ab\n"
 	looks.changed(true)
 	if err := musicHasOutput(); err != nil {
 		t.Error(err)
+	}
+	if guardNow(true); limited.Load() {
+		t.Error("it is there")
+	}
+	// unloaded by hand: the next question about the streams tells
+	guardAgain.Store(false)
+	p.modules = moduleText(9, "module-policy-enforcement")
+	looks.changed(true)
+	told := make(chan bool, 9)
+	defer func(old func()) { checkGuard = old }(checkGuard)
+	checkGuard = func() { told <- true }
+	if err := musicHasOutput(); err == nil {
+		t.Error("streams without the module")
+	}
+	select {
+	case <-told:
+	case <-time.After(3 * time.Second):
+		t.Error("nobody looks")
+	}
+}
+
+// The sound service ended in an app call, and the new one has no module: nobody
+// can tell when the call ends, so it does not count any more.
+func TestAnAppCallEndsWithTheModule(t *testing.T) {
+	limitedPhone(t, false)
+	limited.Store(false)
+	inner := *fakePactl.Load()
+	var sent []string
+	usePactl(t, func(a ...string) (string, error) {
+		if a[0] == "list" && a[1] == "cards" {
+			return "Card #1\n\tName: bluez_card.00_11_22_AA_BB_CC\n\tProfiles:\n\t\ta2dp_sink: x\n\t\thandsfree_head_unit: x\n\tActive Profile: a2dp_sink\n", nil
+		}
+		if a[0] == "set-card-profile" {
+			sent = append(sent, strings.Join(a, " "))
+		}
+		return inner(a...)
+	})
+	mu.Lock()
+	cur.AppCallMic = "headset"
+	mu.Unlock()
+	appCall.Store(true)
+	defer func() { appCall.Store(false); appMicNow = appMic{} }()
+	setLimited(true)
+	looks.changed(true)
+	checkCallMusic()
+	if checkAppMic(); appCall.Load() || len(sent) > 0 {
+		t.Errorf("call %v, sent %q", appCall.Load(), sent)
+	}
+	appCall.Store(true)
+	if checkAppMic(); len(sent) > 0 {
+		t.Errorf("sent %q", sent)
 	}
 }

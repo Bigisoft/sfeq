@@ -57,6 +57,13 @@ func checkCallMusic() {
 			break
 		}
 	}
+	setAppCall(call)
+}
+
+// callEnded: the music is not turned down any more.
+func callEnded() { setAppCall(false) }
+
+func setAppCall(call bool) {
 	if appCall.Swap(call) == call {
 		return
 	}

@@ -181,19 +181,21 @@ func (b *systemBluez) objects() (map[dbus.ObjectPath]map[string]map[string]dbus.
 }
 
 // owner is the name of the BlueZ that runs now on the bus, another one after it
-// ended and was started again; "": none, or not known.
+// ended and was started again; "none", or runUnknown when the bus does not say.
+// It has a connection of its own: the other one is closed when BlueZ is slow.
 func (b *systemBluez) owner() string {
-	b.mu.Lock()
-	conn := b.conn
-	b.mu.Unlock()
-	if conn == nil {
-		return ""
+	conn, err := dbus.ConnectSystemBus()
+	if err != nil {
+		return runUnknown
 	}
+	defer conn.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	var name string
-	if conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, "org.bluez").Store(&name) != nil {
-		return ""
+	if err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, "org.bluez").Store(&name); bluezGone(err) {
+		return "none"
+	} else if err != nil {
+		return runUnknown
 	}
 	return name
 }

@@ -76,7 +76,7 @@ func TestTheCheckAsksForTheOutputsItself(t *testing.T) {
 	t.Cleanup(func() { execPactl, routeGuard, apart = oldExec, oldGuard, oldApart; looks.reset(time.Now) })
 	apart = 40 * time.Millisecond
 	routeGuard = func() error { _, err := looks.list("sinks"); return err }
-	execPactl = func(a ...string) (string, error) {
+	execPactl = func(_ time.Duration, a ...string) (string, error) {
 		if what := a[len(a)-1]; what != "sinks" && what != "sink-inputs" {
 			return "", nil
 		}

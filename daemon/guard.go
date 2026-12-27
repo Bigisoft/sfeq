@@ -52,7 +52,11 @@ const (
 	guardEnds   = 3                // so many runs in a row that ended by themselves do too, however long they were
 	guardTries  = 3                // of loading it in one run, when that is not confirmed
 	guardUnsure = 5                // so many in a row that seem to be for the user do too
-	guardGives  = 6                // so many tries, half a minute apart, before the app is told that it is not there
+	// Given up, it is tried again after the next start of the phone: the sound
+	// service may have ended for another reason. So many times, then not again.
+	guardStrikes = 3
+	guardFine    = 24 * time.Hour // a run this long takes them back
+	guardGives   = 6              // so many tries, half a minute apart, before the app is told that it is not there
 )
 
 // guardRev is the checksum of the module's source, set at build time.
@@ -71,6 +75,13 @@ type guardState struct {
 	Ends     int       `json:"ends,omitempty"`   // runs in a row that ended by themselves
 	Unsure   int       `json:"unsure,omitempty"` // ends soon after loading, but not by themselves as far as is known
 	Bad      bool      `json:"bad,omitempty"`
+	Strikes  int       `json:"strikes,omitempty"` // how often it was given up
+}
+
+// givenUp: not again with this sound service, or not before the next start of
+// the phone.
+func (s guardState) givenUp(boot string) (now, forGood bool) {
+	return s.Bad && (s.Boot == boot || s.Strikes >= guardStrikes), s.Bad && s.Strikes >= guardStrikes
 }
 
 var errReplaced = errors.New("its file was replaced")
@@ -184,8 +195,11 @@ func keepGuard(o guardOps, want bool) string {
 	next := guardState{Rev: o.rev, Server: sum, Boot: o.boot(), Run: run, Restarts: restarts}
 	st, known := o.read()
 	if known && st.Rev == o.rev && st.Server == sum {
-		if st.Bad {
+		if bad, _ := st.givenUp(o.boot()); bad {
 			return "not loaded, the sound service ended too often or too soon with it"
+		}
+		if next.Strikes = st.Strikes; !st.Bad && run.Sub(st.Loaded) > guardFine {
+			next.Strikes = 0
 		}
 		if st.Boot == o.boot() {
 			soon, itself := false, false
@@ -205,7 +219,7 @@ func keepGuard(o guardOps, want bool) string {
 				}
 			}
 			if soon && itself || next.Ends >= guardEnds || next.Unsure >= guardUnsure {
-				st.Bad = true
+				st.Bad, st.Strikes = true, next.Strikes+1
 				if err := o.write(st); err != nil {
 					log.Printf("guard: %v", err)
 				}
@@ -242,7 +256,9 @@ var (
 	guardMu    sync.Mutex
 	guardSaid  string
 	guardAgain atomic.Bool // the regular look tries again
-	guardWaits int         // tries in a row that did not settle it
+	guardLater atomic.Bool // given up, but only until the phone starts again
+	guardAsked atomic.Bool
+	guardWaits int // tries in a row that did not settle it
 	guardPath  = filepath.Join(dir, "guard.json")
 	// replaced in tests
 	checkGuard = func() { guardNow(true) }
@@ -261,14 +277,39 @@ func guardNow(want bool) {
 		if guardWaits++; there || !guardAgain.Load() {
 			guardWaits = 0
 		}
+		st, _ := liveGuardOps().read()
+		bad, forGood := st.givenUp(liveGuardOps().boot())
+		guardLater.Store(bad && !forGood)
 		setLimited(want && !there && (!guardAgain.Load() || guardWaits >= guardGives))
 	}
 }
 
-func setLimited(on bool) {
-	if limited.Swap(on) != on && on {
-		log.Printf("no stream is listed or moved in this sound service: Bluetooth has no equalizer, and nothing is done for app calls")
+// guardMissing: a question about the streams was refused. Somebody may have
+// unloaded the module; then it is said.
+func guardMissing() {
+	if !limited.Load() && !guardAgain.Load() && guardAsked.CompareAndSwap(false, true) {
+		go func() {
+			defer guardAsked.Store(false)
+			checkGuard()
+		}()
 	}
+}
+
+func setLimited(on bool) {
+	if limited.Swap(on) == on {
+		return
+	}
+	limitedChanged(on)
+}
+
+// replaced in tests
+var limitedChanged = func(on bool) {
+	if on {
+		log.Printf("no stream is listed or moved in this sound service: Bluetooth has no equalizer, and nothing is done for app calls")
+		callEnded() // nobody can tell when it ends
+	}
+	sweepAgain.Store(true)
+	go checkBtCodec()
 }
 
 func liveGuardOps() guardOps {

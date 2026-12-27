@@ -146,14 +146,44 @@ func TestGuardAfterAnEndOfTheSoundService(t *testing.T) {
 				return
 			}
 			g.took(t, true)
-			// for good, also after hours and a new start of the phone
-			g.runErr, g.bootID = nil, "c"
+			// also after hours
+			g.runErr = nil
 			g.again(5*time.Hour, false)
 			g.took(t, true)
-			// until there is another one
+			// there is another one
 			g.rev = "bbbb2222"
 			g.took(t, true, "load-module module-sfeq-guard rev=bbbb2222")
 		})
+	}
+}
+
+// The sound service may have ended for another reason: given up, it is tried
+// again after the next start of the phone, but not for ever.
+func TestGuardIsTriedAgainAfterAStartOfThePhone(t *testing.T) {
+	g := newFakeGuard()
+	bad := func() {
+		t.Helper()
+		g.took(t, true, loadGuard)
+		g.again(time.Minute, true)
+		g.took(t, true)
+	}
+	boot := func(id string, after time.Duration) { g.bootID = id; g.again(after, false) }
+	bad()
+	boot("b", time.Hour)
+	bad()
+	boot("c", time.Hour)
+	g.took(t, true, loadGuard)
+	boot("d", 2*guardFine) // that run was fine
+	for _, id := range []string{"e", "f", "g"} {
+		bad()
+		if now, _ := g.state.givenUp(g.bootID); !now {
+			t.Error("not given up")
+		}
+		boot(id, 2*guardFine)
+	}
+	g.took(t, true)
+	if _, forGood := g.state.givenUp(g.bootID); !forGood {
+		t.Error("tried for ever")
 	}
 }
 

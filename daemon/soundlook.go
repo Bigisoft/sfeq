@@ -230,7 +230,7 @@ func askApart(what string) (string, error) {
 		apartMu.Lock()
 		wait := time.Until(apartLast.Add(apart))
 		if wait <= 0 && time.Since(began) < 20*time.Millisecond || tries > 10 {
-			out, err := execPactl("list", what)
+			out, err := execPactl(pactlFor, "list", what)
 			apartLast = time.Now()
 			apartMu.Unlock()
 			return out, err

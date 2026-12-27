@@ -272,7 +272,9 @@ func (api) State() (string, *dbus.Error) {
 		SoundAdvice bool `json:"soundAdvice"`
 		// what the equalizer is limited to in this sound service (nooutput.go)
 		Limited string `json:"limited,omitempty"`
-	}{top, outs.active, states, active, kind == outSpeaker, isBtKey(kind), hdPending, cur.HDVoice && !flag && !msbc && hdRefused.Load(), hdNone, unsupported.Load(), needsRestart.Load(), steps, appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules, since, serviceSince.UnixMilli(), soundCalls.advised(), limits}
+		// only until the phone starts again
+		LimitedNow bool `json:"limitedNow,omitempty"`
+	}{top, outs.active, states, active, kind == outSpeaker, isBtKey(kind), hdPending, cur.HDVoice && !flag && !msbc && hdRefused.Load(), hdNone, unsupported.Load(), needsRestart.Load(), steps, appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules, since, serviceSince.UnixMilli(), soundCalls.advised(), limits, limits != "" && guardLater.Load()}
 	b, _ := json.Marshal(st)
 	return string(b), nil
 }
@@ -362,8 +364,11 @@ func pactl(args ...string) (string, error) {
 }
 
 // pactlNow does not wait for its turn with the lists.
-func pactlNow(args ...string) (string, error) {
-	out, err := runPactl(args...)
+func pactlNow(args ...string) (string, error) { return pactlIn(pactlFor, args...) }
+
+// pactlIn waits for the answer only so long.
+func pactlIn(limit time.Duration, args ...string) (string, error) {
+	out, err := runPactlFor(limit, args...)
 	if args[0] == "move-sink-input" {
 		looks.movedStream()
 	} else if changesSound(args) {
@@ -375,7 +380,9 @@ func pactlNow(args ...string) (string, error) {
 // fakePactl replaces it in tests.
 var fakePactl atomic.Pointer[func(args ...string) (string, error)]
 
-func runPactl(args ...string) (string, error) {
+func runPactl(args ...string) (string, error) { return runPactlFor(pactlFor, args...) }
+
+func runPactlFor(limit time.Duration, args ...string) (string, error) {
 	if f := fakePactl.Load(); f != nil {
 		return (*f)(args...)
 	}
@@ -384,15 +391,17 @@ func runPactl(args ...string) (string, error) {
 			return "", err
 		}
 	}
-	return execPactl(args...)
+	return execPactl(limit, args...)
 }
 
+const pactlFor = 5 * time.Second // the longest wait for an answer
+
 // execPactl asks without the check of runPactl; replaced in tests.
-var execPactl = func(args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+var execPactl = func(limit time.Duration, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	cmd := pactlCommand(ctx, args...)
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	return string(out), err
 }
@@ -896,6 +905,7 @@ func watch() {
 					lines <- e
 				}
 			}
+			looks.changed(false) // at once: what is known is about the one that ended
 			close(lines)
 		}()
 		followEvents(lines)

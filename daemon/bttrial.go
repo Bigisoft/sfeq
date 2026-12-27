@@ -360,6 +360,32 @@ var (
 	soundRunID = func() string { return soundServiceStart().String() + " " + liveBluez.owner() }
 )
 
+const runUnknown = "?"
+
+// sameRun: both are as they were; what the bus did not say does not count.
+func sameRun(a, b string) bool {
+	if strings.HasSuffix(a, runUnknown) || strings.HasSuffix(b, runUnknown) {
+		cut := func(s string) string { return s[:strings.LastIndex(s, " ")+1] }
+		return cut(a) == cut(b)
+	}
+	return a == b
+}
+
+var soundBack = 5 * time.Second // systemd starts an ended sound service after a second
+
+// sameSound: the sound service answers and is the one of run. One that has
+// just ended leaves its file for a moment, so an answer is waited for.
+func sameSound(run string) bool {
+	for end := time.Now().Add(soundBack); ; time.Sleep(soundBack / 10) {
+		if _, err := pactlIn(time.Second, "info"); err == nil {
+			return sameRun(soundRunID(), run)
+		}
+		if !time.Now().Before(end) {
+			return false
+		}
+	}
+}
+
 // beginTrial starts a trial; btc is locked.
 func beginTrial(card, key, name, level string, adapter int, proven bool) {
 	if btc.trials == nil {
@@ -382,7 +408,7 @@ func endTrial(card string) {
 // from before. btc is locked.
 func levelFailed(card, key, name, level, run, why string) {
 	endTrial(card)
-	if soundRunID() != run {
+	if !sameSound(run) {
 		log.Printf("bluetooth music: %s at %s: %s; but the sound service or BlueZ ended meanwhile, so the level is not to blame", card, level, why)
 		setTrial(key, "")
 		return

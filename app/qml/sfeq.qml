@@ -56,6 +56,7 @@ ApplicationWindow {
     // the service does not know this sound system: "phone", it only works on the
     // phone's own output, or "nothing"
     property string limited: ""
+    property bool limitedNow: false // only until the phone starts again
     // connected devices no sound can go to: { addr, name }
     property var btSilent: []
     // the last of them, for some minutes after it went: it has to be
@@ -159,10 +160,12 @@ ApplicationWindow {
         // not beside the note that asks for a restart: it works after that
         else if (limited === "phone")
             p.push({ "title": "Not used for Bluetooth", "error": false,
-                     "text": "This version of the equalizer cannot handle every kind of music safely in this phone's sound system. So it only changes the sound of the phone's speaker and wired headphones: Bluetooth music and calls in Android apps play without it. An update of the equalizer can bring that back." })
+                     "text": limitedNow ? "The phone's sound system ended unexpectedly. To be safe the equalizer only changes the sound of the phone's speaker and wired headphones until you restart the phone: Bluetooth music and calls in Android apps play without it."
+                           : "This version of the equalizer cannot handle every kind of music safely in this phone's sound system. So it only changes the sound of the phone's speaker and wired headphones: Bluetooth music and calls in Android apps play without it. An update of the equalizer can bring that back." })
         else if (limited && soundSteps === 0)
             p.push({ "title": "Paused on this phone", "error": false,
-                     "text": "This version of the equalizer cannot work safely in this phone's sound system, so your music plays without it. An update of the equalizer can bring it back." })
+                     "text": limitedNow ? "The phone's sound system ended unexpectedly. To be safe your music plays without the equalizer until you restart the phone."
+                           : "This version of the equalizer cannot work safely in this phone's sound system, so your music plays without it. An update of the equalizer can bring it back." })
         for (var i = 0; i < btSilent.length; i++)
             p.push({ "name": btSilent[i].name || "A Bluetooth device", "title": ": no sound", "error": true, "restart": true, "text": btSilentText(btSilent[i]) })
         if (wasSilent && btSilent.length === 0)
@@ -281,6 +284,7 @@ ApplicationWindow {
             btDev = s.btDevice || null
             btQuality = !s.noBtQuality
             limited = s.limited || ""
+            limitedNow = !!s.limitedNow
             readSilent(s)
             soundAdvice = s.soundAdvice === true
             soundSince = s.soundSince || 0
@@ -568,7 +572,8 @@ ApplicationWindow {
 
     // why the quality of a device cannot be shown
     function noQualityText(key) {
-        return limited ? "Its Bluetooth quality cannot be chosen: this version of the equalizer cannot do it safely in this phone's sound system."
+        return limitedNow ? "Its Bluetooth quality cannot be chosen until you restart the phone, because the phone's sound system ended unexpectedly."
+             : limited ? "Its Bluetooth quality cannot be chosen: this version of the equalizer cannot do it safely in this phone's sound system."
              : !btQuality ? "Bluetooth quality is turned off on the Devices page."
              : restartingSound ? "Its Bluetooth quality is not known while the sound restarts."
              : !serviceUp ? "Its Bluetooth quality is not known: the equalizer service is not running."

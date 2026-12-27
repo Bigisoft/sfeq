@@ -90,6 +90,7 @@ func musicHasOutput() error {
 	if _, ok := guardLoaded(mods); ok {
 		return nil
 	}
+	guardMissing()
 	return errNoGuard
 }
 

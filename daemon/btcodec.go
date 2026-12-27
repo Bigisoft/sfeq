@@ -609,6 +609,8 @@ func checkBtCodec() {
 					}
 					continue
 				}
+			case c.info.transport == "idle" && looks.waits():
+				left = btRetry // a stream that changed is not known yet, and something else may settle it unseen
 			}
 		}
 		if waits = true; left > 0 && (soon == 0 || left < soon) {
@@ -734,6 +736,8 @@ func switchLevel(card string, c btCardState, level string) (tried, known bool) {
 			return errNotKnown
 		} else if info.transport != "idle" {
 			return errPlays
+		} else if !btQualityOn() {
+			return errPlays // turned off meanwhile
 		}
 		tried = true
 		// before the switch: it may be the last thing that works

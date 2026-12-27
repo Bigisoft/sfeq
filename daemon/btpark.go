@@ -21,8 +21,8 @@ package main
 // (idle). Only the microphone setting for app calls (appmic.go) switches while
 // music plays; about a second of it goes to the stand-in then, unheard.
 //
-// The routing waits for all this, so it has an end (parkFor), also when the
-// sound service hangs. What is left on the stand-in then is taken off it by
+// The routing waits for all this, so it has an end (parkFor, parkEnd), also
+// when the sound service hangs. What is left on the stand-in then is taken off it by
 // the regular look (clearStandin).
 //
 // The stand-in stays loaded for the next switch: every sink that comes or
@@ -42,7 +42,8 @@ import (
 
 const (
 	standinSink = "sink.sfeq_standin"
-	parkFor     = 8 * time.Second // the longest to wait for the new sink
+	parkFor     = 8 * time.Second  // the longest to wait for the new sink
+	parkEnd     = 11 * time.Second // no question to the sound service goes on after that
 	parkLook    = 200 * time.Millisecond
 )
 
@@ -76,9 +77,24 @@ func btSinkOf(sk []sinkInfo, card string) (sinkInfo, bool) {
 	return sinkInfo{}, false
 }
 
+// errLate: a switch has taken too long, the rest is left.
+var errLate = errors.New("no time left for the sound service")
+
+// until gives every call only the time that is left until end.
+func until(end time.Time, ask func(time.Duration, ...string) (string, error)) func(...string) (string, error) {
+	return func(args ...string) (string, error) {
+		left := min(time.Until(end), pactlFor)
+		if left <= 0 {
+			return "", errLate
+		}
+		return ask(left, args...)
+	}
+}
+
 // keepPlaying runs change (a switch of card) with the streams parked; it
 // returns change's error.
 func keepPlaying(o parkOps, card string, change func() error) error {
+	end := time.Now().Add(o.timeout)
 	blind := func() error { // nothing is known about the streams
 		if o.idle {
 			return errNotKnown
@@ -144,7 +160,7 @@ func keepPlaying(o parkOps, card string, change func() error) error {
 	}
 	cerr := change()
 	dst := ""
-	for end := time.Now().Add(o.timeout); ; o.sleep(parkLook) {
+	for ; ; o.sleep(parkLook) {
 		if out, err := o.pactl("list", "sinks"); err == nil {
 			// refused: the old sink still exists; cut off: it may be a new one
 			if s, ok := btSinkOf(parseSinks(out), card); ok && (cerr != nil || s.idx != bt.idx) {
@@ -339,6 +355,7 @@ func parkAndSwitch(card string, idle bool, change func() error) error {
 	routeMu.Lock()
 	defer routeMu.Unlock()
 	o := liveParkOps()
+	o.pactl = until(time.Now().Add(parkEnd), pactlIn)
 	o.idle = idle
 	mu.Lock()
 	active := outs.active
