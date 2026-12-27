@@ -40,7 +40,9 @@ import (
 
 // guardServers: checksum of libpulsecore -> package, see guard/servers.
 var guardServers = map[string]string{
-	"5eb9d3dc9f8b00eceeacc1f0a6575a85a30aa822adbf21679189c0f724b9e12f": "17.0+git2-1.13.1.jolla",
+	"27a55595305eb402cf5b053744804bfc84039aa7054dc758266c2fef0f054d31": "17.0+git1-1.12.1.jolla", // Sailfish OS 5.1
+	"5eb9d3dc9f8b00eceeacc1f0a6575a85a30aa822adbf21679189c0f724b9e12f": "17.0+git2-1.13.1.jolla", // Sailfish OS 5.2
+	"ef5c73c74e9912cf53a5170f18e192d811416327c04ad96d5dfe1470d51b70f2": "17.0+git2-1.13.3.jolla", // Sailfish OS 5.3
 }
 
 const (
