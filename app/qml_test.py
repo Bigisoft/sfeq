@@ -583,10 +583,6 @@ def test_quality_waits_for_a_pause():
     assert box.property("currentIndex") == 1
     assert any("High comes at the next pause of the music: pause it for about ten seconds." in t for t in a.texts() + [box.property("description")])
     a.shot("page-quality-waits")
-    a = App(**dict(BT, btDevice=dict(SPEAKER, later="sbc_xq_453", level="sbc_xq_453", choice="sbc_xq_453", auto=True)))
-    open_device(a)
-    assert any("High comes by itself in a longer pause" in t for t in a.texts() + [a.with_prop("label", "Bluetooth quality").property("description")])
-    a.clean()
     # a tap shows it at once, before the service answers
     a = App(**dict(BT, btDevice=dict(SPEAKER, levels=[LEVELS[0], dict(LEVELS[1], state="proven")])))
     a.js("showBtDevLevel('sbc_xq_453')")

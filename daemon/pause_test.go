@@ -66,7 +66,7 @@ func newPauseWorld(t *testing.T) *pauseWorld {
 	w.event("Event 'new' on card #1")
 	btc.Lock()
 	btc.seen = map[string]time.Time{pauseCard: time.Now().Add(-time.Minute)}
-	btc.switched, btc.stepped, btc.trials, btc.judged = map[string]string{}, nil, nil, nil
+	btc.switched, btc.trials, btc.judged = map[string]string{}, nil, nil
 	btc.Unlock()
 	saveBtDevice(pauseAddr, func(d *btDevice) { *d = btDevice{Codec: "sbc_xq_453", Proven: []string{"sbc_xq_453"}, Told: true} })
 	wantLevel(pauseAddr, "sbc_xq_453")
@@ -81,7 +81,7 @@ func newPauseWorld(t *testing.T) *pauseWorld {
 		levelTimer.Unlock()
 		liveBluez.connected(pauseAddr, false, time.Now())
 		btc.Lock()
-		btc.seen, btc.switched, btc.stepped, btc.trials, btc.judged = nil, nil, nil, nil, nil
+		btc.seen, btc.switched, btc.trials, btc.judged = nil, nil, nil, nil
 		btc.Unlock()
 		trialActive.Store(false)
 		wantLevel(pauseAddr, "")
@@ -324,73 +324,21 @@ func TestTheChannelStartsInTheLastMoment(t *testing.T) {
 	}
 }
 
-// Without a tap a device goes to the chosen level that works, once in a
-// connection, and only when it has been connected and quiet for longer.
-func TestTheChoiceComesByItselfLater(t *testing.T) {
-	w := newPauseWorld(t)
-	wantLevel(pauseAddr, "")
-	w.pause()
-	liveBluez.connected(pauseAddr, true, time.Now().Add(-autoCalm/2))
-	w.quiet(time.Hour)
-	w.want("connected a short time ago", "sbc_xq_453")
-	st := currentBtDevice()
-	st.show("sbc_xq_453", "")
-	if !st.Auto || st.Level != "sbc_xq_453" {
-		t.Errorf("%+v", st)
-	}
-	liveBluez.connected(pauseAddr, true, time.Now().Add(-autoCalm))
-	w.event("Event 'change' on sink-input #6")
-	w.quiet(btPause)
-	w.want("a pause that is enough for a tap", "sbc_xq_453")
-	w.quiet(autoPause)
-	w.want("a longer one", "", "sbc_xq_453")
-	// it goes back, whatever the reason: not again in this connection
-	w.Lock()
-	w.have = "sbc"
-	w.Unlock()
-	btc.Lock()
-	btc.seen = map[string]time.Time{pauseCard: time.Now().Add(-time.Hour)}
-	btc.Unlock()
-	w.quiet(time.Hour)
-	if w.sent != 1 {
-		t.Errorf("switched %d times", w.sent)
-	}
-}
-
-func TestAutoLevel(t *testing.T) {
-	all := map[string]int{"sbc": 328, "sbc_xq_453": 452, "sbc_xq_552": 551}
-	high, highest := "sbc_xq_453", "sbc_xq_552"
-	for _, c := range []struct {
-		name, have string
-		rec        btDevice
-		rates      map[string]int
-		want       string
-	}{
-		{"no choice", "sbc", btDevice{Proven: []string{high}}, all, ""},
-		{"no choice, at a level nobody tested", highest, btDevice{}, all, ""},
-		{"at the choice", high, btDevice{Codec: high, Proven: []string{high}}, all, ""},
-		{"it works", "sbc", btDevice{Codec: high, Proven: []string{high}}, all, high},
-		{"it has not worked yet", "sbc", btDevice{Codec: high}, all, ""},
-		{"it failed", "sbc", btDevice{Codec: high, Proven: []string{high}, Failed: []string{high}}, all, ""},
-		{"not offered now", "sbc", btDevice{Codec: high, Proven: []string{high}}, map[string]int{"sbc": 328}, ""},
-		{"Standard was chosen", high, btDevice{Codec: "sbc", Proven: []string{high}}, nil, "sbc"},
-		{"at a level that failed", highest, btDevice{Failed: []string{highest}, Proven: []string{high}}, all, "sbc"},
-	} {
-		if got := autoLevel(c.have, c.rec, c.rates); got != c.want {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+// Without a tap nothing is switched: not to the choice, and not away from a
+// level that failed.
+func TestNothingIsSwitchedWithoutATap(t *testing.T) {
+	for _, have := range []string{"sbc", "sbc_xq_552"} {
+		w := newPauseWorld(t)
+		wantLevel(pauseAddr, "")
+		saveBtDevice(pauseAddr, func(d *btDevice) { d.Failed = []string{"sbc_xq_552"} })
+		w.Lock()
+		w.have = have
+		w.Unlock()
+		w.pause()
+		w.quiet(time.Hour)
+		if w.sent != 0 || levelWaits.Load() {
+			t.Errorf("from %s", have)
 		}
-	}
-}
-
-// A choice that has not worked on the device yet needs a tap.
-func TestNothingUntriedComesByItself(t *testing.T) {
-	w := newPauseWorld(t)
-	wantLevel(pauseAddr, "")
-	saveBtDevice(pauseAddr, func(d *btDevice) { d.Proven = nil })
-	w.pause()
-	w.quiet(time.Hour)
-	if w.sent != 0 || levelWaits.Load() {
-		t.Error("switched")
 	}
 }
 
@@ -449,7 +397,6 @@ func TestTheQualityIsTurnedOff(t *testing.T) {
 
 func TestAWishEndsWithTheConnection(t *testing.T) {
 	w := newPauseWorld(t)
-	saveBtDevice(pauseAddr, func(d *btDevice) { d.Proven = nil }) // or it would come by itself
 	w.quiet(time.Hour)
 	w.want("it plays", "sbc_xq_453")
 	usePactl(t, func(a ...string) (string, error) {
@@ -849,67 +796,5 @@ func TestASwitchEndsInTime(t *testing.T) {
 	}
 	if _, err := ask("list"); !errors.Is(err, errLate) {
 		t.Error(err)
-	}
-}
-
-// A level that has just failed may have frozen the device: nothing is sent to
-// it in this connection, also not when the sound service or this one was
-// started again since.
-func TestNothingIsSentAfterAFailure(t *testing.T) {
-	for _, since := range []string{"nothing", "the sound service", "this one"} {
-		w := newPauseWorld(t)
-		wantLevel(pauseAddr, "")
-		saveBtDevice(pauseAddr, func(d *btDevice) { *d = btDevice{Told: true} })
-		w.Lock()
-		w.have = "sbc_xq_453" // it connected by itself like that
-		w.Unlock()
-		liveBluez.connected(pauseAddr, true, time.Now().Add(-time.Hour))
-		w.quiet(time.Second)
-		btc.Lock()
-		if btc.trials[pauseCard] == nil {
-			t.Fatal("no trial")
-		}
-		levelFailed(pauseCard, pauseAddr, "x", "sbc_xq_453", soundRunID(), "test")
-		btc.Unlock()
-		w.pause()
-		switch since {
-		case "the sound service": // for a moment there is no card
-			usePactl(t, func(a ...string) (string, error) {
-				if strings.Join(a, " ") == "list cards" {
-					return "", nil
-				}
-				return w.pactl(a...)
-			})
-			looks.changed(true)
-			checkBtCodec()
-			usePactl(t, w.pactl)
-			looks.changed(true)
-		case "this one":
-			btc.Lock()
-			btc.stepped = nil
-			btc.Unlock()
-			liveBluez.connected(pauseAddr, false, time.Now()) // it has not seen the beginning
-		}
-		old := func() {
-			btc.Lock()
-			btc.seen = map[string]time.Time{pauseCard: time.Now().Add(-time.Hour)}
-			btc.Unlock()
-		}
-		old()
-		w.quiet(time.Hour)
-		if w.quiet(time.Hour); w.sent != 0 {
-			t.Errorf("sent %d after a start of %s", w.sent, since)
-		}
-		// the next connection, a minute old
-		btc.Lock()
-		if btc.stepped != nil {
-			btc.stepped[pauseAddr] = time.Now().Add(-time.Hour)
-		}
-		btc.Unlock()
-		liveBluez.connected(pauseAddr, true, time.Now().Add(-autoCalm))
-		old()
-		if w.quiet(time.Hour); w.sent != 1 {
-			t.Errorf("next connection after %s: sent %d", since, w.sent)
-		}
 	}
 }

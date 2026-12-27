@@ -494,8 +494,6 @@ ApplicationWindow {
             return ""
         var now = btLevelName(btDev.codecNow), l = btLevel(btDev.codecNow)
         var t = "Playing now: " + now + (btDev.kbps > 0 ? ", " + btDev.kbps + " kbit/s" : "") + "."
-        if (btDev.auto)
-            return t + " " + btLevelName(btDev.later) + " comes by itself in a longer pause of the music."
         if (btDev.later)
             return t + " " + btLevelName(btDev.later) + " comes at the next pause of the music: pause it for about ten seconds."
         if (l && l.state === "testing")
@@ -601,7 +599,6 @@ ApplicationWindow {
         var d = JSON.parse(JSON.stringify(btDev))
         d.level = id
         d.later = id === d.codecNow ? "" : id
-        d.auto = false
         btDev = d
     }
 

@@ -421,7 +421,6 @@ func endTrial(card string) {
 // from before. btc is locked.
 func levelFailed(card, key, name, level, run, why string) {
 	endTrial(card)
-	noStep(key) // it may hang: nothing is sent to it now
 	if !sameSound(run) {
 		log.Printf("bluetooth music: %s at %s: %s; but the sound service or BlueZ ended meanwhile, so the level is not to blame", card, level, why)
 		setTrial(key, "")

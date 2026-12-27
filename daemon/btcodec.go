@@ -5,11 +5,8 @@ package main
 // mode with a higher bitpool (453 or 552 kbit/s), but never selects it.
 //
 // The level belongs to one device (by its Bluetooth address). It changes when
-// the user taps another one. A new device plays what it connected with, which
-// is Standard. A device that connected at another level than the chosen one is
-// switched to it once in that connection, if that level has worked on it, and
-// away from one that failed in an earlier one (autoLevel); that waits longer
-// than a tap.
+// the user taps another one, and never otherwise. A new device plays what it
+// connected with, which is Standard.
 //
 // A switch closes the device's music channel and opens another. Devices, BlueZ
 // and the sound service take that badly in the middle of something, so it is
@@ -67,10 +64,7 @@ const (
 	// sound service takes to stop an idle channel, so the switch does not
 	// meet that; a moment longer than looksQuiet, so a stream that changed is
 	// known.
-	btPause = looksQuiet + time.Second
-	// the same without a tap: nobody waits for it, so there is no hurry
-	autoCalm  = time.Minute
-	autoPause = 20 * time.Second
+	btPause   = looksQuiet + time.Second
 	btRetry   = 10 * time.Second // look again after BlueZ gave no answer
 	btPending = 2 * time.Second  // how long a music channel takes to start
 	callLater = 30 * time.Second // look again whether the call is over
@@ -83,7 +77,6 @@ var btc struct {
 	seen     map[string]time.Time // card -> since when it is in A2DP mode
 	again    time.Time            // when lookAgain looks
 	switched map[string]string    // card -> the level the service switched it to in this connection
-	stepped  map[string]time.Time // address -> nothing is switched without a tap in connections that began before
 	trials   map[string]*btTrial  // card -> the level it is trying out
 	judged   map[string]string    // card -> the level that passed in this connection
 	unread   int                  // looks in a row without an answer about a device
@@ -116,9 +109,6 @@ type btDeviceState struct {
 	card      string // the card it was read from
 	// the level the user tapped, which comes at the next pause
 	Later string `json:"later,omitempty"`
-	// it comes without a tap, in a longer pause
-	Auto bool `json:"auto,omitempty"`
-	auto string
 }
 
 // btLevel is a level on one device. State: "" nothing to say, "proven",
@@ -163,10 +153,7 @@ func levelStates(rates map[string]int, rec btDevice, have string, noise bool) []
 // show fills in what changes between two checks: the user's choice, and the
 // one that waits for a pause, "" for none.
 func (b *btDeviceState) show(choice, waits string) {
-	b.Choice, b.Level, b.Later, b.Auto = choice, b.CodecNow, "", false
-	if waits == "" && b.auto != "" {
-		waits, b.Auto = b.auto, true
-	}
+	b.Choice, b.Level, b.Later = choice, b.CodecNow, ""
 	if waits != "" && waits != b.CodecNow {
 		b.Level, b.Later = waits, waits
 	} else if choice != "" && choice != b.CodecNow && b.Reason == "" {
@@ -332,36 +319,6 @@ func lookAgain(d time.Duration) {
 	}
 	btc.again = now.Add(d)
 	checkLater(d)
-}
-
-// autoLevel: where a device goes without a tap, "" nowhere: to the chosen level
-// that has worked on it, or to Standard from one that failed on it.
-func autoLevel(have string, rec btDevice, rates map[string]int) string {
-	to := rec.Codec
-	if to == "" && slices.Contains(rec.Failed, have) {
-		to = "sbc"
-	}
-	if to == have || to != "sbc" && (rates[to] == 0 || needsTrial(rec, to) || slices.Contains(rec.Failed, to)) {
-		return ""
-	}
-	return to
-}
-
-// noStep: nothing is switched without a tap any more until the device connects
-// again; btc is locked.
-func noStep(addr string) {
-	if btc.stepped == nil {
-		btc.stepped = map[string]time.Time{}
-	}
-	btc.stepped[addr] = time.Now()
-}
-
-// mayStep: BlueZ told of the beginning of this connection, and nothing has
-// happened in it. One from before this service started is not known.
-func mayStep(addr string) bool {
-	now := time.Now()
-	d, ok := liveBluez.connectedFor(addr, now)
-	return ok && now.Add(-d).After(btc.stepped[addr])
 }
 
 // remembered: BlueZ's memory of the device is right, because the service
@@ -614,14 +571,7 @@ func checkBtCodec() {
 		if c.rec.Forget && remembered(c.rec, c.have, btc.switched[card.name]) {
 			saveBtDevice(c.key, func(d *btDevice) { d.Forget = false })
 		}
-		to, calm, pause := levelWanted(c.key), btCalm, btPause
-		tapped := to != ""
-		if !tapped && mayStep(c.key) {
-			to, calm, pause = autoLevel(c.have, c.rec, c.rates), autoCalm, autoPause
-			if shown {
-				live.auto = to
-			}
-		}
+		to := levelWanted(c.key)
 		switch {
 		case to == "":
 			continue
@@ -638,7 +588,7 @@ func checkBtCodec() {
 			levelDone(c.key, to)
 			continue
 		}
-		left := calmIn(c.key, age, still, events, calm, pause)
+		left := calmIn(c.key, age, still, events)
 		if left <= 0 && c.info.transport != "idle" && c.info.transport != "active" {
 			left = btRetry // it is starting, or not known: no event will tell
 		}
@@ -649,15 +599,11 @@ func checkBtCodec() {
 			case rests && inCall():
 				left = callLater
 			case rests:
-				tried, known := switchLevel(card.name, c, to, tapped)
+				tried, known := switchLevel(card.name, c, to)
 				unread = unread || !known
 				left = btRetry // something began, perhaps without an event
 				if tried {
 					levelDone(c.key, to)
-					noStep(c.key)
-					if shown {
-						live.auto = ""
-					}
 					if shown && btc.switched[card.name] == to {
 						live.CodecNow, live.Kbps = to, 0
 					}
@@ -734,22 +680,22 @@ func levelLook(in time.Duration) {
 	levelTimer.t = checkLater(in + 100*time.Millisecond)
 }
 
-// connectedLeft: how long until the device is connected for so long.
-func connectedLeft(addr string, calm time.Duration) time.Duration {
+// connectedLeft: how long until the device is connected for btCalm.
+func connectedLeft(addr string) time.Duration {
 	d, ok := liveBluez.connectedFor(addr, time.Now())
 	if !ok {
 		return 0
 	}
-	return max(0, calm-d)
+	return max(0, btCalm-d)
 }
 
 // calmIn: how long until a switch may be made if nothing changes. Without
 // the events nobody knows whether something changed.
-func calmIn(addr string, age, still time.Duration, events bool, calm, pause time.Duration) time.Duration {
+func calmIn(addr string, age, still time.Duration, events bool) time.Duration {
 	if !events {
-		return pause
+		return btPause
 	}
-	return max(calm-age, pause-still, connectedLeft(addr, calm), 0)
+	return max(btCalm-age, btPause-still, connectedLeft(addr), 0)
 }
 
 // deviceRests: nothing plays to the device and its music channel sleeps.
@@ -781,7 +727,7 @@ func deviceRests(card, transport string) (rests, known bool) {
 
 // switchLevel makes one switch; btc is locked. tried false: it was not made,
 // because something plays or, known false, that is not known.
-func switchLevel(card string, c btCardState, level string, tapped bool) (tried, known bool) {
+func switchLevel(card string, c btCardState, level string) (tried, known bool) {
 	run := soundRunID()
 	// the switch makes the card's sink anew: keep the streams on it alive
 	err := parkAndSwitch(card, true, func() error {
@@ -801,7 +747,7 @@ func switchLevel(card string, c btCardState, level string, tapped bool) (tried, 
 		} else {
 			setTrial(c.key, "") // of the level it leaves
 		}
-		log.Printf("bluetooth music: %s: switching from %s to %s, tapped: %v", card, c.have, level, tapped)
+		log.Printf("bluetooth music: %s: switching from %s to %s, as the user chose", card, c.have, level)
 		return switchCodec(card, level)
 	})
 	if !tried {
