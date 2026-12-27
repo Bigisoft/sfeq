@@ -489,6 +489,9 @@ func ensureSink() {
 		}
 	}
 	insOut, err := looks.list("sink-inputs")
+	if errors.Is(err, errNoGuard) {
+		oldPlugin.Store(len(mains) > 0) // until the next start of the sound service
+	}
 	if err != nil {
 		return // whether the policy starts music there or a call runs is not known
 	}

@@ -274,7 +274,8 @@ func (l *soundLooks) list(what string) (string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.open[what] = false
-	if l.failed = err != nil; l.failed {
+	l.failed = err != nil && !errors.Is(err, errNoGuard) // that is no trouble of the sound service
+	if err != nil {
 		delete(l.have, what)
 		l.fails[what]++
 		return "", err
@@ -569,6 +570,9 @@ func lookAtSound() {
 	}
 	checkLost()
 	if sweep {
+		if guardAgain.Load() {
+			checkGuard()
+		}
 		// the move memory keeps it from moving a stream the policy put back
 		ensureSink()
 		followSound()
@@ -578,9 +582,6 @@ func lookAtSound() {
 		routeMu.Unlock()
 		checkCallMusic() // for the streams that waited
 		route()
-		if guardAgain.Load() {
-			checkGuard()
-		}
 		if routeAgain.Load() {
 			askRouteSoon()
 		}

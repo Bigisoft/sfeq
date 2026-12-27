@@ -52,6 +52,7 @@ const (
 	guardEnds   = 3                // so many runs in a row that ended by themselves do too, however long they were
 	guardTries  = 3                // of loading it in one run, when that is not confirmed
 	guardUnsure = 5                // so many in a row that seem to be for the user do too
+	guardGives  = 6                // so many tries, half a minute apart, before the app is told that it is not there
 )
 
 // guardRev is the checksum of the module's source, set at build time.
@@ -241,6 +242,7 @@ var (
 	guardMu    sync.Mutex
 	guardSaid  string
 	guardAgain atomic.Bool // the regular look tries again
+	guardWaits int         // tries in a row that did not settle it
 	guardPath  = filepath.Join(dir, "guard.json")
 	// replaced in tests
 	checkGuard = func() { guardNow(true) }
@@ -253,6 +255,19 @@ func guardNow(want bool) {
 	if s := keepGuard(liveGuardOps(), want); s != "" && s != guardSaid {
 		guardSaid = s
 		log.Printf("guard: %s", s)
+	}
+	if mods, err := looks.list("modules"); err == nil {
+		_, there := guardLoaded(mods)
+		if guardWaits++; there || !guardAgain.Load() {
+			guardWaits = 0
+		}
+		setLimited(want && !there && (!guardAgain.Load() || guardWaits >= guardGives))
+	}
+}
+
+func setLimited(on bool) {
+	if limited.Swap(on) != on && on {
+		log.Printf("no stream is listed or moved in this sound service: Bluetooth has no equalizer, and nothing is done for app calls")
 	}
 }
 

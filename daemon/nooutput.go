@@ -11,12 +11,15 @@ package main
 //
 // The sound server module puts such streams back before anybody is answered
 // (guard.go), but it is only for the sound services it was compared with.
-// Without it nothing here touches the streams while the route the policy last
-// chose has no output. The route is in the policy module's properties and the
-// outputs are in `pactl list sinks`; neither question touches a stream.
+// Without it no stream is listed, moved or set, whatever the route looks like
+// just now: it can change between a look and the question. What still works then
+// (limitedTo) is the equalizer for the phone's own output, as far as the policy
+// itself starts music on it (placed.go). None is loaded beside it or on a
+// Bluetooth device, because the music would have to be moved there.
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"sync/atomic"
@@ -24,7 +27,10 @@ import (
 	"sfeq/internal/eqroute"
 )
 
-var errNoRouteOutput = errors.New("the music has no output just now, its streams are left alone")
+var (
+	errNoRouteOutput = errors.New("the music has no output just now, its streams are left alone")
+	errNoGuard       = fmt.Errorf("without the module nothing is asked about the streams: %w", errNoRouteOutput)
+)
 
 // touchesStreams: a pactl call that reads or changes streams.
 func touchesStreams(args []string) bool {
@@ -59,6 +65,22 @@ func routeHasOutput(route string, rules []eqroute.Match, sinks []namedProps) boo
 
 var noOutputSaid atomic.Bool
 
+// limited: the module is not there and will not be in this run of the sound
+// service.
+var limited atomic.Bool
+
+// limitedTo is what the app is told: "" no limits, "phone" only the phone's own
+// output has the equalizer, "nothing" not even that.
+func limitedTo(used bool) string {
+	switch {
+	case !limited.Load():
+		return ""
+	case used:
+		return "phone"
+	}
+	return "nothing"
+}
+
 // musicHasOutput asks the sound service: nil when the streams may be touched.
 func musicHasOutput() error {
 	mods, err := looks.list("modules")
@@ -68,10 +90,12 @@ func musicHasOutput() error {
 	if _, ok := guardLoaded(mods); ok {
 		return nil
 	}
-	return routeWithOutput(mods)
+	return errNoGuard
 }
 
-// routeWithOutput is musicHasOutput without the module.
+// routeWithOutput: does the route the policy last chose have an output? It is in
+// the policy module's properties and the outputs are in `pactl list sinks`;
+// neither question touches a stream. The module is loaded only then.
 func routeWithOutput(mods string) error {
 	route := routeTarget(mods)
 	rules := eqroute.Phone.Outputs(route)

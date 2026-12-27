@@ -53,6 +53,9 @@ ApplicationWindow {
     property var btDev: null
     // everything about the quality of Bluetooth music, on or off
     property bool btQuality: true
+    // the service does not know this sound system: "phone", it only works on the
+    // phone's own output, or "nothing"
+    property string limited: ""
     // connected devices no sound can go to: { addr, name }
     property var btSilent: []
     // the last of them, for some minutes after it went: it has to be
@@ -153,6 +156,13 @@ ApplicationWindow {
         else if (compat)
             p.push({ "title": "Paused on this phone", "error": false,
                      "text": "The equalizer is paused on this phone: its sound system does not handle it the way the equalizer needs, so your music plays without it instead of stopping. To help get it working here, run sfeq --diag in the Terminal and share the file it saves." })
+        // not beside the note that asks for a restart: it works after that
+        else if (limited === "phone")
+            p.push({ "title": "Not used for Bluetooth", "error": false,
+                     "text": "This version of the equalizer cannot handle every kind of music safely in this phone's sound system. So it only changes the sound of the phone's speaker and wired headphones: Bluetooth music and calls in Android apps play without it. An update of the equalizer can bring that back." })
+        else if (limited && soundSteps === 0)
+            p.push({ "title": "Paused on this phone", "error": false,
+                     "text": "This version of the equalizer cannot work safely in this phone's sound system, so your music plays without it. An update of the equalizer can bring it back." })
         for (var i = 0; i < btSilent.length; i++)
             p.push({ "name": btSilent[i].name || "A Bluetooth device", "title": ": no sound", "error": true, "restart": true, "text": btSilentText(btSilent[i]) })
         if (wasSilent && btSilent.length === 0)
@@ -270,6 +280,7 @@ ApplicationWindow {
             appCallMic = s.appCallMic || ""
             btDev = s.btDevice || null
             btQuality = !s.noBtQuality
+            limited = s.limited || ""
             readSilent(s)
             soundAdvice = s.soundAdvice === true
             soundSince = s.soundSince || 0
@@ -299,6 +310,7 @@ ApplicationWindow {
             appCall = s.appCall === true
             btDev = s.btDevice || null
             btQuality = !s.noBtQuality
+            limited = s.limited || ""
             readSilent(s)
             soundAdvice = s.soundAdvice === true
             soundSince = s.soundSince || 0
@@ -556,7 +568,8 @@ ApplicationWindow {
 
     // why the quality of a device cannot be shown
     function noQualityText(key) {
-        return !btQuality ? "Bluetooth quality is turned off on the Devices page."
+        return limited ? "Its Bluetooth quality cannot be chosen: this version of the equalizer cannot do it safely in this phone's sound system."
+             : !btQuality ? "Bluetooth quality is turned off on the Devices page."
              : restartingSound ? "Its Bluetooth quality is not known while the sound restarts."
              : !serviceUp ? "Its Bluetooth quality is not known: the equalizer service is not running."
              : silentOf(key) ? "Its Bluetooth quality can be chosen when its music channel works again."

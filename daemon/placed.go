@@ -26,6 +26,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"log"
 	"os"
 	"os/exec"
@@ -64,6 +65,24 @@ func routeInUse(sk []sinkInfo, ins []input) bool {
 		}
 	}
 	return false
+}
+
+// placedUnseen is that as far as it can be told without the streams: the sound
+// service started after the rule was written, and our output for it is there.
+func placedUnseen() bool {
+	if !limited.Load() {
+		return false
+	}
+	fi, err := os.Stat(routePaths.File)
+	if err != nil {
+		return false
+	}
+	start := soundServiceStart()
+	if start.IsZero() || changedAt(fi).After(start) {
+		return false
+	}
+	main, ok := findSink(parseSinks(looks.last("sinks")), eqSink)
+	return ok && main.route
 }
 
 // startsRight: new music starts where it should, so there is nothing to do for
@@ -130,7 +149,7 @@ func findStalled() {
 // again when it starts. No other value is written after it.
 func passThrough() {
 	sk, ins, ok := soundState()
-	if !ok || placedOn(sk, ins) == "" {
+	if !(ok && placedOn(sk, ins) != "") && !placedUnseen() {
 		return
 	}
 	bandsMu.Lock() // for good: the program ends
@@ -155,6 +174,7 @@ var (
 	askRouteSoon = func() { go askRoute() }
 	routeWant    = func() (string, eqroute.Match, error) { return routePaths.Want() }
 	startArgs    = loadArgs
+	policyRead   = policyRuleLoaded
 	// the root helper answers: the user may have switched it off
 	helperOn = func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -286,8 +306,11 @@ func askRoute() {
 		routeAgain.Store(true)
 		return
 	}
+	// Without the streams it goes by the files: the rule itself keeps the
+	// equalizer's own stream "internal", like the policy rule before it
 	insOut, err := looks.list("sink-inputs")
-	if err != nil {
+	unseen := limited.Load() && errors.Is(err, errNoGuard)
+	if err != nil && !unseen {
 		routeAgain.Store(true)
 		return
 	}
@@ -305,6 +328,9 @@ func askRoute() {
 		failed: want != "" && failed(want), compat: compat.Load(), modules: mods}
 	sk := parseSinks(out)
 	ruleLater.Store(!startFileWorks(mods, sk) && routeFits(st, false) && helperOn())
+	if unseen && !policyRead() {
+		return
+	}
 	if len(mainEqs(sk)) == 0 && !(there && failed(string(have))) {
 		return // nothing is known yet
 	}

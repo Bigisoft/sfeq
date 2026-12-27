@@ -439,7 +439,11 @@ func readBtCard(card btCard) (btCardState, error) {
 
 // btQualityOn: the user has not turned all of this off. Without it no device is
 // asked for its level, tried out or switched; the equalizer does not need it.
+// Off too where a switch could not keep the music (limited).
 func btQualityOn() bool {
+	if limited.Load() {
+		return false
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	return !cur.NoBtQuality

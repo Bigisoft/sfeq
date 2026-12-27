@@ -203,6 +203,7 @@ func (api) State() (string, *dbus.Error) {
 	cm, cg := compatState()
 	rules := callRulesState()
 	steps := soundSteps(active)
+	limits := limitedTo(placedUnseen())
 	since := int64(0)
 	if t := soundServiceStart(); !t.IsZero() {
 		since = t.UnixMilli()
@@ -268,7 +269,9 @@ func (api) State() (string, *dbus.Error) {
 		ServiceSince int64 `json:"serviceSince"`
 		// a restart of the sound is advised (soundrun.go)
 		SoundAdvice bool `json:"soundAdvice"`
-	}{top, outs.active, states, active, kind == outSpeaker, isBtKey(kind), hdPending, cur.HDVoice && !flag && !msbc && hdRefused.Load(), hdNone, unsupported.Load(), needsRestart.Load(), steps, appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules, since, serviceSince.UnixMilli(), soundCalls.advised()}
+		// what the equalizer is limited to in this sound service (nooutput.go)
+		Limited string `json:"limited,omitempty"`
+	}{top, outs.active, states, active, kind == outSpeaker, isBtKey(kind), hdPending, cur.HDVoice && !flag && !msbc && hdRefused.Load(), hdNone, unsupported.Load(), needsRestart.Load(), steps, appCall.Load(), callLevel(cur), bt, silent, cm, cg, oldPlugin.Load(), rules, since, serviceSince.UnixMilli(), soundCalls.advised(), limits}
 	b, _ := json.Marshal(st)
 	return string(b), nil
 }

@@ -73,6 +73,9 @@ func ruleUsed(start time.Time) (used, known bool) {
 	if !ruleSeen.start.Equal(start) {
 		ruleSeen.start, ruleSeen.used, ruleSeen.known = start, false, false
 	}
+	if limited.Load() {
+		return placedUnseen(), true
+	}
 	if sinks, inputs, ok := looks.kept(); ok {
 		ruleSeen.used, ruleSeen.known = routeInUse(parseSinks(sinks), parseInputs(inputs)), true
 	}

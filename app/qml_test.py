@@ -615,6 +615,27 @@ def test_quality_turned_off():
     a.clean()
 
 
+def test_unknown_sound_system():
+    a = App(**dict(BT, limited="phone", btDevice=None))
+    s = a.item("statusText")
+    assert s.property("text") == "Not used for Bluetooth" and s.width() >= s.implicitWidth() and not a.item("qualityRow").isVisible()
+    a.tap(a.item("status"))
+    assert any("only changes the sound of the phone's speaker" in t for t in a.texts()) and not shown(a, "restartSound")
+    a.shot("limited")
+    a.pop()
+    a.tap(a.item("devicesRow"))
+    assert not a.item("btQuality").isVisible()
+    a.tap(a.item("playingDevice"))
+    assert "cannot be chosen" in a.item("noQuality").property("text")
+    a.clean()
+    a = App(limited="nothing")
+    assert a.item("statusText").property("text") == "Paused on this phone"
+    # the restart that is left comes first
+    a = App(limited="nothing", soundSteps=1)
+    assert a.item("statusText").property("text") == "Playing on Phone speaker" and shown(a, "restartNote")
+    a.clean()
+
+
 def test_battery():
     row = lambda a: a.item("devicesRow").property("name") + a.item("devicesRow").property("value")
     with_battery = lambda key, *b: [dict(o, battery=list(b)) if o["key"] == key else o for o in OUTPUTS]
