@@ -410,20 +410,18 @@ func TestDownWaitsToo(t *testing.T) {
 	}
 }
 
-// Everything about the quality can be turned off, also while a level waits or is
-// tried out.
-func TestTheQualityIsTurnedOff(t *testing.T) {
+// Where a switch could not keep the music nothing is switched or tried out, also
+// what was under way (limited).
+func TestTheQualityIsLimited(t *testing.T) {
 	w := newPauseWorld(t)
-	t.Cleanup(func() { mu.Lock(); cur.NoBtQuality = false; mu.Unlock() })
+	t.Cleanup(func() { limited.Store(false) })
 	w.quiet(time.Hour)
 	w.want("it plays", "sbc_xq_453")
 	btc.Lock()
 	setTrial(pauseAddr, "sbc")
 	beginTrial(pauseCard, pauseAddr, "x", "sbc", 0, false)
 	btc.Unlock()
-	mu.Lock()
-	cur.NoBtQuality = true
-	mu.Unlock()
+	limited.Store(true)
 	asked := 0
 	usePactl(t, func(a ...string) (string, error) { asked++; return w.pactl(a...) })
 	w.pause()
@@ -437,9 +435,7 @@ func TestTheQualityIsTurnedOff(t *testing.T) {
 	if (api{}).SetBtDeviceCodec(pauseAddr, "sbc") == nil {
 		t.Error("a tap in an old notification")
 	}
-	mu.Lock()
-	cur.NoBtQuality = false
-	mu.Unlock()
+	limited.Store(false)
 	w.quiet(time.Hour)
 	w.quiet(time.Hour)
 	if w.sent != 0 {
@@ -812,19 +808,17 @@ func TestAfterACall(t *testing.T) {
 	}
 }
 
-func TestTurnedOffRightBeforeTheSwitch(t *testing.T) {
+func TestLimitedRightBeforeTheSwitch(t *testing.T) {
 	w := newPauseWorld(t)
 	lookup := bluez.(stubBluez)
 	n := 0
 	bluez = stubBluez{func() btDeviceInfo {
 		if n++; n > 1 {
-			mu.Lock()
-			cur.NoBtQuality = true
-			mu.Unlock()
+			limited.Store(true)
 		}
 		return lookup.info()
 	}}
-	defer func() { mu.Lock(); cur.NoBtQuality = false; mu.Unlock() }()
+	defer limited.Store(false)
 	w.pause()
 	if w.quiet(time.Hour); w.sent != 0 || n < 2 {
 		t.Errorf("sent %d, looked %d times", w.sent, n)

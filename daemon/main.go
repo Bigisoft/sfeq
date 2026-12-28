@@ -35,7 +35,7 @@
 //   - Calls, alarms, ringtones and system sounds are left alone.
 //   - D-Bus API on the session bus for the settings app: org.sfeq
 //     /org/sfeq State() -> JSON, Set(JSON), SetCallMusic(int),
-//     SetBtDeviceCodec(address, codec), SetBtQuality(bool),
+//     SetBtDeviceCodec(address, codec),
 //     SetSound(output, JSON), ForgetSound(output),
 //     RestartSound(from) -> why not; signals CallChanged(bool), OutputChanged().
 package main
@@ -126,9 +126,6 @@ type settings struct {
 	// learned about it. Kept by the service: Set leaves it
 	// alone, SetBtDeviceCodec changes it.
 	BtDevices map[string]btDevice `json:"btDevices,omitempty"`
-	// The user turned off everything about the quality of Bluetooth music
-	// (btcodec.go). Set only through SetBtQuality.
-	NoBtQuality bool `json:"noBtQuality,omitempty"`
 	// The sound of every output: "speaker", "wired" and Bluetooth devices by
 	// address. The one at the top is that of the output in use (sounds.go).
 	Sounds map[string]sound `json:"sounds,omitempty"`
@@ -300,9 +297,8 @@ func (api) Set(js string) *dbus.Error {
 		s.Sounds = cur.Sounds // forgotten in the meantime
 	}
 	s.setSound(s.Sounds[outs.active])
-	s.CallMusic = cur.CallMusic     // only SetCallMusic changes it
-	s.NoBtQuality = cur.NoBtQuality // only SetBtQuality changes it
-	s.BtDevices = cur.BtDevices     // only the service and SetBtDeviceCodec change it
+	s.CallMusic = cur.CallMusic // only SetCallMusic changes it
+	s.BtDevices = cur.BtDevices // only the service and SetBtDeviceCodec change it
 	hdChanged := cur.HDVoice != s.HDVoice
 	if s.AppCallMic != "headset" {
 		s.AppCallMic = ""

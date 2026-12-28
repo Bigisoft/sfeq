@@ -504,7 +504,7 @@ def test_devices_page():
     a.tap(a.item("devicesRow"))
     a.shot("page-devices")
     rows = [(i.property("title"), i.property("value")) for i in a.items() if i.metaObject().indexOfProperty("value") >= 0 and i.metaObject().indexOfProperty("title") >= 0]
-    assert rows == [("Test Speaker", "Rock, enhancer Music, Standard quality"), ("Phone speaker", "Flat, enhancer Off"),
+    assert rows == [("Test Speaker", "Rock, enhancer Music"), ("Phone speaker", "Flat, enhancer Off"),
                     ("Wired headphones", "Rock, enhancer Off"), ("Test Earbuds", "Vocal, enhancer Voice")], rows
     assert any(t.startswith("Test Headphones is connected, but") for t in a.texts())
     # headphones plugged in while the page is open
@@ -575,47 +575,68 @@ def test_every_way_to_a_level_asks():
             a.clean()
 
 
-def test_quality_waits_for_a_pause():
-    a = App(**dict(BT, btDevice=dict(SPEAKER, later="sbc_xq_453", level="sbc_xq_453", choice="sbc_xq_453", levels=[LEVELS[0], dict(LEVELS[1], state="proven")])))
-    a.shot("quality-waits")
-    a.tap(a.item("qualityRow"))
-    box = a.with_prop("label", "Bluetooth quality")
-    assert box.property("currentIndex") == 1
-    assert any("High comes at the next pause of the music: pause it for about ten seconds." in t for t in a.texts() + [box.property("description")])
-    a.shot("page-quality-waits")
-    a = App(**dict(BT, btDevice=dict(SPEAKER, later="sbc_xq_453", level="sbc_xq_453", choice="sbc_xq_453", auto=True)))
-    open_device(a)
-    assert any("High comes by itself in a longer pause" in t for t in a.texts() + [a.with_prop("label", "Bluetooth quality").property("description")])
-    a.clean()
+def test_what_plays_and_what_was_chosen():
+    proven = [LEVELS[0], dict(LEVELS[1], state="proven"), {"id": "sbc_xq_552", "kbps": 552}]
+    dev = lambda **kw: dict(SPEAKER, levels=proven, **kw)
+    waits = dict(later="sbc_xq_453", level="sbc_xq_453", choice="sbc_xq_453")
+    for d, row, more in [
+        (dev(), "Standard, 328 kbit/s", None),
+        (dev(choice="sbc_xq_453", reason="reconnected"), "Standard now, High chosen", "Choose High again to use it, or tap Standard to keep it."),
+        (dev(**waits), "Standard now, High at the next pause", "Pause the music for about ten seconds."),
+        (dev(auto=True, **waits), "Standard now, High in a longer pause", "It comes by itself"),
+        # something else explains the difference: no second name
+        (dev(choice="sbc_xq_453", reason="unsupported"), "Standard, 328 kbit/s", "cannot play a higher level"),
+        # the longest there is
+        (dev(auto=True, choice="sbc_xq_552", later="sbc_xq_552", level="sbc_xq_552"), "Standard now, Highest in a longer pause", None),
+        (dev(choice="sbc_xq_552", later="sbc_xq_552", level="sbc_xq_552"), "Standard now, Highest at the next pause", None),
+    ]:
+        for scale in (1.3, 1):
+            a = App(scale=scale, **dict(BT, btDevice=d))
+            r = a.item("qualityRow")
+            assert r.property("value") == row, (r.property("value"), row)
+            v = [i for i in a.items(r) if i.property("text") == row][0]
+            assert v.width() >= v.implicitWidth() and v.x() + v.width() < WIDTH, row
+        if "chosen" in row:
+            a.shot("first-quality-chosen")
+        a.tap(r)
+        text = a.with_prop("label", "Bluetooth quality").property("description")
+        assert row in text and (more or "") in text, text       # the same words on both pages
+        if "chosen" in row:
+            a.shot("page-quality-chosen")
+        a.clean()
     # a tap shows it at once, before the service answers
-    a = App(**dict(BT, btDevice=dict(SPEAKER, levels=[LEVELS[0], dict(LEVELS[1], state="proven")])))
+    a = App(**dict(BT, btDevice=dev()))
     a.js("showBtDevLevel('sbc_xq_453')")
     assert a.item("qualityRow").property("value") == "Standard now, High at the next pause"
     a.js("showBtDevLevel('sbc')")
     assert a.item("qualityRow").property("value") == "Standard, 328 kbit/s"
     a.clean()
-    a = App(**dict(BT, btDevice=dict(SPEAKER, later="sbc_xq_453", level="sbc_xq_453", choice="sbc_xq_453")))
+    # so does keeping the one that plays, and leaving the question brings the words back
+    a = App(**dict(BT, btDevice=dev(choice="sbc_xq_453", reason="reconnected")))
     open_device(a)
-    a.js("choose(0)", a.with_prop("label", "Bluetooth quality"))     # stay at what plays
+    box = a.with_prop("label", "Bluetooth quality")
+    a.js("choose(2)", box)
+    a.js("pageStack.currentPage.rejected()")
+    a.pop()
+    assert "Standard now, High chosen" in box.property("description") and not a.calls("SetBtDeviceCodec")
+    a.js("choose(0)", box)
+    assert a.calls("SetBtDeviceCodec") == [[SPK, "sbc"]]
+    a.clean()
+    # stay at what plays while a level waits
+    a = App(**dict(BT, btDevice=dev(**waits)))
+    open_device(a)
+    a.js("choose(0)", a.with_prop("label", "Bluetooth quality"))
     assert a.calls("SetBtDeviceCodec") == [[SPK, "sbc"]]
     a.clean()
 
 
-def test_quality_turned_off():
-    a = App(**BT)
+def test_the_quality_is_in_one_place():
+    a = App(**dict(BT, noBtQuality=True))      # what the switch of a test version left
+    assert a.item("qualityRow").isVisible()
     a.tap(a.item("devicesRow"))
-    s = a.item("btQuality")
-    assert s.property("checked") is True and a.need() <= HEIGHT
-    a.tap(s, 0.05)
-    assert a.calls("SetBtQuality") == [[False]]
-    a.service(noBtQuality=True, btDevice=None)
-    assert s.property("checked") is False
-    a.shot("page-devices-quality-off")
-    a.tap(a.item("playingDevice"))
-    assert a.item("noQuality").property("text") == "Bluetooth quality is turned off on the Devices page." and not a.with_prop("label", "Bluetooth quality").isVisible()
-    a.pop()
-    a.pop()
-    assert not a.item("qualityRow").isVisible() and a.item("statusText").property("text") == "Playing on Test Speaker"
+    assert not any("quality" in t for t in a.texts()), a.texts()
+    assert a.need() <= HEIGHT and not a.calls("SetBtQuality")
+    a.shot("page-devices")
     a.clean()
 
 
@@ -628,7 +649,6 @@ def test_unknown_sound_system():
     a.shot("limited")
     a.pop()
     a.tap(a.item("devicesRow"))
-    assert not a.item("btQuality").isVisible()
     a.tap(a.item("playingDevice"))
     assert "cannot be chosen" in a.item("noQuality").property("text")
     a.clean()
@@ -651,7 +671,7 @@ def test_battery():
     assert row(a) == "Test Speaker, battery 80%, and 3 more", row(a)
     a.shot("first-battery")
     a.tap(a.item("devicesRow"))
-    assert a.item("playingDevice").property("value") == "Flat, enhancer Off, battery 80%, Standard quality"
+    assert a.item("playingDevice").property("value") == "Flat, enhancer Off, battery 80%"
     a.shot("page-devices-battery")
     a.tap(a.item("playingDevice"))
     assert "Battery: 80%" in a.texts()
@@ -722,11 +742,8 @@ def test_old_or_unsaved_things_are_not_shown():
     wait(30)
     assert len(a.calls("State")) == n + 1
     a.clean()
-    # no quality from before while the service is gone, and what matters is not cut
+    # what matters is not cut
     a = App(**dict(BT, noBtProtect=True, preset="rock", enhancer="music"))
-    assert a.js("soundText('%s')" % SPK) == "Protection off, Rock, enhancer Music, Standard quality"
-    a.bus.setProperty("up", False)
-    a.js("refreshStatus()")
     assert a.js("soundText('%s')" % SPK) == "Protection off, Rock, enhancer Music"
     a.clean()
 

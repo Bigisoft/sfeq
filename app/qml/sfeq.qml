@@ -51,8 +51,6 @@ ApplicationWindow {
     // level: the one that plays or that the user tapped; later: the same one
     // while it waits for a pause of the music
     property var btDev: null
-    // everything about the quality of Bluetooth music, on or off
-    property bool btQuality: true
     // the service does not know this sound system: "phone", it only works on the
     // phone's own output, or "nothing"
     property string limited: ""
@@ -282,7 +280,6 @@ ApplicationWindow {
                 callMusicLevel = s.callMusicLevel
             appCallMic = s.appCallMic || ""
             btDev = s.btDevice || null
-            btQuality = !s.noBtQuality
             limited = s.limited || ""
             limitedNow = !!s.limitedNow
             readSilent(s)
@@ -313,7 +310,6 @@ ApplicationWindow {
             hdVoiceMissing = s.hdVoiceMissing === true
             appCall = s.appCall === true
             btDev = s.btDevice || null
-            btQuality = !s.noBtQuality
             limited = s.limited || ""
             readSilent(s)
             soundAdvice = s.soundAdvice === true
@@ -399,7 +395,7 @@ ApplicationWindow {
         return l.length > 0 ? l[0] : null
     }
 
-    // "Rock, enhancer Music, Standard quality"
+    // "Rock, enhancer Music, battery 80%"
     function soundText(key) {
         if (silentOf(key))
             return "Connected, but no sound can go to it"
@@ -411,8 +407,6 @@ ApplicationWindow {
         var b = batteryText(key)
         if (b)
             t += ", battery " + b
-        if (stateKnown && btDev && btDev.addr === key)
-            t += ", " + btLevelName(btDev.codecNow) + " quality"
         return t
     }
 
@@ -488,20 +482,31 @@ ApplicationWindow {
                   : l.state === "maybe" ? " (may not work)" : "")
     }
 
-    // what the connected device really plays, and why that is not the choice
+    // what the connected device plays and, if that differs, what was chosen: for
+    // the first page and the device's own
+    function btNowText() {
+        var now = btLevelName(btDev.codecNow), l = btLevel(btDev.codecNow)
+        if (btDev.later)
+            return now + " now, " + btLevelName(btDev.later) + (btDev.auto ? " in a longer pause" : " at the next pause")
+        if (btDev.reason === "reconnected")
+            return now + " now, " + btLevelName(btDev.choice) + " chosen"
+        return now + (l && l.state === "testing" ? ", being tested" : btDev.kbps > 0 ? ", " + btDev.kbps + " kbit/s" : "")
+    }
+
+    // the same with the reason, and what helps
     function btDevText() {
         if (!btDev)
             return ""
         var now = btLevelName(btDev.codecNow), l = btLevel(btDev.codecNow)
-        var t = "Playing now: " + now + (btDev.kbps > 0 ? ", " + btDev.kbps + " kbit/s" : "") + "."
+        var t = (btDev.later || btDev.reason === "reconnected" ? "" : "Playing now: ") + btNowText() + "."
         if (btDev.auto)
-            return t + " " + btLevelName(btDev.later) + " comes by itself in a longer pause of the music."
+            return t + " It comes by itself, once, when the music pauses for about half a minute."
         if (btDev.later)
-            return t + " " + btLevelName(btDev.later) + " comes at the next pause of the music: pause it for about ten seconds."
+            return t + " Pause the music for about ten seconds."
         if (l && l.state === "testing")
-            t += " This level is being tested: play music for a few minutes, then pause it for half a minute."
+            t += " " + now + " is being tested: play music for a few minutes, then pause it for half a minute."
         if (btDev.reason === "reconnected")
-            t += " You chose " + btLevelName(btDev.choice) + ", but the device connected at " + now + ". Choose " + btLevelName(btDev.choice) + " again to use it, or tap " + now + " to keep it."
+            t += " The device connected at " + now + ". Choose " + btLevelName(btDev.choice) + " again to use it, or tap " + now + " to keep it."
         else if (btDev.reason === "unsupported")
             t += " This device cannot play a higher level."
         else if (btDev.reason === "unknown")
@@ -576,7 +581,6 @@ ApplicationWindow {
     function noQualityText(key) {
         return limitedNow ? "Its Bluetooth quality cannot be chosen until you restart the phone, because the phone's sound system ended unexpectedly."
              : limited ? "Its Bluetooth quality cannot be chosen: this version of the equalizer cannot do it safely in this phone's sound system."
-             : !btQuality ? "Bluetooth quality is turned off on the Devices page."
              : restartingSound ? "Its Bluetooth quality is not known while the sound restarts."
              : !serviceUp ? "Its Bluetooth quality is not known: the equalizer service is not running."
              : silentOf(key) ? "Its Bluetooth quality can be chosen when its music channel works again."
@@ -592,16 +596,14 @@ ApplicationWindow {
              : outputOf(key).linked ? "When music goes to it" : "Not known yet"
     }
 
-    function setBtQuality(on) {
-        btQuality = on
-        svc.typedCall("SetBtQuality", [{ "type": "b", "value": on }], function () { app.refreshStatus() }, function () { app.refreshStatus() })
-    }
-
     function showBtDevLevel(id) {
         var d = JSON.parse(JSON.stringify(btDev))
         d.level = id
         d.later = id === d.codecNow ? "" : id
         d.auto = false
+        d.choice = id
+        if (d.reason === "reconnected")
+            d.reason = ""
         btDev = d
     }
 
@@ -611,7 +613,7 @@ ApplicationWindow {
     function pickBtLevel(id) {
         if (!btDev)
             return
-        var old = btDev.level
+        var was = btDev, old = was.level
         if (id === old && !(btDev.choice && btDev.choice !== id && id === btDev.codecNow))
             return
         var addr = btDev.addr, l = btLevel(id), state = l && l.state || ""
@@ -623,7 +625,7 @@ ApplicationWindow {
         var dialog = pageStack.push(btWarning, { "warn": state, "level": btLevelName(id), "slowRadio": btDev.slowRadio === true,
                                                  "deviceName": btDev.name || "this device" })
         dialog.accepted.connect(function () { app.sendBtDevCodec(addr, id) })
-        dialog.rejected.connect(function () { if (app.btDev && app.btDev.addr === addr) app.showBtDevLevel(old) })
+        dialog.rejected.connect(function () { if (app.btDev && app.btDev.addr === addr) app.btDev = was })
     }
 
     function sendBtDevCodec(addr, id) {

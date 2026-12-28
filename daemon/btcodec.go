@@ -480,32 +480,10 @@ func readBtCard(card btCard) (btCardState, error) {
 	return c, err
 }
 
-// btQualityOn: the user has not turned all of this off. Without it no device is
-// asked for its level, tried out or switched; the equalizer does not need it.
-// Off too where a switch could not keep the music (limited).
-func btQualityOn() bool {
-	if limited.Load() {
-		return false
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	return !cur.NoBtQuality
-}
-
-// SetBtQuality turns it off or on.
-func (api) SetBtQuality(on bool) *dbus.Error {
-	mu.Lock()
-	cur.NoBtQuality = !on
-	mu.Unlock()
-	if on {
-		listenToRadios()
-	}
-	go func() {
-		checkBtCodec()
-		outputChanged()
-	}()
-	return storeSounds()
-}
+// btQualityOn: a level may be chosen and tried out. Not where a switch could not
+// keep the music (limited): no device is asked for its level or switched then,
+// and the equalizer does not need it.
+func btQualityOn() bool { return !limited.Load() }
 
 // dropQuality ends what is under way: a level that waits, and the trials. That
 // BlueZ has to forget a level stays noted (btforget.go). btc is locked.
@@ -791,7 +769,7 @@ func switchLevel(card string, c btCardState, level string, tapped bool) (tried, 
 		} else if info.transport != "idle" {
 			return errPlays
 		} else if !btQualityOn() {
-			return errPlays // turned off meanwhile
+			return errPlays // limited meanwhile
 		}
 		tried = true
 		// before the switch: it may be the last thing that works
@@ -853,7 +831,7 @@ func (api) SetBtDeviceCodec(addr, codec string) *dbus.Error {
 		return dbus.MakeFailedError(errors.New("unknown level: " + codec))
 	}
 	if !btQualityOn() {
-		return dbus.MakeFailedError(errors.New("the Bluetooth quality is turned off"))
+		return dbus.MakeFailedError(errors.New("the Bluetooth quality cannot be chosen in this sound service"))
 	}
 	err := updateBtDevice(a, func(d *btDevice) {
 		d.Codec = codec

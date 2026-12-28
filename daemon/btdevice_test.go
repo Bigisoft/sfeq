@@ -78,18 +78,23 @@ func TestTheOldDefaultLevelIsGone(t *testing.T) {
 	}
 }
 
-// An app from before the switch sends its settings without it.
-func TestSetKeepsTheQualityOff(t *testing.T) {
-	useTempSettings(t, settings{Preset: "flat", NoBtQuality: true})
-	if err := (api{}).Set(`{"enabled":false,"preset":"rock"}`); err != nil {
+// A test version had a switch that turned all of this off. It is gone, so what
+// it left in the settings must not keep the quality off.
+func TestTheOldSwitchIsGone(t *testing.T) {
+	useTempSettings(t, settings{Preset: "flat"})
+	if err := os.WriteFile(settingsPath, []byte(`{"preset":"flat","noBtQuality":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !savedSettings(t).NoBtQuality || btQualityOn() {
-		t.Error("turned on")
+	reload(t)
+	if !btQualityOn() {
+		t.Error("nobody could turn it on again")
 	}
-	js, _ := (api{}).State()
-	if !strings.Contains(js, `"noBtQuality":true`) {
-		t.Error("the app has to know")
+	if err := (api{}).SetBtDeviceCodec(soundcore, "sbc_xq_453"); err != nil {
+		t.Error(err)
+	}
+	b, _ := os.ReadFile(settingsPath)
+	if js, _ := (api{}).State(); strings.Contains(string(b)+js, "noBtQuality") {
+		t.Error("it is still there")
 	}
 }
 

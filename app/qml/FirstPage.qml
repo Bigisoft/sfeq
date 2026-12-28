@@ -18,7 +18,7 @@ Page {
 
     // the connected Bluetooth device the quality row is about, "": none
     readonly property string qualityKey: {
-        if (!eq.btQuality || eq.limited)
+        if (eq.limited)
             return ""
         if (eq.onBluetooth && eq.output)
             return eq.output // the one the row above names
@@ -36,10 +36,7 @@ Page {
             return "Not known"
         if (!d || d.addr !== qualityKey)
             return qualityKey ? eq.noQualityShort(qualityKey) : ""
-        if (d.later)
-            return eq.btLevelName(d.codecNow) + " now, " + eq.btLevelName(d.later) + " at the next pause"
-        var l = eq.btLevel(d.codecNow)
-        return eq.btLevelName(d.codecNow) + (l && l.state === "testing" ? ", being tested" : d.kbps > 0 ? ", " + d.kbps + " kbit/s" : "")
+        return eq.btNowText()
     }
     function openQuality() { eq.openPage("DevicePage.qml", { "key": qualityKey, "showQuality": true }) }
 
