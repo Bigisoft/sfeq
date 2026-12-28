@@ -136,6 +136,7 @@ Page {
                                 anchors { left: statusIcon.right; leftMargin: Theme.paddingSmall }
                                 width: Math.min(implicitWidth, Math.max(0, room - statusLabel.implicitWidth))
                                 truncationMode: TruncationMode.Fade
+                                textFormat: Text.PlainText
                                 text: page.problem && page.problem.name ? page.problem.name : ""
                                 font.pixelSize: Theme.fontSizeExtraSmall
                                 color: parent.textColor
@@ -146,6 +147,7 @@ Page {
                                 anchors.left: statusName.right
                                 width: Math.min(implicitWidth, statusName.room)
                                 truncationMode: TruncationMode.Fade
+                                textFormat: Text.PlainText
                                 text: page.problem ? page.problem.title
                                     : "Playing on " + eq.outputName(eq.output)
                                 font.pixelSize: Theme.fontSizeExtraSmall
@@ -329,6 +331,7 @@ Page {
                         truncationMode: TruncationMode.Fade
                         font.pixelSize: Theme.fontSizeSmall
                         color: Theme.highlightColor
+                        textFormat: Text.PlainText
                         text: eq.restartNoteTitle
                     }
                     Label {
@@ -339,6 +342,7 @@ Page {
                         elide: Text.ElideRight
                         font.pixelSize: Theme.fontSizeExtraSmall
                         color: Theme.primaryColor
+                        textFormat: Text.PlainText
                         text: eq.restartNoteText
                     }
                     Label {
@@ -349,6 +353,7 @@ Page {
                         wrapMode: Text.Wrap
                         font.pixelSize: Theme.fontSizeExtraSmall
                         color: Theme.primaryColor
+                        textFormat: Text.PlainText
                         text: eq.restartRefused
                     }
                     // with a device connected the service refuses, and its row

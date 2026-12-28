@@ -35,7 +35,7 @@ func btLinks(objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant) []btLi
 		if !slices.ContainsFunc(uuids, func(u string) bool { return strings.EqualFold(u, a2dpSinkUUID) }) {
 			continue
 		}
-		l := btLink{addr: strings.ToUpper(variantString(d["Address"])), name: variantString(d["Alias"]),
+		l := btLink{addr: strings.ToUpper(variantString(d["Address"])), name: cleanName(variantString(d["Alias"])),
 			connected: variantBool(d["Connected"])}
 		if a, ok := d["Adapter"].Value().(dbus.ObjectPath); ok {
 			l.adapter = strings.ToUpper(variantString(objs[a]["org.bluez.Adapter1"]["Address"]))

@@ -7,6 +7,7 @@ Label {
     width: parent ? parent.width - 2 * x : 0
     visible: text.length > 0
     wrapMode: Text.Wrap
+    textFormat: Text.PlainText // it may hold the name of a device
     font.pixelSize: Theme.fontSizeExtraSmall
     color: Theme.secondaryHighlightColor
 }

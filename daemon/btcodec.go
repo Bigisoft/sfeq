@@ -394,6 +394,9 @@ const btRule = 4
 func migrateBtDevices(old map[string]btDevice) (map[string]btDevice, bool) {
 	m, changed := make(map[string]btDevice, len(old)), false
 	for k, d := range old {
+		if n := cleanName(d.Name); n != d.Name {
+			d.Name, changed = n, true
+		}
 		if d.Rule < 2 {
 			d.Proven = nil
 			if len(d.Failed)+len(d.Refused) > 0 {
@@ -477,7 +480,7 @@ func readBtCard(card btCard) (btCardState, error) {
 	}
 	c.name = c.info.Alias
 	if c.name == "" {
-		c.name = c.match
+		c.name = cleanName(c.match)
 	}
 	c.rec = btDeviceRecord(c.key)
 	c.rates = levelRates(c.info.caps, c.info.conf.freq)

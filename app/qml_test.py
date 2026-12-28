@@ -550,6 +550,33 @@ def test_bluetooth_device():
     assert a.calls("SetBtDeviceCodec") == [[SPK, "sbc"]]
 
 
+def test_a_name_is_no_markup():
+    bad = '<b>x</b><img src="http://example.org/x">'
+    named = [dict(o, name=bad) if o["key"] in (SPK, BUDS) else o for o in OUTPUTS]
+    a = App(**dict(BT, outputs=named, btDevice=dict(SPEAKER, name=bad), btSilent=[{"addr": BUDS, "name": bad}]))
+    seen = []
+    def look(where):
+        for i in a.items():
+            t = i.property("text")
+            # titles have no such setting to rely on: the service cleans the name
+            title = [x.metaObject().className().split("_")[0] for x in (i, i.parentItem()) if x]
+            if isinstance(t, str) and bad in t and not {"PageHeader", "SectionHeader"} & set(title):
+                assert a.js("Number(textFormat)", i) == 0, (where, t)
+                seen.append(where)
+    look("first")
+    a.tap(a.item("statusText"))
+    look("problem")
+    a.pop()
+    a.tap(a.item("devicesRow"))
+    look("devices")
+    a.tap(a.item("playingDevice"))
+    look("device")
+    a.js("choose(1)", a.with_prop("label", "Bluetooth quality"))
+    look("question")
+    assert {"first", "problem", "devices", "question"} <= set(seen), seen
+    a.clean()
+
+
 def test_every_way_to_a_level_asks():
     ask = lambda a: "Try it" in [i.property("acceptText") for i in a.items()]
     top = lambda state: LEVELS + [{"id": "sbc_xq_552", "kbps": 552, "state": state}]

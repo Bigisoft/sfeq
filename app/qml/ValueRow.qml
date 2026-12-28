@@ -20,6 +20,7 @@ BackgroundItem {
         width: arrow.x - x - Theme.paddingMedium
         truncationMode: TruncationMode.Fade
         color: root.highlighted ? Theme.highlightColor : Theme.primaryColor
+        textFormat: Text.PlainText
         text: root.title
     }
     Label {
@@ -30,6 +31,7 @@ BackgroundItem {
         truncationMode: TruncationMode.Fade
         font.pixelSize: Theme.fontSizeExtraSmall
         color: Theme.secondaryHighlightColor
+        textFormat: Text.PlainText
         text: root.name
     }
     Label {
@@ -39,6 +41,7 @@ BackgroundItem {
         truncationMode: TruncationMode.Fade
         font.pixelSize: Theme.fontSizeExtraSmall
         color: Theme.secondaryHighlightColor
+        textFormat: Text.PlainText
         text: root.value
     }
     Image {

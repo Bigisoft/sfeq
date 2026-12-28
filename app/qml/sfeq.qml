@@ -657,6 +657,7 @@ ApplicationWindow {
                     width: parent.width - 2 * x
                     wrapMode: Text.Wrap
                     color: Theme.highlightColor
+                    textFormat: Text.PlainText
                     text: warn === "noise" ? deviceName + " is known to play the higher levels as noise. Turn the volume down before you try."
                         : (warn === "failed" ? level + " did not work on " + deviceName + " before."
                                              : level + " may not work on " + deviceName + (slowRadio ? ": its radio is slower than this level is made for." : "."))

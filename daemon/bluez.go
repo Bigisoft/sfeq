@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -209,6 +210,26 @@ func bluezGone(err error) bool {
 		e.Name == "org.freedesktop.DBus.Error.NameHasNoOwner")
 }
 
+// cleanName makes a device's name safe to show: anyone can give a device one, and
+// a text that looks like markup may be taken for it and load something from the
+// web. Only a "<" that could begin a tag is replaced, by a sign that looks like it.
+func cleanName(s string) string {
+	r := []rune(s)
+	for i, c := range r {
+		if unicode.IsControl(c) {
+			r[i] = ' '
+		}
+	}
+	for i, c := range r {
+		rest := string(r[i+1:])
+		if c == '<' && (strings.Contains(rest, ">") ||
+			strings.IndexFunc(strings.TrimSpace(rest), func(n rune) bool { return unicode.IsLetter(n) || strings.ContainsRune("/!?", n) }) == 0) {
+			r[i] = '\u2039'
+		}
+	}
+	return string(r)
+}
+
 func variantString(v dbus.Variant) string { s, _ := v.Value().(string); return s }
 func variantBytes(v dbus.Variant) []byte  { b, _ := v.Value().([]byte); return b }
 
@@ -240,7 +261,7 @@ func deviceInfo(objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant, add
 	for p, ifs := range objs {
 		if d, ok := ifs["org.bluez.Device1"]; ok && strings.EqualFold(variantString(d["Address"]), addr) {
 			dev = p
-			info.Name, info.Alias = variantString(d["Name"]), variantString(d["Alias"])
+			info.Name, info.Alias = variantString(d["Name"]), cleanName(variantString(d["Alias"]))
 			info.connected, _ = d["Connected"].Value().(bool)
 			break
 		}

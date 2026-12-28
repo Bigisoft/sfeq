@@ -98,3 +98,38 @@ func TestDropReason(t *testing.T) {
 		t.Error("only this device, and only since then")
 	}
 }
+
+// Anyone can give a device a name. One with markup must not become some.
+func TestNamesAreNoMarkup(t *testing.T) {
+	const bad = `<img src="http://example.org/x">`
+	for in, want := range map[string]string{
+		"Test Buds": "Test Buds", "Rock & Roll": "Rock & Roll", "I <3 music": "I <3 music", "A > B": "A > B", "<": "<", "Ohren \U0001F3A7 \u00e4": "Ohren \U0001F3A7 \u00e4", "": "",
+		bad:            "\u2039" + bad[1:],
+		"x <\nb>y</b>": "x \u2039 b>y\u2039/b>",
+		"<!-- x":       "\u2039!-- x",
+		"<<a href=x>":  "\u2039\u2039a href=x>", "<3 style=x>": "\u20393 style=x>", "x < img src=y": "x \u2039 img src=y",
+		"two\nlines\tand\x00": "two lines and ",
+	} {
+		if got := cleanName(in); got != want || cleanName(got) != got {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	dev := dbus.ObjectPath("/org/bluez/hci0/dev_00_11_22_AA_BB_CC")
+	v := func(x any) dbus.Variant { return dbus.MakeVariant(x) }
+	objs := map[dbus.ObjectPath]map[string]map[string]dbus.Variant{dev: {"org.bluez.Device1": {
+		"Address": v("00:11:22:AA:BB:CC"), "Name": v(bad), "Alias": v(bad), "Connected": v(true), "UUIDs": v([]string{a2dpSinkUUID})}}}
+	// the list of known devices goes by the real name
+	if i, _ := deviceInfo(objs, "00:11:22:AA:BB:CC"); i.Alias != cleanName(bad) || i.Name != bad {
+		t.Errorf("%+v", i)
+	}
+	if l := btLinks(objs); len(l) != 1 || l[0].name != cleanName(bad) {
+		t.Errorf("%+v", l)
+	}
+	m, changed := migrateBtDevices(map[string]btDevice{soundcore: {Name: bad, Rule: btRule}})
+	if !changed || m[soundcore].Name != cleanName(bad) {
+		t.Errorf("saved before: %+v", m)
+	}
+	if _, again := migrateBtDevices(m); again {
+		t.Error("saved again")
+	}
+}
