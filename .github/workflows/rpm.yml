@@ -27,7 +27,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1, pinned
         with:
           version: 0.17.1
-      - run: sudo apt-get update && sudo apt-get install -y rpm
+      - run: sudo apt-get update && sudo apt-get install -y rpm rpm2cpio cpio python3-pyelftools
       - name: Build the plugin (glibc 2.28, as on every Sailfish OS 5 device)
         run: |
           mkdir -p src/qml
@@ -41,6 +41,20 @@ jobs:
           echo "PLUGIN_REV=$rev" >> "$GITHUB_ENV"
           build -DSFEQ_REV="\"$rev\"" -o src/sfeq.so
           grep -a -o "enhancer, revision $rev" src/sfeq.so
+      - name: Get the source of the sound server (Sailfish's, pinned)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sailfishos/pulseaudio
+          ref: bf731e4a405662863de47156f7b0a67f9277ee2d # tag sailfish/17.0+git2
+          path: pulseaudio
+          persist-credentials: false
+      - name: Build the sound server module and compare it with the phone's server
+        run: |
+          mkdir -p src
+          sh guard/build.sh pulseaudio src/module-sfeq-guard.so zig cc -target aarch64-linux-gnu.2.28 -Wl,--allow-shlib-undefined
+          for t in guard/servers/*.txt; do sh guard/check-server.sh src/module-sfeq-guard.so "$t"; done
+          rev=$({ cat guard/module-sfeq-guard.c guard/build.sh; zig version; } | sha256sum | cut -c1-8)
+          echo "GUARD_REV=$rev" >> "$GITHUB_ENV"
       - name: Test the plugin (on this machine; checks that run() does no file I/O)
         run: |
           gcc -O2 -Wall -U_FORTIFY_SOURCE -D_DEFAULT_SOURCE -fPIC -shared -o "$RUNNER_TEMP/sfeq_host.so" plugin/sfeq.c -lm -lpthread
@@ -55,23 +69,25 @@ jobs:
           "$RUNNER_TEMP/two_revisions_test" "$RUNNER_TEMP/sfeq-11111111.so" "$RUNNER_TEMP/sfeq-22222222.so" "$RUNNER_TEMP/sfeq.so"
       - name: Test the app (ids used where they do not exist)
         run: python3 app/qml_scope_test.py app/qml/*.qml topmenu/*.qml
+      - name: Test the check for a new version
+        run: python3 update/test_sfupdate_check.py
       - name: Test the service
         run: |
           cd daemon
           go vet ./...
-          go test ./...
+          go test -race ./...
           # the file tests of the root helper again, as root like on the phone
           go test -c -o "$RUNNER_TEMP/forget_test" ./internal/forget
           sudo "$RUNNER_TEMP/forget_test"
       - name: Build the service
         run: |
           cd daemon
-          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.pluginRev=$PLUGIN_REV" -o ../src/sfeq .
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.pluginRev=$PLUGIN_REV -X main.guardRev=$GUARD_REV" -o ../src/sfeq .
           GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../src/sfeq-bt-forget ./cmd/sfeq-bt-forget
       - name: Collect files
         run: |
-          cp config/sfeq.service config/sfeq-session config/zz-sfeq.pa config/sfeq-policy.conf config/zz-sfeq-voip.conf config/bluez5_discover_custom.pa config/bt-quirks.conf config/sfeq-bt-forget.path config/sfeq-bt-forget.service config/sfeq-tmpfiles.conf topmenu/CallMusicSlider.qml topmenu/sfeq.json topmenu/sfeq-topmenu app/sfeq.desktop app/icon.png src/ && cp update/* src/
-          cp app/qml/*.qml src/qml/
+          cp config/sfeq.service config/sfeq-restart-sound.service config/sfeq-session config/zz-sfeq.pa config/sfeq-policy.conf config/zz-sfeq-voip.conf config/bt-quirks.conf config/sfeq-bt-forget.path config/sfeq-bt-forget.service config/sfeq-route-check.path config/sfeq-route-check.service config/sfeq-tmpfiles.conf topmenu/CallMusicSlider.qml topmenu/sfeq.json topmenu/sfeq-topmenu app/sfeq.desktop app/icon.png src/ && cp update/sfupdate-check update/sfeq* src/
+          cp app/qml/*.qml src/qml/ && cp guard/COPYING src/COPYING.guard
       - name: Build the RPM
         run: |
           if [ "${GITHUB_REF_TYPE}" = tag ]; then VER="${GITHUB_REF_NAME#v}"; else VER="0.0.0.$(date +%Y%m%d%H%M)"; fi
@@ -79,6 +95,8 @@ jobs:
             --define "_topdir $PWD/rpmbuild" --define "_sourcedir $PWD/src" \
             --define "ver $VER" --define "pluginrev $PLUGIN_REV" rpm/sfeq.spec
           rpm -qpil --scripts rpmbuild/RPMS/aarch64/*.rpm
+      - name: Test what is left after the package is gone
+        run: sudo bash rpm/test_uninstall.sh "$(ls "$PWD"/rpmbuild/RPMS/aarch64/*.rpm)"
       - name: Checksums
         run: |
           cd rpmbuild/RPMS/aarch64
@@ -91,8 +109,55 @@ jobs:
             rpmbuild/RPMS/aarch64/*.rpm
             rpmbuild/RPMS/aarch64/*.rpm.sha256
 
+  # the module that runs inside the sound server: its cases, with the server
+  # built from the same source; nothing from here gets into the package
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: sailfishos/pulseaudio
+          ref: bf731e4a405662863de47156f7b0a67f9277ee2d # tag sailfish/17.0+git2
+          path: pulseaudio
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y meson ninja-build libsndfile1-dev libltdl-dev libspeexdsp-dev libcap-dev libdbus-1-dev m4 gettext valgrind
+      - name: Build the sound server
+        run: |
+          cd pulseaudio && echo 17.0 > .tarball-version
+          off=$(for o in avahi bluez5 bluez5-gstreamer elogind fftw gstreamer gtk jack lirc openssl soxr tcpwrap valgrind webrtc-aec x11 alsa udev systemd glib gsettings asyncns orc samplerate oss-output; do echo "-D$o=disabled"; done)
+          meson setup build --prefix="$RUNNER_TEMP/pa" --libdir=lib -Dmodlibexecdir="$RUNNER_TEMP/pa/modules" $off -Ddatabase=simple -Dtests=false -Ddoxygen=false -Dman=false -Dadrian-aec=false -Dbashcompletiondir=no -Dzshcompletiondir=no
+          ninja -C build install > "$RUNNER_TEMP/build.txt" || { tail -50 "$RUNNER_TEMP/build.txt"; exit 1; }
+      - name: Streams, outputs and filters that come and go
+        run: bash guard/test/run.sh "$RUNNER_TEMP/pa" "$PWD/pulseaudio"
+
+  # apart from the package: nothing downloaded here gets into it
+  app:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libfontconfig1 libdbus-1-3 libxkbcommon0
+      - name: Get Qt and the font the phone's is made from (pinned)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/qt"
+          "$RUNNER_TEMP/qt/bin/pip" install --require-hashes --only-binary :all: -r app/test/requirements.txt
+          base=https://raw.githubusercontent.com/adobe-fonts/source-sans/ce77773581f4d454f0fa985c073bb25c721bfcf5/TTF
+          curl -sSfL -o "$RUNNER_TEMP/light.ttf" "$base/SourceSansPro-Light.ttf"
+          curl -sSfL -o "$RUNNER_TEMP/extralight.ttf" "$base/SourceSansPro-ExtraLight.ttf"
+          cd "$RUNNER_TEMP" && sha256sum -c <<'EOF'
+          ce323db75733028ec2961b442b3368117d4daf724e3217d120f1990da8533fd0  light.ttf
+          450025292706f57f7d6fda9bf8eb4926628e346f0f001aba3f9fcee846ebdfc6  extralight.ttf
+          EOF
+      - name: Use the app with stand-ins for Silica and the service
+        run: timeout 300 "$RUNNER_TEMP/qt/bin/python" app/qml_test.py --font "$RUNNER_TEMP/light.ttf" --heading "$RUNNER_TEMP/extralight.ttf"
+
   release:
-    needs: rpm
+    needs: [rpm, guard, app]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:

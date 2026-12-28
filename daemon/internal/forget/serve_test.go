@@ -18,7 +18,7 @@ func TestServe(t *testing.T) {
 	bad, _ := Name("99:99:99:99:99:99", "00:11:22:AA:BB:CC")
 	full, _ := Name("99:99:99:99:99:99", "00:11:22:AA:BB:DD")
 	folder, _ := Name("99:99:99:99:99:99", "00:11:22:AA:BB:DE")
-	for n, body := range map[string]string{good: "", bad: "", full: "rm -rf", "notes.txt": "", good + ".tmp": ""} {
+	for n, body := range map[string]string{good: "", bad: "", full: "rm -rf", "notes.txt": "", good + ".tmp": "", "switch-on": "", "switch-off": "x"} {
 		if err := os.WriteFile(filepath.Join(req, n), []byte(body), 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -26,16 +26,22 @@ func TestServe(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(req, folder), 0755); err != nil {
 		t.Fatal(err)
 	}
-	var asked, logged []string
+	var asked, logged, switched []string
 	err := Serve(req, res, func(a, d string) (string, error) {
 		asked = append(asked, d)
 		if d == "00:11:22:AA:BB:CC" {
 			return Refused, errors.New("an unknown format")
 		}
 		return Done, nil
+	}, map[string]func() error{
+		"switch-on":  func() error { switched = append(switched, "on"); return nil },
+		"switch-off": func() error { switched = append(switched, "off"); return nil },
 	}, func(f string, a ...any) { logged = append(logged, f) })
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Equal(switched, []string{"on"}) {
+		t.Errorf("a request with something in it is none: %v", switched)
 	}
 	slices.Sort(asked)
 	if !slices.Equal(asked, []string{"00:11:22:AA:BB:CC", "00:11:22:AA:BB:EE"}) {
@@ -108,7 +114,7 @@ func TestServeAlsoAnswersWhatCameMeanwhile(t *testing.T) {
 			_ = os.WriteFile(filepath.Join(req, late), nil, 0600)
 		}
 		return Done, nil
-	}, t.Logf); err != nil {
+	}, nil, t.Logf); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(res, late)); n != 2 || err != nil {
@@ -127,7 +133,7 @@ func TestServeFindsARequestBehindJunk(t *testing.T) {
 	good, _ := Name("99:99:99:99:99:99", "FF:11:22:AA:BB:EE")
 	_ = os.WriteFile(filepath.Join(req, good), nil, 0600)
 	n := 0
-	_ = Serve(req, res, func(string, string) (string, error) { n++; return Done, nil }, t.Logf)
+	_ = Serve(req, res, func(string, string) (string, error) { n++; return Done, nil }, nil, t.Logf)
 	if ents, _ := os.ReadDir(req); n != 1 || len(ents) != 0 {
 		t.Errorf("%d answers, %d left", n, len(ents))
 	}

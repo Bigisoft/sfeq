@@ -21,7 +21,8 @@ const oldAnswer = 10 * time.Minute
 // that are none. It looks again until nothing new is there, because the path
 // unit may miss what comes while the helper runs. Only a folder with
 // something in it stays: the helper has no rights over what is inside.
-func Serve(dir, results string, handle func(adapter, device string) (string, error), logf func(string, ...any)) error {
+// others are requests with a fixed name, which get no answer.
+func Serve(dir, results string, handle func(adapter, device string) (string, error), others map[string]func() error, logf func(string, ...any)) error {
 	tidy(results)
 	junk, stuck := 0, map[string]bool{}
 	defer func() {
@@ -42,7 +43,8 @@ func Serve(dir, results string, handle func(adapter, device string) (string, err
 			fresh = true
 			adapter, device, ok := ParseName(e.Name())
 			fi, err := e.Info()
-			ok = ok && err == nil && fi.Mode().IsRegular() && fi.Size() == 0
+			other := others[e.Name()]
+			ok = (ok || other != nil) && err == nil && fi.Mode().IsRegular() && fi.Size() == 0
 			// first of all, so that a request is never answered twice; Remove
 			// takes the name itself, never what a link points to
 			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -53,6 +55,14 @@ func Serve(dir, results string, handle func(adapter, device string) (string, err
 			}
 			if !ok || n > maxRequests {
 				junk++
+				continue
+			}
+			if other != nil {
+				if err := other(); err != nil {
+					logf("%s: %v", e.Name(), err)
+				} else {
+					logf("%s: done", e.Name())
+				}
 				continue
 			}
 			res, err := handle(adapter, device)

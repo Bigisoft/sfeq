@@ -18,27 +18,32 @@ package main
 //     that hangs does not answer that: BlueZ calls the transport idle all
 //     the same, but removes it some seconds later. So it must stay for
 //     trialIdle, or music must flow again;
-//   - fails when a player waits trialStall for the transport or for the
-//     data to flow, when the device goes away while a player wants to
-//     play, or within trialSoon after our switch;
-//   - also fails when the device stays connected but loses its music mode;
-//   - ends undecided when the device goes away without having been used, or
-//     while the sound was flowing, when the phone ended the connection (the
-//     user did), or when another output takes over.
+//   - fails when a player waits trialStall for the transport or for the data
+//     to flow, also when the device lost its music mode but stays connected,
+//     and when the connection ended without an answer of the device (BlueZ
+//     says so) while the sound service hung with it;
+//   - ends undecided in every other case: the device went away, for whatever
+//     reason, another output took over, or this service was ended.
+//
+// A failure counts only when BlueZ and the sound service are the ones it began
+// with (soundRunID): one that ended by itself says nothing about the device.
 //
 // A level that passed is still watched once per connection, because what
-// worked with both earbuds may not work with one; then only silence counts
-// as a failure, after trialStallProven.
+// worked with both earbuds may not work with one; then only a player that waits
+// counts as a failure, after trialStallProven.
 //
-// A failed level is kept in the device's record (Failed) until the user
-// chooses that very level for the device again: the device goes back to the
-// best level that passed on it, or Standard, never to one that is untried,
-// because every failure costs the user a silent, maybe hanging device. The running trial is in the record
-// too (Trial), so one that the service did not survive counts as failed.
+// Nothing is sent to a device because of a result. A level that failed is kept
+// in the device's record (Failed) until the user chooses it again, the user is
+// told what to do, and BlueZ forgets the level while the device is away
+// (btforget.go), so it comes back at Standard. That also goes for a level that
+// has not passed yet.
 
 import (
+	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -57,7 +62,6 @@ const (
 	// the same for a level that worked before
 	trialStallProven = 15 * time.Second
 
-	trialSoon = 30 * time.Second // a drop this soon after our switch is its doing
 	trialGap  = 10 * time.Second // looks further apart do not count as sound
 	trialLook = 2 * time.Second  // how often to look while a player plays
 
@@ -65,8 +69,7 @@ const (
 	trialIdle = 20 * time.Second
 	trialRest = 40 * time.Second // how long to look for that after a pause began
 
-	btQuick   = 2 * time.Second  // before the first regular look at a card
-	btHoldMax = 10 * time.Second // the longest the equalizer waits for a level to be left
+	btQuick = 2 * time.Second // before the first regular look at a card
 )
 
 // trialView is what one look at the sound service says about a device.
@@ -78,7 +81,6 @@ type trialView struct {
 	linked  bool // without music mode only: BlueZ still has the device connected
 	channel bool // and its music channel still exists
 	idle    bool // BlueZ calls its transport idle
-	byPhone bool // the phone ended the connection
 	lost    bool // the connection ended because the device did not answer
 	txOK    bool // the adapter's counter was read
 	tx      int64
@@ -140,7 +142,7 @@ const (
 
 type btTrial struct {
 	key, name, level string
-	switched         bool      // began with our switch
+	run              string    // soundRunID when it began
 	proven           bool      // the level passed a trial before
 	flows            bool      // at the last look the data went out as it should
 	sounded          bool      // it played long enough; only the pause is missing
@@ -148,7 +150,7 @@ type btTrial struct {
 	idle             time.Time // since when its transport is idle after that
 	rest             time.Time // since when no player plays
 	adapter          int       // the number of its Bluetooth adapter, -1 unknown
-	since, last      time.Time
+	last             time.Time
 	stall            time.Time // since when a player waits, zero: none does
 	flowed           time.Duration
 	before           trialView // the last look
@@ -157,8 +159,8 @@ type btTrial struct {
 	why              string    // of a failure, for the log
 }
 
-func newTrial(key, name, level string, switched bool, now time.Time) *btTrial {
-	return &btTrial{key: key, name: name, level: level, switched: switched, since: now, last: now, kbps: -1}
+func newTrial(key, name, level string, now time.Time) *btTrial {
+	return &btTrial{key: key, name: name, level: level, last: now, kbps: -1}
 }
 
 // see takes one look into account.
@@ -181,15 +183,7 @@ func (t *btTrial) see(v trialView, now time.Time) trialResult {
 		return t.stalled(now, now)
 	}
 	if !v.present {
-		soon := t.switched && now.Sub(t.since) < trialSoon
-		if !v.byPhone && !t.proven && !t.sounded && (soon || before.player && !flowed) {
-			t.why = "the device dropped the connection or its music mode"
-			return trialFailed
-		}
-		// a device that does not answer a pause may block the sound service
-		// before anybody sees the pause
-		paused := !t.rest.IsZero() && now.Sub(t.rest) < trialRest
-		if v.lost && !t.proven && t.flowed > 0 && (paused || hung) {
+		if v.lost && hung && !t.proven && t.flowed > 0 {
 			t.why = "the device did not answer any more"
 			return trialFailed
 		}
@@ -279,12 +273,6 @@ func (t *btTrial) stalled(from, now time.Time) trialResult {
 	return trialOpen
 }
 
-// suspect: if the service stops now, the trial stays in the record and
-// counts as failed at the next start.
-func (t *btTrial) suspect(now time.Time) bool {
-	return !t.proven && (!t.stall.IsZero() || t.switched && now.Sub(t.since) < trialSoon)
-}
-
 // ---------- the device's record ----------
 
 func without(l []string, x string) []string {
@@ -310,11 +298,16 @@ func needsTrial(d btDevice, level string) bool {
 	return r >= 0 && level != "sbc" && !slices.Contains(d.Proven, level)
 }
 
+// setTrial notes the level a device tries out, "" for none. One that has not
+// passed is also one that BlueZ must not open again by itself.
 func setTrial(key, level string) {
 	if btDeviceRecord(key).Trial == level {
 		return
 	}
-	saveBtDevice(key, func(d *btDevice) { d.Trial = level })
+	saveBtDevice(key, func(d *btDevice) {
+		d.Trial = level
+		d.Forget = d.Forget || level != ""
+	})
 }
 
 func passLevel(key, level string) {
@@ -323,94 +316,96 @@ func passLevel(key, level string) {
 	})
 }
 
-// failLevel records a failure and says whether it is a new one. The best
-// level that passed before, else Standard, is used from now on (restLevel),
-// and BlueZ must forget the one that failed.
+// failLevel records a failure and says whether it is a new one. BlueZ must
+// forget the level, and the choice did not work.
 func failLevel(key, level string) bool {
 	isNew := !slices.Contains(btDeviceRecord(key).Failed, level)
 	saveBtDevice(key, func(d *btDevice) {
-		d.Trial, d.Proven, d.Failed = "", without(d.Proven, level), with(d.Failed, level)
-		d.Forget = true
+		d.Trial, d.Forget = "", true
+		if level == "sbc" {
+			return // there is none below it
+		}
+		d.Proven, d.Failed = without(d.Proven, level), with(d.Failed, level)
 		if d.Codec == level {
-			d.Codec = "" // the choice did not work
+			d.Codec, d.FailedChoice = "", level
 		}
 	})
 	return isNew
 }
 
-// failOpenTrials runs when the service starts: the trials still in the
-// records are ones it did not survive (the user may have restarted the
-// phone because there was no sound).
-func failOpenTrials() {
+// closeTrials runs when the service starts: the trials still in the records
+// are ones it did not see the end of.
+func closeTrials() {
 	mu.Lock()
-	open := map[string]string{}
+	var open []string
 	for k, d := range cur.BtDevices {
 		if d.Trial != "" {
-			open[k] = d.Trial
+			open = append(open, k)
 		}
 	}
 	mu.Unlock()
-	for k, level := range open {
-		log.Printf("bluetooth music: the trial of %s was cut short, that level is not used again by itself", level)
-		failLevel(k, level)
+	for _, k := range open {
+		setTrial(k, "")
 	}
-}
-
-// ---------- leaving a level at once ----------
-
-// btHold: since when the equalizer waits for a Bluetooth device to leave a
-// level. Its own stream would start the transport at that level.
-type btHold map[string]time.Time
-
-func (h btHold) wait(sink string, leaving bool, now time.Time) bool {
-	if !leaving {
-		delete(h, sink)
-		return false
-	}
-	since, ok := h[sink]
-	if !ok {
-		h[sink], since = now, now
-	}
-	return now.Sub(since) < btHoldMax
-}
-
-// strayBtEqs: Bluetooth equalizers whose own stream is not on the
-// headphones they are for although those are connected (a switch that lost
-// them left it on the phone's output): stream -> the sink it belongs on.
-func strayBtEqs(sk []sinkInfo, ins []input) map[string]string {
-	res := map[string]string{}
-	for _, s := range sk {
-		if !strings.HasPrefix(s.name, btPrefix) || s.module == "" {
-			continue
-		}
-		bt, ok := btSinkOf(sk, "bluez_card."+strings.TrimPrefix(btEqBase(s.name), btPrefix))
-		if !ok {
-			continue
-		}
-		for _, in := range ins {
-			if in.module == s.module && isEqStream(in) && in.sink != bt.idx {
-				res[in.id] = bt.name
-			}
-		}
-	}
-	return res
 }
 
 // ---------- live ----------
 
 var (
 	trialWake   atomic.Bool // something changed: look again
+	trialAfter  atomic.Bool // and once more after that
 	trialActive atomic.Bool // a trial is open
 	trialPlays  atomic.Bool // with a player playing: look regularly
+
+	sentBy = adapterSent
+	// which sound service and which BlueZ run now
+	soundRunID = func() string { return soundServiceStart().String() + " " + liveBluez.owner() }
 )
 
+const runUnknown = "?"
+
+// sameRun: both are as they were; what the bus did not say does not count.
+func sameRun(a, b string) bool {
+	if strings.HasSuffix(a, runUnknown) || strings.HasSuffix(b, runUnknown) {
+		cut := func(s string) string { return s[:strings.LastIndex(s, " ")+1] }
+		return cut(a) == cut(b)
+	}
+	return a == b
+}
+
+// soundAlive: the sound service that wrote the file runs.
+var soundAlive = func() bool {
+	pid, err := os.ReadFile(filepath.Join(pulseRuntime(), "pid"))
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join("/proc", strings.TrimSpace(string(pid))))
+	return err == nil
+}
+
+var soundBack = 5 * time.Second // systemd starts an ended sound service after a second
+
+// sameSound: the sound service answers and is the one of run. One that has
+// just ended leaves its file for a moment, so an answer is waited for.
+func sameSound(run string) bool {
+	for end := time.Now().Add(soundBack); ; time.Sleep(soundBack / 10) {
+		if _, err := pactlIn(time.Second, "info"); err == nil {
+			return sameRun(soundRunID(), run)
+		}
+		if !time.Now().Before(end) {
+			// it hangs, or it is gone
+			return soundAlive() && sameRun(soundRunID(), run)
+		}
+	}
+}
+
 // beginTrial starts a trial; btc is locked.
-func beginTrial(card, key, name, level string, adapter int, switched, proven bool) {
+func beginTrial(card, key, name, level string, adapter int, proven bool) {
 	if btc.trials == nil {
 		btc.trials = map[string]*btTrial{}
 	}
-	t := newTrial(key, name, level, switched, time.Now())
-	t.adapter, t.proven = adapter, proven
+	t := newTrial(key, name, level, time.Now())
+	t.adapter, t.proven, t.run = adapter, proven, soundRunID()
 	btc.trials[card] = t
 	trialActive.Store(true)
 	trialWake.Store(true)
@@ -422,36 +417,111 @@ func endTrial(card string) {
 	trialActive.Store(len(btc.trials) > 0)
 }
 
-// levelFailed records the failure and tells the user once; btc is locked.
-func levelFailed(card, key, name, level, why string) {
+// levelFailed records the failure and tells the user; run is the soundRunID
+// from before. btc is locked.
+func levelFailed(card, key, name, level, run, why string) {
 	endTrial(card)
-	isNew := failLevel(key, level)
-	startRecover(key, name) // it may hang now, or have lost its music channel
-	back := restLevel(btDeviceRecord(key))
-	if back != "sbc" && btc.autoRuns[key].at.IsZero() {
-		delete(btc.auto, card) // one switch to it, if the device is not there yet
+	noStep(key) // it may hang: nothing is sent to it now
+	if !sameSound(run) {
+		log.Printf("bluetooth music: %s at %s: %s; but the sound service or BlueZ ended meanwhile, so the level is not to blame", card, level, why)
+		setTrial(key, "")
+		return
 	}
-	log.Printf("bluetooth music: %s failed at %s: %s; back to %s", card, level, why, back)
-	if isNew {
-		go func() {
-			if err := notifyFailed(name, back); err != nil {
-				log.Printf("bluetooth music: notification: %v", err)
-			}
-		}()
+	log.Printf("bluetooth music: %s failed at %s: %s; BlueZ forgets it when the device is disconnected", card, level, why)
+	if !failLevel(key, level) {
+		return
 	}
+	beside(func() {
+		if err := notifyFailed(name, level); err != nil {
+			log.Printf("bluetooth music: notification: %v", err)
+		}
+	})
+}
+
+// flowingTrials takes that look without asking for the outputs and streams,
+// which makes gaps in the music: while the adapter sends, be it too little over
+// a weak link, what played at the last look plays on. After a longer time
+// without a look it is only noted what was sent, and judged at the next one.
+// After an event (woke) there always is a next one: an output sends on for some
+// seconds in a pause, so the look at the event itself does not show the pause.
+// False: it has to be asked.
+func flowingTrials(woke bool) bool {
+	cardsOut, err := looks.list("cards")
+	if err != nil {
+		return false
+	}
+	cards, now, plays, again := parseCards(cardsOut), time.Now(), false, woke
+	views := map[*btTrial]trialView{}
+	for card, t := range btc.trials {
+		here := viewBtCard(card, cards, "", nil)
+		if !here.present || here.call || t.adapter < 0 {
+			return false
+		}
+		tx, ok := sentBy(t.adapter)
+		v, flows := t.flowing(tx, now)
+		if !ok || !flows {
+			return false
+		}
+		views[t] = v
+		again = again || now.Sub(t.last) > trialGap
+	}
+	for card, t := range btc.trials {
+		if t.see(views[t], now) == trialPassed {
+			trialJudged(card, t)
+			continue
+		}
+		plays = plays || t.watch(views[t], now)
+	}
+	trialPlays.Store(plays)
+	if again {
+		trialAfter.Store(true)
+	}
+	return true
+}
+
+// flowing: the last look, with the adapter's counter of now.
+func (t *btTrial) flowing(tx int64, now time.Time) (trialView, bool) {
+	v := t.before
+	gap := now.Sub(t.last)
+	if !v.present || v.call || !v.player || !v.running || !v.txOK || gap <= 0 || tx <= v.tx ||
+		gap <= trialGap && (tx-v.tx)*8/max(gap.Milliseconds(), 1) < levelKbps[t.level]/5 {
+		return v, false
+	}
+	v.tx = tx
+	return v, true
+}
+
+// trialJudged: the level passed in this connection; btc is locked.
+func trialJudged(card string, t *btTrial) {
+	endTrial(card)
+	if btc.judged == nil {
+		btc.judged = map[string]string{}
+	}
+	btc.judged[card] = t.level
+	if t.proven {
+		return
+	}
+	passLevel(t.key, t.level)
+	beside(checkBtCodec) // for the app
+	log.Printf("bluetooth music: %s plays well at %s (%d kbit/s sent) and answered a pause", card, t.level, t.lastKbps)
 }
 
 // checkBtTrials takes a look at the devices on trial.
-func checkBtTrials() {
+func checkBtTrials(woke bool) {
 	btc.Lock()
 	defer btc.Unlock()
 	if len(btc.trials) == 0 {
 		return
 	}
+	if flowingTrials(woke) {
+		return
+	}
 	var out [3]string
 	for i, what := range []string{"cards", "sinks", "sink-inputs"} {
 		var err error
-		if out[i], err = pactl("list", what); err != nil {
+		if out[i], err = pactl("list", what); errors.Is(err, errNoRouteOutput) {
+			trialWake.Store(true) // nothing hangs, but no music plays there
+		} else if err != nil {
 			// the sound service is busy or gone: no verdict, look again
 			for _, t := range btc.trials {
 				t.hung = true
@@ -473,32 +543,21 @@ func checkBtTrials() {
 				}
 			}
 			// after that look: what it saw gone has its reason by now
-			why := liveBluez.dropped(t.key, t.last)
-			v.byPhone, v.lost = why == dropLocal, why == dropTimeout
+			v.lost = liveBluez.dropped(t.key, t.last) == dropTimeout
 		}
 		if t.sounded && v.present && !v.player {
 			info, err := liveBluez.lookup(t.key)
 			v.idle = err == nil && info.transport == "idle"
 		}
 		if t.adapter >= 0 {
-			v.tx, v.txOK = adapterSent(t.adapter)
+			v.tx, v.txOK = sentBy(t.adapter)
 		}
 		switch t.see(v, now) {
 		case trialPassed:
-			endTrial(card)
-			if btc.judged == nil {
-				btc.judged = map[string]string{}
-			}
-			btc.judged[card] = t.level
-			if t.proven {
-				continue
-			}
-			passLevel(t.key, t.level)
-			go checkBtCodec() // for the app
-			log.Printf("bluetooth music: %s plays well at %s (%d kbit/s sent) and answered a pause", card, t.level, t.lastKbps)
+			trialJudged(card, t)
 		case trialFailed:
-			levelFailed(card, t.key, t.name, t.level, fmt.Sprintf("%s (sound for %d s, last rate %d kbit/s)", t.why, int(t.flowed.Seconds()), t.lastKbps))
-			go checkBtCodec()
+			levelFailed(card, t.key, t.name, t.level, t.run, fmt.Sprintf("%s (sound for %d s, last rate %d kbit/s)", t.why, int(t.flowed.Seconds()), t.lastKbps))
+			beside(checkBtCodec)
 		case trialEnded:
 			endTrial(card)
 			setTrial(t.key, "")
@@ -509,26 +568,14 @@ func checkBtTrials() {
 	trialPlays.Store(plays)
 }
 
-// watchTrials looks after every change, and regularly while a player plays.
-func watchTrials() {
-	for range time.Tick(trialLook) {
-		if trialActive.Load() && (trialWake.Swap(false) || trialPlays.Load()) {
-			checkBtTrials()
-		}
+// lookAtTrials looks after every change, and regularly while a player plays.
+func lookAtTrials() {
+	if !trialActive.Load() {
+		return
 	}
-}
-
-// stopTrials runs when the service is stopped: trials that look fine so
-// far must not count as failed at the next start.
-func stopTrials() {
-	if !btc.TryLock() {
-		return // in the middle of a switch
-	}
-	defer btc.Unlock()
-	for _, t := range btc.trials {
-		if !t.suspect(time.Now()) {
-			setTrial(t.key, "")
-		}
+	woke, after := trialWake.Swap(false), trialAfter.Swap(false)
+	if woke || after || trialPlays.Load() {
+		checkBtTrials(woke)
 	}
 }
 

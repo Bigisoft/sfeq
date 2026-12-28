@@ -36,10 +36,10 @@ func parseDefaultSink(out string) string {
 
 var reSpecialSink = regexp.MustCompile(`(?i)fast|low_latency|voip|raw|offload|mmap|haptic|call|incall|hfp|usb`)
 
-// usableOutput: a sink the equalizer may play on: not an equalizer, not a
+// usableOutput: a sink the equalizer may play on: none of ours, not a
 // Bluetooth sink (those get their own instance), not a null sink.
 func usableOutput(k shortSink) bool {
-	return !isEqSinkName(k.name) && !strings.HasPrefix(k.name, "bluez_sink.") &&
+	return !strings.HasPrefix(k.name, eqSink) && !strings.HasPrefix(k.name, "bluez_sink.") &&
 		!strings.Contains(k.driver, "null") && !strings.Contains(k.name, "null") &&
 		!strings.Contains(k.driver, "ladspa")
 }

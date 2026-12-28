@@ -22,6 +22,8 @@ import (
 	"strings"
 	"time"
 
+	"sfeq/internal/eqroute"
+
 	"github.com/godbus/dbus/v5"
 )
 
@@ -60,7 +62,7 @@ var diagTopKeys = map[string]bool{"State": true, "Name": true, "Driver": true, "
 
 // properties the diagnosis needs
 var diagProps = map[string]bool{"media.role": true, "application.name": true, "application.process.binary": true,
-	eqMark: true, "device.ladspa.module": true, "device.ladspa.name": true,
+	eqMark: true, eqroute.Property: true, "device.ladspa.module": true, "device.ladspa.name": true,
 	"device.api": true, "device.master_device": true, "device.class": true, "device.bus": true,
 	"bluetooth.protocol": true, "bluetooth.codec": true, "api.bluez5.codec": true, "api.bluez5.profile": true}
 

@@ -5,7 +5,9 @@
 # example during an OS update; always exits 0.
 #   start    reload the user units and (re)start sfeq.service; the service
 #            loads the equalizer into the running sound service if needed
-#   restart  reload the user units and restart sfeq.service if it runs
+#   restart  reload the user units and restart sfeq.service if it runs, or if
+#            it failed (one that failed too often is not started again by
+#            itself; the new version gets a new chance)
 #   stop     stop sfeq.service, then move the streams that play through an
 #            equalizer to the output it plays on (sfeq --release: the
 #            phone's output or Bluetooth headphones) so nothing goes silent
@@ -15,7 +17,12 @@
 
 case "$1" in
 start) s='systemctl --user daemon-reload; systemctl --user --no-block restart sfeq.service' ;;
-restart) s='systemctl --user daemon-reload; systemctl --user --no-block try-restart sfeq.service' ;;
+restart) s='systemctl --user daemon-reload
+if systemctl --user -q is-failed sfeq.service; then
+    systemctl --user reset-failed sfeq.service; systemctl --user --no-block start sfeq.service
+else
+    systemctl --user --no-block try-restart sfeq.service
+fi' ;;
 stop) s='systemctl --user stop sfeq.service
 [ -S "$XDG_RUNTIME_DIR/pulse/native" ] && [ -x /usr/bin/sfeq ] && /usr/bin/sfeq --release' ;;
 *) exit 0 ;;

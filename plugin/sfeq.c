@@ -16,6 +16,14 @@
  *        call (0 = not at all, 1 = silent; optional, missing means 0). The
  *        level changes smoothly over about 30 ms, after everything else, in
  *        bypass too, so it can only ever make the music quieter.
+ *   [18] output: a number for the output these values belong to (optional).
+ *        When it changes the whole sound is another one: the plugin fades
+ *        out, takes the values over and fades in (20 ms in all), so nothing
+ *        clicks. Other changes apply at once, as while a slider is dragged.
+ * Every output has its own sound. The phone's own (speaker, wired) is in
+ * "bands"; each equalizer on a Bluetooth device is loaded with a label of
+ * its own, sfeq_bt1 .. sfeq_bt8, and reads bands-bt1 .. bands-bt8 instead,
+ * or "bands" while that file does not exist.
  * The file is kept open and read again 20 times a second (it is not mapped
  * into memory: a file cut short under a mapping would kill the sound service
  * with SIGBUS). A missing or short file means bypass; a file that was
@@ -94,7 +102,9 @@ typedef struct _LADSPA_Descriptor {
 #define V_SPK 15
 #define V_BTP 16
 #define V_DUCK 17
-#define NVALUES 18
+#define V_OUTPUT 18
+#define NVALUES 19
+#define NSLOTS 8 /* Bluetooth equalizers with a file of their own */
 #define NREQUIRED 16 /* values an older service writes */
 static const float freqs[NBANDS] = { 31.f, 62.f, 125.f, 250.f, 500.f, 1000.f, 2000.f, 4000.f, 8000.f, 16000.f };
 
@@ -128,6 +138,10 @@ typedef struct {
     state_t side_hp_s;
     /* compressor */
     double env, gain, att, rel, thr_db, ratio, makeup_db;
+    int swap;             /* change of output: 1 fading out, 2 fading in */
+    unsigned long swap_n; /* samples of that fade done */
+    int slot;             /* 0: "bands", else bands-bt<slot> */
+    int shared;           /* a slot without its file reads "bands" */
     int fd;               /* the settings file, -1 while there is none */
     float vals[NVALUES];  /* what it held at the last read; all zero = bypass */
     unsigned long since_check, since_read; /* fallback without the thread */
@@ -141,21 +155,28 @@ typedef struct {
     atomic_uint gen;      /* snapshot generation; the newest is snap[gen & 1] */
 } eq_t;
 
-static void bands_path(char *out, size_t n) {
+static void bands_path(char *out, size_t n, int slot) {
     const char *home = getenv("HOME");
     if (!home || !*home) home = "/home/defaultuser";
     size_t l = strlen(home);
-    if (l + 20 >= n) { out[0] = 0; return; }
+    if (l + 24 >= n) { out[0] = 0; return; }
     memcpy(out, home, l);
     memcpy(out + l, "/.config/sfeq/bands", 20);
+    if (slot > 0) {
+        memcpy(out + l + 19, "-bt0", 5);
+        out[l + 22] = (char)('0' + slot);
+    }
 }
 
-/* once a second: open the settings file if none is open, or again if the
-   path now names another file (or none) */
+/* once a second (each time while a slot has to do with the shared file):
+   open the settings file if none is open, or again if the path now names
+   another file (or none) */
 static void check_bands(eq_t *e) {
     char path[256];
     struct stat a, b;
-    bands_path(path, sizeof path);
+    bands_path(path, sizeof path, e->slot);
+    e->shared = e->slot > 0 && path[0] && stat(path, &a) != 0;
+    if (e->shared) bands_path(path, sizeof path, 0);
     if (e->fd >= 0) {
         if (path[0] && stat(path, &a) == 0 && fstat(e->fd, &b) == 0
             && a.st_dev == b.st_dev && a.st_ino == b.st_ino) return;
@@ -208,7 +229,7 @@ static void *reader(void *arg) {
     for (unsigned long n = 1; !e->stop; n++) {
         pthread_mutex_unlock(&e->lock);
         float v[NVALUES];
-        if (n % 20 == 0) check_bands(e);
+        if (n % 20 == 0 || e->shared) check_bands(e);
         read_bands(e, v);
         publish(e, v);
         t.tv_nsec += 50000000L;
@@ -313,9 +334,9 @@ static void make_coefs(eq_t *e, const float *v) {
 }
 
 static LADSPA_Handle instantiate(const LADSPA_Descriptor *d, unsigned long rate) {
-    (void)d;
     eq_t *e = calloc(1, sizeof *e);
     if (!e) return NULL;
+    e->slot = d->ImplementationData ? *(const int *)d->ImplementationData : 0;
     e->rate = (double)rate;
     e->gain = 1.0;
     e->duck = e->duck_to = 1.0;
@@ -355,6 +376,8 @@ static inline double softlimit(double x, double c) {
     return x;
 }
 
+static void process(eq_t *e, const LADSPA_Data *inl, const LADSPA_Data *inr, LADSPA_Data *outl, LADSPA_Data *outr, unsigned long n);
+
 static void run(LADSPA_Handle h, unsigned long n) {
     eq_t *e = h;
     if (e->thread_ok) {
@@ -366,11 +389,46 @@ static void run(LADSPA_Handle h, unsigned long n) {
         if (e->since_check > (unsigned long)e->rate) { e->since_check = 0; check_bands(e); }
         if (!e->have || e->since_read >= (unsigned long)e->rate / 20) { e->since_read = 0; read_bands(e, e->vals); }
     }
-    if (!e->have || memcmp(e->vals, e->cur, sizeof e->cur) != 0) make_coefs(e, e->vals);
+    if (e->have && e->swap != 1 && e->vals[V_OUTPUT] != e->cur[V_OUTPUT]) {
+        /* another output's sound: finish the old one softly first */
+        e->swap = 1;
+        e->swap_n = 0;
+    }
+    if (!e->have || (e->swap != 1 && memcmp(e->vals, e->cur, sizeof e->cur) != 0)) make_coefs(e, e->vals);
 
     const LADSPA_Data *inl = e->port[0], *inr = e->port[1];
     LADSPA_Data *outl = e->port[2], *outr = e->port[3];
     if (!inl || !inr || !outl || !outr) return;
+    while (n > 0) {
+        if (!e->swap) {
+            process(e, inl, inr, outl, outr, n);
+            return;
+        }
+        unsigned long len = (unsigned long)(e->rate * (e->swap == 1 ? 0.005 : 0.015)) + 1;
+        unsigned long m = len - e->swap_n < n ? len - e->swap_n : n;
+        process(e, inl, inr, outl, outr, m);
+        for (unsigned long i = 0; i < m; i++) {
+            float g = (float)(e->swap_n + i + 1) / (float)len;
+            if (e->swap == 1) g = 1.f - g;
+            outl[i] *= g;
+            outr[i] *= g;
+        }
+        e->swap_n += m;
+        if (e->swap_n >= len) {
+            e->swap_n = 0;
+            if (e->swap == 1) {
+                make_coefs(e, e->vals);
+                activate(e); /* the new sound starts from rest */
+                e->swap = 2;
+            } else {
+                e->swap = 0;
+            }
+        }
+        inl += m; inr += m; outl += m; outr += m; n -= m;
+    }
+}
+
+static void process(eq_t *e, const LADSPA_Data *inl, const LADSPA_Data *inr, LADSPA_Data *outl, LADSPA_Data *outr, unsigned long n) {
     if (!e->active) {
         if (e->duck_to >= 1.0 && e->duck >= 0.9999) {
             e->duck = 1.0;
@@ -458,33 +516,33 @@ static const LADSPA_PortDescriptor pdesc[4] = {
 static const char *const pnames[4] = { "Input L", "Input R", "Output L", "Output R" };
 static const LADSPA_PortRangeHint phints[4] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
 
-static const LADSPA_Descriptor desc = {
-    .UniqueID = 0x5fe0,
-    .Label = "sfeq",
-    /* left at 0 as before: run() does no I/O now, but the flag changes
-       nothing for module-ladspa-sink */
-    .Properties = 0,
-    /* the service reads the revision from the sink (device.ladspa.name) to
-       see which plugin the sound service has loaded; set by the build */
+static const int slots[NSLOTS + 1] = { 0, 1, 2, 3, 4, 5, 6, 7, 8 };
+
+/* the service reads the revision from the sink (device.ladspa.name) to see
+   which plugin the sound service has loaded; set by the build */
 #ifdef SFEQ_REV
-    .Name = "Sailfish equalizer and enhancer, revision " SFEQ_REV,
+#define SFEQ_NAME "Sailfish equalizer and enhancer, revision " SFEQ_REV
 #else
-    .Name = "Sailfish equalizer and enhancer",
+#define SFEQ_NAME "Sailfish equalizer and enhancer"
 #endif
-    .Maker = "sfeq",
-    .Copyright = "MIT",
-    .PortCount = 4,
-    .PortDescriptors = pdesc,
-    .PortNames = pnames,
-    .PortRangeHints = phints,
-    .instantiate = instantiate,
-    .connect_port = connect_port,
-    .activate = activate,
-    .run = run,
-    .cleanup = cleanup,
+
+/* Properties are left at 0 as before: run() does no I/O now, but the flag
+   changes nothing for module-ladspa-sink */
+#define DESC(n, label) { \
+    .UniqueID = 0x5fe0, .Label = label, .Properties = 0, .Name = SFEQ_NAME, \
+    .Maker = "sfeq", .Copyright = "MIT", \
+    .PortCount = 4, .PortDescriptors = pdesc, .PortNames = pnames, .PortRangeHints = phints, \
+    .ImplementationData = (void *)&slots[n], \
+    .instantiate = instantiate, .connect_port = connect_port, .activate = activate, \
+    .run = run, .cleanup = cleanup }
+
+static const LADSPA_Descriptor desc[NSLOTS + 1] = {
+    DESC(0, "sfeq"),     DESC(1, "sfeq_bt1"), DESC(2, "sfeq_bt2"),
+    DESC(3, "sfeq_bt3"), DESC(4, "sfeq_bt4"), DESC(5, "sfeq_bt5"),
+    DESC(6, "sfeq_bt6"), DESC(7, "sfeq_bt7"), DESC(8, "sfeq_bt8"),
 };
 
 __attribute__((visibility("default")))
 const LADSPA_Descriptor *ladspa_descriptor(unsigned long index) {
-    return index == 0 ? &desc : NULL;
+    return index <= NSLOTS ? &desc[index] : NULL;
 }

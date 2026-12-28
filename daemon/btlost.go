@@ -14,6 +14,7 @@ package main
 // Bluetooth sink exists is a player there by accident.
 
 import (
+	"errors"
 	"log"
 	"regexp"
 	"strings"
@@ -62,6 +63,19 @@ func stranded(sinksOut string, ins []input, target string) []string {
 		}
 	}
 	return ids
+}
+
+// unknownStream: something plays there, but the streams must not be looked at.
+const unknownStream = ""
+
+// playsToNull: a null output that is not ours runs.
+func playsToNull(sinksOut string) bool {
+	for _, blk := range strings.Split(sinksOut, "Sink #") {
+		if strings.Contains(blk, "Driver: module-null-sink") && !strings.Contains(blk, "Name: "+standinSink+"\n") && strings.Contains(blk, "State: RUNNING") {
+			return true
+		}
+	}
+	return false
 }
 
 // lostOutput remembers the stranded players between looks.
@@ -115,22 +129,29 @@ func checkLost() {
 	}
 	routeMu.Lock() // not during a switch
 	defer routeMu.Unlock()
-	sinksOut, err := pactl("list", "sinks")
+	sinksOut, err := looks.list("sinks")
 	if err != nil {
 		return
 	}
 	// the modules are only read when a player really sits on a null sink
-	ins := inputs()
+	insOut, err := looks.list("sink-inputs")
+	ins := parseInputs(insOut)
 	ids := stranded(sinksOut, ins, "bta2dp")
-	if len(ids) > 0 {
-		mods, err := pactl("list", "modules")
+	if errors.Is(err, errNoRouteOutput) {
+		looks.stale("sinks") // for the state
+		to := routeTarget(looks.last("modules"))
+		if out, err := looks.list("sinks"); err == nil && strings.HasPrefix(to, "bta2dp") && !callRoute(to) && playsToNull(out) {
+			ids = []string{unknownStream}
+		}
+	} else if len(ids) > 0 {
+		mods, err := looks.list("modules")
 		if err != nil {
 			return
 		}
 		ids = stranded(sinksOut, ins, routeTarget(mods))
 	}
 	pause, move := lostNow.step(ids, time.Now())
-	if len(ids) > 0 {
+	if len(ids) > 0 && (ids[0] != unknownStream || lostNow.paused.IsZero()) {
 		watchLost() // until it is settled
 	}
 	if pause {
@@ -142,6 +163,9 @@ func checkLost() {
 		}
 	}
 	for _, id := range move {
+		if id == unknownStream {
+			continue
+		}
 		out := phoneOutput()
 		if out == "" {
 			return
@@ -149,6 +173,8 @@ func checkLost() {
 		log.Printf("the Bluetooth output is gone: moving stream %s to %s", id, out)
 		if _, err := pactl("move-sink-input", id, out); err != nil {
 			log.Printf("move %s to %s: %v", id, out, err)
+		} else {
+			displaced[id] = "" // back when there is a Bluetooth output again
 		}
 	}
 }

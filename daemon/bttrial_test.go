@@ -60,9 +60,9 @@ type trialRun struct {
 	got  trialResult
 }
 
-func newTrialRun(switched, proven bool) *trialRun {
+func newTrialRun(proven bool) *trialRun {
 	t0 := time.Unix(1000, 0)
-	r := &trialRun{tr: newTrial(earbuds, "Buds", "sbc_xq_552", switched, t0), now: t0, got: trialOpen}
+	r := &trialRun{tr: newTrial(earbuds, "Buds", "sbc_xq_552", t0), now: t0, got: trialOpen}
 	r.tr.proven = proven
 	return r
 }
@@ -87,12 +87,12 @@ func (r *trialRun) hang() *trialRun { r.tr.hung = true; return r }
 func TestTrial(t *testing.T) {
 	playing, silent := btScene("a2dp_sink", "RUNNING", true), btScene("a2dp_sink", "SUSPENDED", true)
 	quiet, off, call := btScene("a2dp_sink", "SUSPENDED", false), btScene("off", "", false), btScene("handsfree_head_unit", "", false)
-	idle, hung, unused, cut := quiet, off, off, off
-	idle.idle, hung.linked, cut.byPhone = true, true, true
+	idle, hung, unused := quiet, off, off
+	idle.idle, hung.linked = true, true
 	unused.linked, unused.channel = true, true
 	timeout := off
 	timeout.lost = true
-	on := func() *trialRun { return newTrialRun(true, false) }
+	on := func() *trialRun { return newTrialRun(false) }
 	for _, c := range []struct {
 		name string
 		run  *trialRun
@@ -115,16 +115,14 @@ func TestTrial(t *testing.T) {
 		{"nobody looked for a long time", on().see(playing, 600, 60, 552).see(idle, 30, 2, 0), trialOpen},
 		{"the transport cannot start", on().see(silent, 8, 2, 0), trialFailed},
 		{"a normal start takes a moment", on().see(silent, 2, 2, 0).see(playing, 2, 2, 552), trialOpen},
-		{"the card goes off soon after the switch", on().see(quiet, 10, 2, 0).see(off, 2, 2, 0), trialFailed},
-		{"the user disconnected it soon after the switch", on().see(quiet, 10, 2, 0).see(cut, 2, 2, 0), trialEnded},
-		{"the device drops while a player wants to play", newTrialRun(false, false).see(silent, 4, 2, 0).see(off, 2, 2, 0), trialFailed},
-		{"the user disconnected it while a player waited", newTrialRun(false, false).see(silent, 4, 2, 0).see(cut, 2, 2, 0), trialEnded},
+		{"it goes away soon after the switch: nobody knows why", on().see(quiet, 10, 2, 0).see(off, 2, 2, 0), trialEnded},
+		{"it goes away while a player starts", on().see(silent, 4, 2, 0).see(off, 2, 2, 0), trialEnded},
 		{"put away without playing", on().see(quiet, 40, 2, 0).see(off, 2, 2, 0), trialEnded},
-		{"a short visit without a switch", newTrialRun(false, false).see(quiet, 4, 2, 0).see(off, 2, 2, 0), trialEnded},
-		{"loses its music mode without a player", newTrialRun(false, false).see(quiet, 2, 2, 0).see(hung, 10, 2, 0), trialFailed},
+		{"a short visit without a switch", newTrialRun(false).see(quiet, 4, 2, 0).see(off, 2, 2, 0), trialEnded},
+		{"loses its music mode without a player", newTrialRun(false).see(quiet, 2, 2, 0).see(hung, 10, 2, 0), trialFailed},
 		{"on its way out: the music channel ends first", on().see(quiet, 40, 2, 0).see(hung, 2, 2, 0).see(off, 2, 2, 0), trialEnded},
 		{"another Bluetooth output took over", on().see(quiet, 10, 2, 0).see(unused, 2, 2, 0), trialEnded},
-		{"no answer to the pause, then the connection times out", on().see(playing, 40, 2, 552).see(idle, 16, 2, 0).see(timeout, 2, 2, 0), trialFailed},
+		{"out of range soon after the pause", on().see(playing, 40, 2, 552).see(idle, 16, 2, 0).see(timeout, 2, 2, 0), trialEnded},
 		{"the sound service hung since the last look, then the connection timed out", on().see(playing, 126, 2, 552).hang().see(timeout, 20, 20, 0), trialFailed},
 		{"it hung for a moment, but the music went on", on().see(playing, 40, 2, 552).hang().see(playing, 4, 2, 552).see(timeout, 2, 2, 0), trialEnded},
 		{"out of range long after the music", on().see(playing, 40, 2, 552).see(idle, 60, 2, 0).see(timeout, 2, 2, 0), trialEnded},
@@ -134,6 +132,22 @@ func TestTrial(t *testing.T) {
 		if c.run.got != c.want {
 			t.Errorf("%s: %v (%s), want %v", c.name, c.run.got, c.run.tr.why, c.want)
 		}
+	}
+}
+
+// A failure that is seen after the sound service or BlueZ ended says nothing
+// about the level: they had a reason of their own.
+func TestTheLevelIsNotToBlameForAnEnd(t *testing.T) {
+	useTempSettings(t, settings{Preset: "flat"})
+	old := soundRunID
+	defer func() { soundRunID = old }()
+	soundRunID = func() string { return "b" }
+	btc.Lock()
+	defer btc.Unlock()
+	setTrial(earbuds, "sbc_xq_552")
+	levelFailed(earbudsCard, earbuds, "Buds", "sbc_xq_552", "a", "test")
+	if d := btDeviceRecord(earbuds); len(d.Failed) != 0 || d.Trial != "" || !d.Forget {
+		t.Errorf("%+v", d)
 	}
 }
 
@@ -183,14 +197,12 @@ func TestFailureIsKept(t *testing.T) {
 	}
 	// it fails again: back to Standard, and BlueZ has to forget it
 	failLevel(earbuds, "sbc_xq_552")
-	if d := btDeviceRecord(earbuds); d.Codec != "" || restLevel(d) != "sbc" || len(d.Failed) != 1 || len(d.Proven) != 0 || !d.Forget {
+	if d := btDeviceRecord(earbuds); d.Codec != "" || len(d.Failed) != 1 || len(d.Proven) != 0 || !d.Forget {
 		t.Errorf("failed after a choice: %+v", d)
 	}
-	// a lower level that works is better than Standard
-	passLevel(earbuds, "sbc_xq_453")
-	failLevel(earbuds, "sbc_xq_552")
-	if d := btDeviceRecord(earbuds); restLevel(d) != "sbc_xq_453" {
-		t.Errorf("back to the best level that worked: %+v", d)
+	// there is nothing below Standard: it is no level that can be given up
+	if failLevel(earbuds, "sbc"); !slices.Equal(btDeviceRecord(earbuds).Failed, []string{"sbc_xq_552"}) {
+		t.Error("Standard cannot fail")
 	}
 }
 
@@ -200,7 +212,7 @@ func TestTrialOfAProvenLevel(t *testing.T) {
 	t0 := time.Unix(1000, 0)
 	silent, playing, off := btScene("a2dp_sink", "SUSPENDED", true), btScene("a2dp_sink", "RUNNING", true), btScene("off", "", false)
 	run := func(proven bool, views ...trialView) trialResult {
-		tr := newTrial(earbuds, "Buds", "sbc_xq_552", true, t0)
+		tr := newTrial(earbuds, "Buds", "sbc_xq_552", t0)
 		tr.proven = proven
 		got := trialOpen
 		for i, v := range views {
@@ -223,7 +235,7 @@ func TestTrialOfAProvenLevel(t *testing.T) {
 	if got := run(false, flows(0), flows(140), off); got != trialEnded {
 		t.Errorf("the sound flowed until the device was put away: nothing learned, got %v", got)
 	}
-	if got := run(false, flows(0), flows(0), off); got != trialFailed {
+	if got := run(false, flows(0), flows(0), off); got != trialEnded {
 		t.Errorf("dropped while no data went out: %v", got)
 	}
 }
@@ -232,34 +244,12 @@ func TestTrialCutShortByARestart(t *testing.T) {
 	useTempSettings(t, settings{Preset: "flat", BtDevices: map[string]btDevice{soundcore: {Codec: "sbc"}}})
 	setTrial(earbuds, "sbc_xq_552")
 	reload(t)
-	failOpenTrials()
-	if d := btDeviceRecord(earbuds); !slices.Contains(d.Failed, "sbc_xq_552") || d.Trial != "" {
-		t.Errorf("a trial the service did not survive counts as failed: %+v", d)
+	closeTrials()
+	if d := btDeviceRecord(earbuds); len(d.Failed) != 0 || d.Trial != "" || !d.Forget {
+		t.Errorf("nothing was learned, but BlueZ must not open it by itself: %+v", d)
 	}
 	if d := btDeviceRecord(soundcore); len(d.Failed) != 0 || d.Codec != "sbc" {
 		t.Errorf("other devices stay as they are: %+v", d)
-	}
-}
-
-func TestStoppingTheServiceEndsAQuietTrial(t *testing.T) {
-	t0 := time.Unix(1000, 0)
-	for _, c := range []struct {
-		name string
-		v    trialView
-		s    int
-		want bool
-	}{
-		{"nothing played", btScene("a2dp_sink", "SUSPENDED", false), 60, false},
-		{"sound flows", btScene("a2dp_sink", "RUNNING", true), 60, false},
-		{"no sound although a player plays", btScene("a2dp_sink", "SUSPENDED", true), 60, true},
-		{"right after the switch", btScene("a2dp_sink", "SUSPENDED", false), 5, true},
-	} {
-		tr := newTrial(earbuds, "Buds", "sbc_xq_552", true, t0)
-		now := t0.Add(time.Duration(c.s) * time.Second)
-		tr.see(c.v, now)
-		if got := tr.suspect(now); got != c.want {
-			t.Errorf("%s: suspect %v, want %v", c.name, got, c.want)
-		}
 	}
 }
 
@@ -293,21 +283,6 @@ func TestSentBytes(t *testing.T) {
 	}
 }
 
-func TestEqualizerWaitsForTheCorrection(t *testing.T) {
-	h := btHold{}
-	t0 := time.Unix(1000, 0)
-	if !h.wait("bt", true, t0) || !h.wait("bt", true, t0.Add(5*time.Second)) {
-		t.Error("the equalizer starts the transport: not while a level is still to be left")
-	}
-	if h.wait("bt", true, t0.Add(btHoldMax)) {
-		t.Error("never wait forever")
-	}
-	h = btHold{}
-	if h.wait("bt", false, t0) {
-		t.Error("nothing to leave: load at once")
-	}
-}
-
 func TestTransportState(t *testing.T) {
 	o := testObjects(nil)
 	o[testDev+"/fd3"]["org.bluez.MediaTransport1"]["State"] = v("pending")
@@ -332,5 +307,17 @@ func TestStrayBtEqualizer(t *testing.T) {
 	}
 	if got := strayBtEqs(parseSinks(strings.Replace(sinks, "bluez_sink.00", "bluez_sink.99", 1)), own("0")); len(got) != 0 {
 		t.Errorf("its headphones are not there: %v", got)
+	}
+}
+
+// Before rule 2 the service itself made Standard the choice after a refused
+// switch: that is no choice of the user.
+func TestAnOldRefusalIsNoChoice(t *testing.T) {
+	m, _ := migrateBtDevices(map[string]btDevice{earbuds: {Codec: "sbc", Refused: []string{"sbc_xq_453"}}, soundcore: {Codec: "sbc"}})
+	if d := m[earbuds]; d.Codec != "" || autoLevel("sbc_xq_453", d, nil) != "" {
+		t.Errorf("%+v", d)
+	}
+	if m[soundcore].Codec != "sbc" {
+		t.Error("a real one is kept")
 	}
 }

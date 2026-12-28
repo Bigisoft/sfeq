@@ -23,12 +23,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -232,7 +234,8 @@ func identityCandidates() []identity {
 	ids := []identity{ownIdentity}
 	for _, t := range policyTexts() {
 		for _, id := range internalRules(t) {
-			if id.get("media.name") != eqStreamName || len(id) > 2 { // not our own rule again
+			// not our own rules again
+			if n := id.get("media.name"); (n != eqStreamName || len(id) > 2) && n != "Remapped Stream" {
 				ids = append(ids, id)
 			}
 		}
@@ -358,8 +361,9 @@ func liveIdentity() (id identity, ok, sure bool) {
 // ---------- loading ----------
 
 // loadArgsFor fills in the load-module line of the .pa file. desc is the
-// sink's description, "" keeps the one there.
-func loadArgsFor(base []string, name, master, plugin, desc string, id identity) []string {
+// sink's description, "" for the main one; slot is the one of a Bluetooth
+// equalizer (sounds.go), 0 for none.
+func loadArgsFor(base []string, name, master, plugin, desc string, slot int, id identity) []string {
 	args := append([]string{}, base...)
 	for i, a := range args {
 		switch {
@@ -369,7 +373,14 @@ func loadArgsFor(base []string, name, master, plugin, desc string, id identity) 
 			args[i] = "sink_master=" + master
 		case strings.HasPrefix(a, "plugin=") && plugin != "":
 			args[i] = "plugin=" + plugin
-		case strings.HasPrefix(a, "sink_properties=") && desc != "":
+		case strings.HasPrefix(a, "label=") && slot > 0:
+			args[i] = "label=" + slotLabel + strconv.Itoa(slot)
+		case strings.HasPrefix(a, "sink_properties="):
+			if desc == "" {
+				desc = "Equalizer"
+			}
+			// never with eqroute.Property: that is for the ones that are
+			// there from the start to the end of the sound service
 			args[i] = "sink_properties=device.description=" + desc
 		case strings.HasPrefix(a, "sink_input_properties="):
 			args[i] = id.moduleArg()
@@ -397,21 +408,33 @@ func livePlugin(base []string) string {
 }
 
 // loadEq loads an equalizer on an output.
-func loadEq(name, master, desc string, id identity) error {
+func loadEq(name, master, desc string, slot int, id identity) error {
 	base := loadArgs()
 	plugin := livePlugin(base)
 	if plugin == "" {
 		return fmt.Errorf("the plugin file is missing")
 	}
-	_, err := pactl(append([]string{"load-module"}, loadArgsFor(base, name, master, plugin, desc, id)...)...)
-	sinkCacheAt = time.Time{}
+	_, err := pactl(append([]string{"load-module"}, loadArgsFor(base, name, master, plugin, desc, slot, id)...)...)
 	return err
 }
 
 // maybeCall: a call is running, or the sound service did not say.
 func maybeCall() bool {
-	out, err := pactl("list", "sink-inputs")
+	out, err := looks.list("sink-inputs")
+	if errors.Is(err, errNoRouteOutput) {
+		// then the route tells, not appCall: that one stays as it was as long
+		// as the streams cannot be read, and what waits for the end of the
+		// call is what brings the output back
+		to := routeTarget(looks.last("modules"))
+		return callRoute(to) || btCallCard() != ""
+	}
 	return err != nil || callRunning(parseInputs(out))
+}
+
+// callRoute: the policy plays a call there. "bta2dpforalien" is the music of
+// an Android app.
+func callRoute(target string) bool {
+	return strings.HasSuffix(target, "forcall") || strings.HasSuffix(target, "foralien") && !strings.HasPrefix(target, "bta2dp")
 }
 
 // callRunning: a call plays or records through the sound service; nothing
@@ -436,7 +459,8 @@ var (
 // installed plugin, never unloading one.
 //   - It does: learn which output it plays on.
 //   - Only an older plugin is loaded (an update): the new one is loaded
-//     beside it, on the same output; route() moves the streams.
+//     beside it, on the same output; route() moves the streams. Not where
+//     the policy itself starts music on the older one (placed.go).
 //   - None is loaded (a fresh install, or zz-sfeq.pa failed, for example
 //     because this device has no sink.deep_buffer): it is loaded on the
 //     output found at run time (findMaster).
@@ -445,8 +469,7 @@ var (
 func ensureSink() {
 	ensureMu.Lock()
 	defer ensureMu.Unlock()
-	sinkCacheAt = time.Time{}
-	out, err := pactl("list", "sinks")
+	out, err := looks.list("sinks")
 	if err != nil {
 		return
 	}
@@ -465,8 +488,22 @@ func ensureSink() {
 			return
 		}
 	}
+	insOut, err := looks.list("sink-inputs")
+	if errors.Is(err, errNoGuard) {
+		oldPlugin.Store(len(mains) > 0) // until the next start of the sound service
+	}
+	if err != nil {
+		return // whether the policy starts music there or a call runs is not known
+	}
+	ins := parseInputs(insOut)
+	if placedOn(sk, ins) != "" {
+		// the policy starts music on this one until the sound service starts
+		// again; it keeps working with the version from before the update
+		oldPlugin.Store(true)
+		return
+	}
 	st := soundServiceStart()
-	if st.Equal(lastLoadTry) || loadArgs() == nil || callRunning(inputs()) {
+	if st.Equal(lastLoadTry) || startArgs() == nil || callRunning(ins) {
 		return
 	}
 	id, ok, sure := liveIdentity()
@@ -477,7 +514,7 @@ func ensureSink() {
 		if len(mains) > 0 {
 			oldPlugin.Store(true)
 		} else if !needsRestart.Swap(true) {
-			log.Printf("the sound service does not know the policy rule yet and has none of its own that fits: the equalizer starts after a restart of the phone")
+			log.Printf("the sound service does not know the policy rule yet and has none of its own that fits: the equalizer starts after a restart of the sound")
 		}
 		return
 	}
@@ -498,7 +535,7 @@ func ensureSink() {
 		oldPlugin.Store(true)
 		return
 	}
-	if err := loadEq(name, m, "", id); err != nil {
+	if err := loadEq(name, m, "", 0, id); err != nil {
 		log.Printf("load %s on %s: %v", name, m, err)
 		oldPlugin.Store(len(mains) > 0)
 		return
@@ -507,5 +544,6 @@ func ensureSink() {
 	unsupported.Store(false)
 	oldPlugin.Store(false)
 	setMaster(m)
+	askRouteSoon()
 	resetRouting() // streams already on the older one move over too
 }

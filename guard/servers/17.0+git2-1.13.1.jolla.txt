@@ -1,0 +1,47 @@
+The build of the sound server the module is made for: Jolla's aarch64 package
+pulseaudio-17.0+git2-1.13.1.jolla, in Sailfish OS 5.2.0. The layout below comes
+from the debug information Jolla publishes for exactly this file (same build id).
+check-server.sh takes both from Jolla again and compares.
+
+from: https://releases.jolla.com/releases/5.2.0.20/jolla/aarch64/oss/aarch64
+rpm: 6f5116a1d544d8ac6e6a927cde7e40ce19f708f00b492044a0085b29b6ee985a pulseaudio-17.0+git2-1.13.1.jolla.aarch64.rpm
+rpm: 61a68cf73069a6c6d379fc5e6126eb9fd612933452b9753e3fe274e3480828d5 pulseaudio-debuginfo-17.0+git2-1.13.1.jolla.aarch64.rpm
+libpulsecore: 5eb9d3dc9f8b00eceeacc1f0a6575a85a30aa822adbf21679189c0f724b9e12f usr/lib64/pulseaudio/libpulsecore-17.0.so
+---
+pa_module.core: at 0, size 8
+pa_module.argument: at 16, size 8
+pa_module.proplist: at 80, size 8
+pa_module.userdata: at 64, size 8
+pa_module size: 96
+pa_core.state: at 40, size 4
+pa_core.mainloop: at 48, size 8
+pa_core.sink_inputs: at 88, size 8
+pa_core.default_sink: at 176, size 8
+pa_core.hooks: at 584, size 24 x 76
+pa_core size: 2408
+pa_sink.name: at 72, size 8
+pa_sink.input_to_master: at 296, size 8
+pa_sink size: 1424
+pa_sink_input.index: at 40, size 4
+pa_sink_input.sink: at 96, size 8
+pa_sink_input.state: at 56, size 4
+pa_sink_input.moving: at 1232, size 8
+pa_sink_input size: 1592
+pa_hook size: 24
+pa_object._ref: at 0, size 4
+pa_object.type_id: at 8, size 8
+pa_object.free: at 16, size 8
+pa_object.check_type: at 24, size 8
+pa_object size: 32
+PA_CORE_RUNNING: 1
+PA_CORE_HOOK_SINK_INPUT_MOVE_START: 29
+PA_CORE_HOOK_SINK_INPUT_UNLINK: 27
+PA_CORE_HOOK_MAX: 76
+PA_HOOK_LATE: 100
+PA_HOOK_OK: 0
+PA_NAMEREG_SINK: 0
+PA_UPDATE_REPLACE: 2
+PA_SINK_INPUT_INIT: 0
+PA_SINK_INPUT_RUNNING: 1
+PA_SINK_INPUT_CORKED: 2
+PA_SINK_INPUT_UNLINKED: 3

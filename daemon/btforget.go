@@ -23,9 +23,11 @@ import (
 
 const (
 	forgetAnswer = 15 * time.Second // the helper has answered by then
+	forgetPoke   = 4 * time.Second  // a request it may have missed is touched
 	forgetAgain  = 10 * time.Second // after "not now"
 	forgetEager  = 20 * time.Second // after a card came or went
 	forgetRetry  = 10 * time.Minute // after no answer
+	forgetLook   = 2 * time.Second
 )
 
 var (
@@ -43,7 +45,7 @@ type forgetAsk struct {
 	answers time.Time // the time of the answer that was there before
 }
 
-// forgetter asks the helper; only watchRecover's loop uses it.
+// forgetter asks the helper; only the loop of lookAtForget uses it.
 type forgetter struct {
 	requests, results string
 	asked             map[string]forgetAsk // by device
@@ -89,6 +91,9 @@ func (f *forgetter) step(l btLink, now time.Time) forgetNews {
 			return forgetRefused
 		}
 		if now.Sub(a.at) < forgetAnswer {
+			if now.Sub(a.at) >= forgetPoke {
+				touchRequest(req)
+			}
 			return forgetWait
 		}
 		_ = os.Remove(req)
@@ -110,11 +115,22 @@ func (f *forgetter) step(l btLink, now time.Time) forgetNews {
 	return forgetWait
 }
 
+// touchRequest: one that came just when the helper ended started nothing.
+func touchRequest(path string) {
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
+}
+
 func forgetIsOff() bool { return time.Now().UnixNano() < forgetOff.Load() }
 
-// forgetPending: BlueZ is still to forget a level of this device.
-func forgetPending(addr string) bool {
-	return !forgetIsOff() && btDeviceRecord(addr).Forget
+var forgetRound int // only of the loop
+
+// lookAtForget runs every forgetLook, and really looks every tenth second and
+// soon after a card came or went.
+func lookAtForget() {
+	if forgetRound++; forgetRound%5 == 0 || time.Now().UnixNano() < forgetSoon.Load() {
+		checkForget()
+	}
 }
 
 func checkForget() {

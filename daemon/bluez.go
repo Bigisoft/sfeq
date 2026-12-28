@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -28,6 +29,7 @@ const (
 
 type btDeviceInfo struct {
 	Name, Alias string
+	connected   bool
 	caps        []sbcInfo // of its SBC endpoints; none: not known
 	conf        sbcInfo   // the transport's configuration, if confOK
 	confOK      bool
@@ -48,7 +50,8 @@ var (
 type systemBluez struct {
 	mu    sync.Mutex
 	conn  *dbus.Conn
-	drops map[string]btDrop // the last end of a connection, by address
+	drops map[string]btDrop    // the last end of a connection, by address
+	since map[string]time.Time // when a device connected, as far as it was seen
 }
 
 type btDrop struct {
@@ -56,13 +59,9 @@ type btDrop struct {
 	at     time.Time
 }
 
-// Why a connection ended, as far as it says something: the phone ended it,
-// which is the user's doing, or the device did not answer any more. A device
-// that ends it itself may have been put away or have a problem.
-const (
-	dropLocal   = "org.bluez.Reason.Local"
-	dropTimeout = "org.bluez.Reason.Timeout"
-)
+// Why a connection ended, as far as it says something: the device did not
+// answer any more. One that was ended by either side says nothing.
+const dropTimeout = "org.bluez.Reason.Timeout"
 
 // dropReason reads BlueZ's signal Device1.Disconnected(reason, message).
 func dropReason(sig *dbus.Signal) (addr, reason string) {
@@ -87,11 +86,38 @@ func (b *systemBluez) dropped(addr string, since time.Time) string {
 	return ""
 }
 
-// lastDrop is the last end of a connection of a device.
-func (b *systemBluez) lastDrop(addr string) btDrop {
+// connection reads Device1's Connected from a signal about its properties.
+func connection(sig *dbus.Signal) (addr string, on, ok bool) {
+	if sig == nil || sig.Name != "org.freedesktop.DBus.Properties.PropertiesChanged" || len(sig.Body) < 2 {
+		return "", false, false
+	}
+	if i, _ := sig.Body[0].(string); i != "org.bluez.Device1" {
+		return "", false, false
+	}
+	m, _ := sig.Body[1].(map[string]dbus.Variant)
+	on, ok = m["Connected"].Value().(bool)
+	_, dev, _ := strings.Cut(string(sig.Path), "/dev_")
+	addr = normBtAddr(dev)
+	return addr, on, ok && reBtAddr.MatchString(addr)
+}
+
+func (b *systemBluez) connected(addr string, on bool, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.drops[addr]
+	if b.since == nil {
+		b.since = map[string]time.Time{}
+	}
+	if delete(b.since, addr); on {
+		b.since[addr] = now
+	}
+}
+
+// connectedFor: how long the device is connected, ok false: not seen.
+func (b *systemBluez) connectedFor(addr string, now time.Time) (d time.Duration, ok bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	t, ok := b.since[addr]
+	return now.Sub(t), ok
 }
 
 // watchDrops listens on a connection of its own; the system bus outlives
@@ -146,7 +172,7 @@ func (b *systemBluez) objects() (map[dbus.ObjectPath]map[string]map[string]dbus.
 	defer cancel()
 	var objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant
 	err := b.conn.Object("org.bluez", "/").CallWithContext(ctx,
-		"org.freedesktop.DBus.ObjectManager.GetManagedObjects", 0).Store(&objs)
+		"org.freedesktop.DBus.ObjectManager.GetManagedObjects", dbus.FlagNoAutoStart).Store(&objs)
 	if err != nil {
 		// connect again next time (the bus or BlueZ may have restarted)
 		b.conn.Close()
@@ -154,6 +180,54 @@ func (b *systemBluez) objects() (map[dbus.ObjectPath]map[string]map[string]dbus.
 		return nil, err
 	}
 	return objs, nil
+}
+
+// owner is the name of the BlueZ that runs now on the bus, another one after it
+// ended and was started again; "none", or runUnknown when the bus does not say.
+// It has a connection of its own: the other one is closed when BlueZ is slow.
+func (b *systemBluez) owner() string {
+	conn, err := dbus.ConnectSystemBus()
+	if err != nil {
+		return runUnknown
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var name string
+	if err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.GetNameOwner", 0, "org.bluez").Store(&name); bluezGone(err) {
+		return "none"
+	} else if err != nil {
+		return runUnknown
+	}
+	return name
+}
+
+// bluezGone: BlueZ does not run. It is not started by asking it: every call to
+// it says so (FlagNoAutoStart), and the bus answers with one of these.
+func bluezGone(err error) bool {
+	var e dbus.Error
+	return errors.As(err, &e) && (e.Name == "org.freedesktop.DBus.Error.ServiceUnknown" ||
+		e.Name == "org.freedesktop.DBus.Error.NameHasNoOwner")
+}
+
+// cleanName makes a device's name safe to show: anyone can give a device one, and
+// a text that looks like markup may be taken for it and load something from the
+// web. Only a "<" that could begin a tag is replaced, by a sign that looks like it.
+func cleanName(s string) string {
+	r := []rune(s)
+	for i, c := range r {
+		if unicode.IsControl(c) {
+			r[i] = ' '
+		}
+	}
+	for i, c := range r {
+		rest := string(r[i+1:])
+		if c == '<' && (strings.Contains(rest, ">") ||
+			strings.IndexFunc(strings.TrimSpace(rest), func(n rune) bool { return unicode.IsLetter(n) || strings.ContainsRune("/!?", n) }) == 0) {
+			r[i] = '\u2039'
+		}
+	}
+	return string(r)
 }
 
 func variantString(v dbus.Variant) string { s, _ := v.Value().(string); return s }
@@ -187,7 +261,8 @@ func deviceInfo(objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant, add
 	for p, ifs := range objs {
 		if d, ok := ifs["org.bluez.Device1"]; ok && strings.EqualFold(variantString(d["Address"]), addr) {
 			dev = p
-			info.Name, info.Alias = variantString(d["Name"]), variantString(d["Alias"])
+			info.Name, info.Alias = variantString(d["Name"]), cleanName(variantString(d["Alias"]))
+			info.connected, _ = d["Connected"].Value().(bool)
 			break
 		}
 	}

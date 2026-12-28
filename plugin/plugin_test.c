@@ -5,6 +5,8 @@
  *   - settings written to the bands file still apply within a moment, a
  *     removed file means bypass, and the call duck still turns the music
  *     down smoothly;
+ *   - another output's sound comes in without a click or a burst, and a
+ *     Bluetooth equalizer reads its own file from the first sample on;
  *   - cleanup() returns (a helper thread is stopped).
  * Build: gcc -O2 -U_FORTIFY_SOURCE -fPIC -shared -o sfeq_host.so plugin/sfeq.c -lm -lpthread
  *        gcc -O2 -U_FORTIFY_SOURCE -rdynamic -o plugin_test plugin/plugin_test.c -ldl -lm -lpthread
@@ -138,6 +140,37 @@ static int quieter(double r) { return r < in_rms * 0.4; }   /* -12 dB at 1 kHz *
 static int bypass(double r) { return fabs(r - in_rms) < in_rms * 0.02; }
 static int silent(double r) { return r < in_rms * 0.01; }
 
+/* the biggest step from one sample to the next, and the biggest sample,
+   while the sound changes: `ms` of blocks */
+static void steps(int ms, double *step, double *peak) {
+    float last = outl[N - 1];
+    *step = *peak = 0;
+    for (int t = 0; t < ms; t += 10) {
+        block();
+        for (int i = 0; i < N; i++) {
+            double s = fabs(outl[i] - last);
+            if (s > *step) *step = s;
+            if (fabs(outl[i]) > *peak) *peak = fabs(outl[i]);
+            last = outl[i];
+        }
+        sleep_ms(10);
+    }
+}
+
+static const D *label(const D *(*fn)(unsigned long), const char *name) {
+    const D *x;
+    for (unsigned long i = 0; (x = fn(i)); i++) if (strcmp(x->Label, name) == 0) return x;
+    return NULL;
+}
+
+static void *start(const D *x) {
+    void *i = x->instantiate(x, 48000);
+    x->connect_port(i, 0, inl); x->connect_port(i, 1, inr);
+    x->connect_port(i, 2, outl); x->connect_port(i, 3, outr);
+    if (x->activate) x->activate(i);
+    return i;
+}
+
 static void check(int ok, const char *what, double rms) {
     printf("%-55s %s (rms %.4f)\n", what, ok ? "ok" : "FAILED", rms);
     if (!ok) failures++;
@@ -188,6 +221,54 @@ int main(int argc, char **argv) {
     unlink(bands);
     ok = until(2500, bypass, &r);
     check(ok, "removed settings file: bypass", r);
+
+    /* another output: from -12 dB to +12 dB and back. A 1 kHz sine at the
+       limiter's ceiling moves at most 0.131 from sample to sample. */
+    float w[19] = { 0 };
+    w[0] = 1; w[2 + 5] = -12; w[18] = 1;
+    write_bands(w, 19);
+    until(2500, quieter, &r);
+    double step, peak;
+    for (int k = 0; k < 6; k++) {
+        w[2 + 5] = k % 2 ? -12 : 12;
+        w[18] = k % 2 ? 1 : 2;
+        w[15] = k % 2;          /* the speaker protection changes with it */
+        write_bands(w, 19);
+        steps(200, &step, &peak);
+        check(step < 0.14 && peak <= 1.0, "another output: no click, no burst (biggest step)", step);
+        r = block();
+        check(k % 2 ? quieter(r) : louder(r), "another output: its sound is there", r);
+    }
+
+    /* a Bluetooth equalizer: its own file, from the first block on */
+    void *main_h = h;
+    const D *b2 = label(fn, "sfeq_bt2");
+    check(b2 != NULL && label(fn, "sfeq_bt8") != NULL && label(fn, "sfeq") == fn(0), "the labels are there", 0);
+    char own[600];
+    snprintf(own, sizeof own, "%s-bt2", bands);
+    char shared[512];
+    memcpy(shared, bands, sizeof shared);
+    memcpy(bands, own, sizeof bands);
+    w[2 + 5] = 12; w[15] = 0; w[18] = 3;
+    write_bands(w, 19);
+    memcpy(bands, shared, sizeof bands);
+    w[2 + 5] = -12; w[18] = 1;
+    write_bands(w, 19);
+    h = start(b2);
+    block();                    /* the filter's own start */
+    r = block();
+    check(louder(r), "Bluetooth: its own sound from the start", r);
+    void *bt_h = h;
+    h = main_h;
+    until(1000, quieter, &r);
+    check(quieter(r), "the phone's output keeps its own at the same time", r);
+    h = bt_h;
+    unlink(own);
+    ok = until(2500, quieter, &r);
+    check(ok, "Bluetooth without its file: the shared one", r);
+    d->cleanup(bt_h);
+    h = main_h;
+    unlink(bands);
 
     check(io_in_run == 0, "no file I/O inside run()", (double)io_in_run);
 

@@ -1,0 +1,8 @@
+[Unit]
+Description=Files the equalizer's rule for where music starts depends on
+
+[Path]
+PathChanged=/etc/pulse/xpolicy.conf
+PathChanged=/etc/pulse/xpolicy.conf.d
+PathChanged=/etc/pulse/default_sailfish.pa
+PathChanged=/etc/pulse/default_sailfish.pa.d

@@ -188,7 +188,7 @@ func TestFindIdentityAsksTheRunningSoundService(t *testing.T) {
 
 func TestLoadArgsFor(t *testing.T) {
 	base := strings.Fields("module-ladspa-sink sink_name=sink.sfeq sink_master=sink.deep_buffer plugin=/x/sfeq.so label=sfeq sink_properties=device.description=Equalizer sink_input_properties=media.name=sfeq-equalizer")
-	got := loadArgsFor(base, "sink.sfeq_r1", "sink.main", "/x/sfeq-1.so", "", ownIdentity)
+	got := loadArgsFor(base, "sink.sfeq_r1", "sink.main", "/x/sfeq-1.so", "", 0, ownIdentity)
 	want := []string{"module-ladspa-sink", "sink_name=sink.sfeq_r1", "sink_master=sink.main", "plugin=/x/sfeq-1.so", "label=sfeq",
 		"sink_properties=device.description=Equalizer", `sink_input_properties='media.name="sfeq-equalizer" sfeq.equalizer="1"'`}
 	if !slices.Equal(got, want) {

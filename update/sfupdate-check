@@ -14,6 +14,9 @@
 # any account or token. Nothing is downloaded or installed: the user gets one
 # notification per new version, and tapping it opens the release page.
 #
+# A test build (version 0.0.0 or 0.0.0.<date>) gets no notice: it is newer than
+# the last release, whatever its number says.
+#
 # Off switch for all add-ons: dconf write /apps/sfupdate/enabled false
 # Newer versions found are kept in dconf /apps/sfupdate/available/<package>
 # so the apps can show them.
@@ -40,6 +43,9 @@ def installed(pkg):
 
 def vtuple(v):
     return tuple(int(x) for x in re.findall(r"\d+", v)[:4])
+
+def test_build(v):
+    return vtuple(v)[:3] == (0, 0, 0)
 
 def latest(repo):
     req = urllib.request.Request("https://api.github.com/repos/%s/releases/latest" % repo,
@@ -112,6 +118,8 @@ def main():
     now = time.time()
     notified = st.get("notified", {})
     ids = st.get("ids", {})
+    # add-ons whose notice a test build took away
+    muted = {p: True for p in st.get("muted", {}) if p in notified}
     # an update that has been installed since (or an add-on removed):
     # take its notice away at once, without asking GitHub
     for pkg in list(notified):
@@ -120,7 +128,16 @@ def main():
             dconf("reset", "/apps/sfupdate/available/" + pkg)
             close(ids.pop(pkg, 0))
             notified.pop(pkg)
-    st["notified"], st["ids"] = notified, ids
+            muted.pop(pkg, None)
+        elif test_build(have):
+            # "notified" stays: an older copy of this script in another add-on
+            # would show the notice again
+            dconf("reset", "/apps/sfupdate/available/" + pkg)
+            close(ids.pop(pkg, 0))
+            muted[pkg] = True
+        elif muted.pop(pkg, None):
+            notified.pop(pkg)       # an older release again: tell anew
+    st["notified"], st["ids"], st["muted"] = notified, ids, muted
     save(st)
     if not force:
         if now - st.get("checked", 0) < EVERY or now - st.get("failed", 0) < RETRY:
@@ -138,6 +155,10 @@ def main():
     for pkg, (repo, name) in regs.items():
         have = installed(pkg)
         if have is None:
+            continue
+        if test_build(have):
+            dconf("reset", "/apps/sfupdate/available/" + pkg)
+            ok += 1
             continue
         try:
             ver, url = latest(repo)

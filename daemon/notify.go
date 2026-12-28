@@ -13,6 +13,8 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"log"
+	"maps"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -45,7 +47,7 @@ func notifyXQ(addr, name string) error {
 	if name == "" {
 		name = "your Bluetooth device"
 	}
-	return notify("High quality on "+name, "Sounds wrong? Tap to use Standard for this speaker.",
+	return notify("High quality on "+name, "Sounds wrong? Tap to use Standard for this speaker, and pause the music for a moment.",
 		remoteAction("org.sfeq", "/org/sfeq", "org.sfeq", "SetBtDeviceCodec", addr, "sbc"))
 }
 
@@ -60,45 +62,75 @@ func levelName(level string) string {
 	return "Standard"
 }
 
-// notifyFailed tells that a level did not work on a device; it goes back
-// to another one.
-func notifyFailed(name, back string) error {
+// notifyFailed tells that a level did not work on a device. Nothing is done to
+// the device; BlueZ forgets the level while it is away (btforget.go).
+func notifyFailed(name, level string) error {
 	if name == "" {
-		name = "Your Bluetooth device"
+		name = "your Bluetooth device"
 	}
-	return notify(name+" is back to "+levelName(back)+" quality",
-		"The higher quality did not work on it. If it stays silent or does not connect, put the headphones in their case and take them out again (or switch the speaker off and on).", "")
+	return notify(levelName(level)+" quality did not work on "+name,
+		"If it is silent, disconnect it and connect it again: put headphones in their case and take them out, or switch a speaker off and on. If that does not help, restart the phone's sound in the Equalizer app while it is disconnected.", "")
 }
 
-// notifyNoMusic tells that a device stays without music after a level
-// failed. A device that connects by itself starts at Standard; pairing it
-// again is only needed if the case does not help.
-func notifyNoMusic(name string) error {
-	if name == "" {
-		name = "Your Bluetooth device"
+// notifyAdvice: soon it may not reach them any more.
+func notifyAdvice() error {
+	return notifyRestart("Restart the sound when it suits you",
+		"The phone's sound system has run for long. Bluetooth headphones may soon connect without sound. Restarting the sound prevents that: the music stops for a few seconds.")
+}
+
+// notifyRestart shows a notification with the button "Restart sound". A tap
+// on the notification itself does nothing. There is one at a time.
+func notifyRestart(summary, body string) error {
+	id, err := showNotification(soundCalls.note(), summary, body, "restart", "Restart sound",
+		remoteAction("org.sfeq", "/org/sfeq", "org.sfeq", "RestartSound", "notification"))
+	if err == nil {
+		soundCalls.setNote(id)
 	}
-	return notify("No music on "+name,
-		"Put the headphones in their case, take them out and let them connect by themselves (or switch the speaker off and on). Only if that does not help, remove the device in the Bluetooth settings and pair it again.", "")
+	return err
+}
+
+func closeNotification(id uint32) {
+	if busConn == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := busConn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications").CallWithContext(ctx,
+		"org.freedesktop.Notifications.CloseNotification", 0, id).Err; err != nil {
+		log.Printf("notification: %v", err)
+	}
 }
 
 // notify shows a notification; action runs when it is tapped, "" for none.
 func notify(summary, body, action string) error {
+	_, err := showNotification(0, summary, body, "default", "", action)
+	return err
+}
+
+func notificationAction(name, label, action string) ([]string, map[string]dbus.Variant) {
+	if action == "" {
+		return nil, nil
+	}
+	return []string{name, label}, map[string]dbus.Variant{"x-nemo-remote-action-" + name: dbus.MakeVariant(action)}
+}
+
+// showNotification shows one with an action: "default" is a tap on it, any
+// other name a button with that label. It takes the place of old, 0: of none.
+func showNotification(old uint32, summary, body, name, label, action string) (id uint32, err error) {
 	if busConn == nil {
-		return errors.New("no session bus")
+		return 0, errors.New("no session bus")
 	}
 	hints := map[string]dbus.Variant{
 		"urgency":                dbus.MakeVariant(byte(1)),
 		"x-nemo-preview-summary": dbus.MakeVariant(summary),
 		"x-nemo-preview-body":    dbus.MakeVariant(body),
 	}
-	var actions []string
-	if action != "" {
-		hints["x-nemo-remote-action-default"] = dbus.MakeVariant(action)
-		actions = []string{"default", ""}
-	}
+	actions, more := notificationAction(name, label, action)
+	maps.Copy(hints, more)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return busConn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications").CallWithContext(ctx,
-		"org.freedesktop.Notifications.Notify", 0, "Equalizer", uint32(0), "icon-lock-information",
-		summary, body, actions, hints, int32(-1)).Err
+	err = busConn.Object("org.freedesktop.Notifications", "/org/freedesktop/Notifications").CallWithContext(ctx,
+		"org.freedesktop.Notifications.Notify", 0, "Equalizer", old, "icon-lock-information",
+		summary, body, actions, hints, int32(-1)).Store(&id)
+	return id, err
 }

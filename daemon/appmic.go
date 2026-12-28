@@ -262,5 +262,9 @@ func appMicWanted() bool {
 func checkAppMic() {
 	appMicMu <- struct{}{}
 	defer func() { <-appMicMu }()
-	appMicNow.step(micOps{pactl: pactl, switchCard: switchCard}, appMicWanted(), appCall.Load())
+	if limited.Load() { // a switch of the profile moves streams, and nobody tells when the call ends
+		appMicNow = appMic{}
+		return
+	}
+	appMicNow.step(micOps{pactl: looks.pactl, switchCard: switchCard}, appMicWanted(), appCall.Load())
 }

@@ -46,21 +46,34 @@ func callDuck(s settings) float32 {
 
 // checkCallMusic runs after every stream change.
 func checkCallMusic() {
+	if limited.Load() {
+		return
+	}
+	out, err := looks.list("sink-inputs")
+	if err != nil {
+		return // as before, until it can be told
+	}
 	call := false
-	for _, in := range inputs() {
+	for _, in := range parseInputs(out) {
 		if in.props["policy.group"] == "aliencall" {
 			call = true
 			break
 		}
 	}
+	if setAppCall(call); call && limited.Load() {
+		callEnded() // the module went meanwhile
+	}
+}
+
+// callEnded: the music is not turned down any more.
+func callEnded() { setAppCall(false) }
+
+func setAppCall(call bool) {
 	if appCall.Swap(call) == call {
 		return
 	}
 	log.Printf("call music: app call %s", map[bool]string{true: "started", false: "ended"}[call])
-	mu.Lock()
-	s := cur
-	mu.Unlock()
-	if err := writeBands(s); err != nil {
+	if err := writeSounds(); err != nil {
 		log.Printf("bands: %v", err)
 	}
 	if busConn != nil {
@@ -74,13 +87,6 @@ func (api) SetCallMusic(p int32) *dbus.Error {
 	v := int(clamp(float64(p), 0, 100))
 	mu.Lock()
 	cur.CallMusic = &v
-	s := cur
 	mu.Unlock()
-	if err := writeBands(s); err != nil {
-		return dbus.MakeFailedError(err)
-	}
-	if err := save(); err != nil {
-		return dbus.MakeFailedError(err)
-	}
-	return nil
+	return storeSounds()
 }

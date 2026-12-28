@@ -13,6 +13,8 @@ Item {
     property bool interactive: true
     property bool compact: false          // cover: no grid labels, no dots
     property int dragBand: -1
+    // what the curve belongs to: a drag that began on another one ends there
+    property string owner
     signal bandChanged(int band, real gain)
 
     readonly property var freqs: [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
@@ -186,16 +188,20 @@ Item {
             }
             return best
         }
+        property string held
         function apply(x, y) {
+            if (held !== root.owner)
+                return
             root.dragBand = nearestBand(x)
             var g = Math.round(Math.max(-12, Math.min(12, root.dbOfY(y) - root.preamp)) * 2) / 2
             if (g !== root.gains[root.dragBand])
                 root.bandChanged(root.dragBand, g)
         }
-        onPressed: { clearTimer.stop(); root.dragBand = nearestBand(mouse.x) }
+        onPressed: { held = root.owner; clearTimer.stop(); root.dragBand = nearestBand(mouse.x) }
         onPositionChanged: apply(mouse.x, mouse.y)
         onClicked: apply(mouse.x, mouse.y)
         onReleased: clearTimer.restart()
         onCanceled: clearTimer.restart()
-    }    Timer { id: clearTimer; interval: 700; onTriggered: root.dragBand = -1 }
+    }
+    Timer { id: clearTimer; interval: 700; onTriggered: root.dragBand = -1 }
 }
