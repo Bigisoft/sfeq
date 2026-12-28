@@ -374,7 +374,8 @@ func TestAutoLevel(t *testing.T) {
 		{"it failed", "sbc", btDevice{Codec: high, Proven: []string{high}, Failed: []string{high}}, all, ""},
 		{"not offered now", "sbc", btDevice{Codec: high, Proven: []string{high}}, map[string]int{"sbc": 328}, ""},
 		{"Standard was chosen", high, btDevice{Codec: "sbc", Proven: []string{high}}, nil, "sbc"},
-		{"at a level that failed", highest, btDevice{Failed: []string{highest}, Proven: []string{high}}, all, "sbc"},
+		{"at a level that failed, never chosen", highest, btDevice{Failed: []string{highest}, Proven: []string{high}}, all, ""},
+		{"at the chosen one that failed", highest, btDevice{Failed: []string{highest}, Proven: []string{high}, ChoiceFailed: true}, all, "sbc"},
 	} {
 		if got := autoLevel(c.have, c.rec, c.rates); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
@@ -440,6 +441,65 @@ func TestTheQualityIsLimited(t *testing.T) {
 	w.quiet(time.Hour)
 	if w.sent != 0 {
 		t.Error("the old wish must not come back")
+	}
+}
+
+// Whoever never chose a level for a device has one that is never switched,
+// whatever it plays at and whatever was found out about it.
+func TestADeviceWithoutAChoiceIsNeverSwitched(t *testing.T) {
+	high, highest := "sbc_xq_453", "sbc_xq_552"
+	for name, c := range map[string]struct {
+		have string
+		rec  btDevice
+	}{
+		"new":                    {"sbc", btDevice{}},
+		"new, at a higher level": {high, btDevice{}},
+		"a level has passed":     {"sbc", btDevice{Proven: []string{high, highest}}},
+		"at one that failed":     {highest, btDevice{Failed: []string{highest}, Proven: []string{high}, Forget: true}},
+		"all failed":             {high, btDevice{Failed: []string{high, highest}, Forget: true}},
+	} {
+		w := newPauseWorld(t)
+		wantLevel(pauseAddr, "")
+		c.rec.Told = true
+		saveBtDevice(pauseAddr, func(d *btDevice) { *d = c.rec })
+		w.Lock()
+		w.have = c.have
+		w.Unlock()
+		// it fails while it plays, without a choice
+		if c.have != "sbc" {
+			failLevel(pauseAddr, c.have)
+		}
+		w.pause()
+		liveBluez.connected(pauseAddr, true, time.Now().Add(-time.Hour))
+		for range 3 {
+			w.quiet(time.Hour)
+		}
+		if st := currentBtDevice(); w.sent != 0 || levelWaits.Load() || st == nil || st.auto != "" {
+			t.Errorf("%s: switched %d times, %+v", name, w.sent, st)
+		}
+	}
+}
+
+// The user chose a level that then failed: the device leaves it when it comes
+// back at it. Taking the choice back ends that.
+func TestAFailedChoiceIsLeft(t *testing.T) {
+	for _, back := range []bool{false, true} {
+		w := newPauseWorld(t)
+		if failLevel(pauseAddr, "sbc_xq_453"); btDeviceRecord(pauseAddr).Codec != "" {
+			t.Fatal("still chosen")
+		}
+		if back {
+			_ = (api{}).SetBtDeviceCodec(pauseAddr, "")
+		}
+		wantLevel(pauseAddr, "")
+		w.Lock()
+		w.have = "sbc_xq_453"
+		w.Unlock()
+		w.pause()
+		liveBluez.connected(pauseAddr, true, time.Now().Add(-time.Hour))
+		if w.quiet(time.Hour); back && w.sent != 0 || !back && !slices.Equal(w.switches, []string{"sbc"}) {
+			t.Errorf("taken back %v: %v", back, w.switches)
+		}
 	}
 }
 
@@ -853,9 +913,9 @@ func TestNothingIsSentAfterAFailure(t *testing.T) {
 	for _, since := range []string{"nothing", "the sound service", "this one"} {
 		w := newPauseWorld(t)
 		wantLevel(pauseAddr, "")
-		saveBtDevice(pauseAddr, func(d *btDevice) { *d = btDevice{Told: true} })
+		saveBtDevice(pauseAddr, func(d *btDevice) { *d = btDevice{Codec: "sbc_xq_453", Told: true} })
 		w.Lock()
-		w.have = "sbc_xq_453" // it connected by itself like that
+		w.have = "sbc_xq_453" // the choice, tried out at every connection
 		w.Unlock()
 		liveBluez.connected(pauseAddr, true, time.Now().Add(-time.Hour))
 		w.quiet(time.Second)

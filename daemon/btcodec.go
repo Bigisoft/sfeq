@@ -176,8 +176,11 @@ func (b *btDeviceState) show(choice, waits string) {
 
 // btDevice is what the service keeps per Bluetooth device, by address.
 type btDevice struct {
-	Name   string   `json:"name,omitempty"`
-	Codec  string   `json:"codec,omitempty"`  // the user's choice, "" for none
+	Name  string `json:"name,omitempty"`
+	Codec string `json:"codec,omitempty"` // the user's choice, "" for none
+	// the last level the user chose failed on it, so there is no choice now
+	ChoiceFailed bool `json:"choiceFailed,omitempty"`
+
 	Told   bool     `json:"told,omitempty"`   // the SBC XQ notification was shown
 	Failed []string `json:"failed,omitempty"` // levels that did not work, until chosen again
 	Proven []string `json:"proven,omitempty"` // levels that passed the trial
@@ -335,10 +338,11 @@ func lookAgain(d time.Duration) {
 }
 
 // autoLevel: where a device goes without a tap, "" nowhere: to the chosen level
-// that has worked on it, or to Standard from one that failed on it.
+// that has worked on it, or to Standard from a failed one the user's choice led
+// to. A device the user never chose a level for is never switched.
 func autoLevel(have string, rec btDevice, rates map[string]int) string {
 	to := rec.Codec
-	if to == "" && slices.Contains(rec.Failed, have) {
+	if to == "" && rec.ChoiceFailed && slices.Contains(rec.Failed, have) {
 		to = "sbc"
 	}
 	if to == have || to != "sbc" && (rates[to] == 0 || needsTrial(rec, to) || slices.Contains(rec.Failed, to)) {
@@ -834,7 +838,7 @@ func (api) SetBtDeviceCodec(addr, codec string) *dbus.Error {
 		return dbus.MakeFailedError(errors.New("the Bluetooth quality cannot be chosen in this sound service"))
 	}
 	err := updateBtDevice(a, func(d *btDevice) {
-		d.Codec = codec
+		d.Codec, d.ChoiceFailed = codec, false
 		d.Failed = without(d.Failed, codec)
 		if codec != "" {
 			// BlueZ may remember another level, also when this one plays
