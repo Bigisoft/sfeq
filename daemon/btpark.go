@@ -351,7 +351,7 @@ func liveParkOps() parkOps {
 		// a switch runs with routeMu held
 		displaced: func(id, dev string) { displaced[id] = dev },
 		left: sync.OnceFunc(func() {
-			time.AfterFunc(2*time.Second, func() {
+			after(2*time.Second, func() {
 				routeMu.Lock()
 				defer routeMu.Unlock()
 				clearStandin(lookingParkOps(), false)

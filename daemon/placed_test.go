@@ -105,6 +105,7 @@ func (p *phoneSound) use(t *testing.T) {
 	was := cur.Enabled
 	mu.Unlock()
 	t.Cleanup(func() {
+		endBeside()
 		fakePactl.Store(nil)
 		askRouteSoon = oldAsk
 		setMaster(oldMaster)
@@ -424,6 +425,38 @@ func TestWatchdogWithTheEqualizerOff(t *testing.T) {
 		} else {
 			p.want(t, "nothing plays there by the policy")
 		}
+	}
+}
+
+// What a test started beside ends with it. It would ask pactl itself in the next
+// one, and who looks there meanwhile gets no answer.
+func TestNothingRunsOnAfterATest(t *testing.T) {
+	was := execPactl
+	defer func() { execPactl = was }()
+	var asked atomic.Int64
+	execPactl = func(time.Duration, ...string) (string, error) {
+		asked.Add(1)
+		return "", errors.New("no sound service")
+	}
+	t.Run("stalled", func(t *testing.T) {
+		p := atStart(true)
+		p.inputs = strings.Replace(p.inputs, "Corked: no", "Corked: yes", 1) + streamText(10, 3, "", "song", "player")
+		p.use(t)
+		var later atomic.Int64
+		start := time.Now()
+		looks.reset(func() time.Time { return start.Add(time.Duration(later.Load())) })
+		outMu.Lock() // the look at the output is not done when the test is
+		t.Cleanup(func() { time.AfterFunc(50*time.Millisecond, outMu.Unlock) })
+		watchdog()
+		later.Store(int64(stallConfirm + time.Second))
+		watchdog()
+		p.want(t, "seen twice", "10>sink.out")
+	})
+	time.Sleep(100 * time.Millisecond)
+	outMu.Lock()
+	defer outMu.Unlock()
+	if n := asked.Load(); n != 0 {
+		t.Errorf("pactl was asked %d times", n)
 	}
 }
 

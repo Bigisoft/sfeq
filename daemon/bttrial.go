@@ -431,11 +431,11 @@ func levelFailed(card, key, name, level, run, why string) {
 	if !failLevel(key, level) {
 		return
 	}
-	go func() {
+	beside(func() {
 		if err := notifyFailed(name, level); err != nil {
 			log.Printf("bluetooth music: notification: %v", err)
 		}
-	}()
+	})
 }
 
 // flowingTrials takes that look without asking for the outputs and streams,
@@ -502,7 +502,7 @@ func trialJudged(card string, t *btTrial) {
 		return
 	}
 	passLevel(t.key, t.level)
-	go checkBtCodec() // for the app
+	beside(checkBtCodec) // for the app
 	log.Printf("bluetooth music: %s plays well at %s (%d kbit/s sent) and answered a pause", card, t.level, t.lastKbps)
 }
 
@@ -557,7 +557,7 @@ func checkBtTrials(woke bool) {
 			trialJudged(card, t)
 		case trialFailed:
 			levelFailed(card, t.key, t.name, t.level, t.run, fmt.Sprintf("%s (sound for %d s, last rate %d kbit/s)", t.why, int(t.flowed.Seconds()), t.lastKbps))
-			go checkBtCodec()
+			beside(checkBtCodec)
 		case trialEnded:
 			endTrial(card)
 			setTrial(t.key, "")

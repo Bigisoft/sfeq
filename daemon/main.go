@@ -311,12 +311,12 @@ func (api) Set(js string) *dbus.Error {
 		go applyHDFlag()
 	}
 	if micChanged {
-		go checkAppMic()
+		beside(checkAppMic)
 	}
 	if err := storeSounds(); err != nil {
 		return err
 	}
-	go route() // on: routes the streams; off: moves them back to the output
+	beside(route) // on: routes the streams; off: moves them back to the output
 	return nil
 }
 
@@ -561,7 +561,7 @@ func route() {
 	if loaded {
 		// after the streams moved: until then an older equalizer that shares
 		// the phone's file may still play
-		defer func() { go checkOutput() }()
+		defer beside(checkOutput)
 		if sk, ins, ok = soundState(); !ok {
 			return
 		}
@@ -669,7 +669,7 @@ func channelStarts(sink string) bool {
 	if channelTimer != nil {
 		channelTimer.Stop()
 	}
-	channelTimer = time.AfterFunc(btPending, route)
+	channelTimer = after(btPending, route)
 	return true
 }
 
@@ -698,7 +698,7 @@ func (f btFail) again(now time.Time) btFail {
 	if f.n++; f.n <= len(btFailWaits) {
 		wait := btFailWaits[f.n-1]
 		f.next = now.Add(wait)
-		time.AfterFunc(wait+time.Second, route)
+		after(wait+time.Second, route)
 	}
 	return f
 }

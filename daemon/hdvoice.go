@@ -180,7 +180,7 @@ func checkHDVoice() {
 	case hd.retries < 20:
 		// not known yet: leave the chip as it is and ask again soon
 		hd.retries++
-		time.AfterFunc(250*time.Millisecond, checkHDVoice)
+		after(250*time.Millisecond, checkHDVoice)
 	default:
 		log.Printf("hd voice: no codec answer for %s", card)
 	}
@@ -272,7 +272,7 @@ func applyHDFlag() {
 	}
 	hd.Unlock()
 	if inCall {
-		time.AfterFunc(10*time.Second, applyHDFlag) // probe after the call
+		after(10*time.Second, applyHDFlag) // probe after the call
 		return
 	}
 	hdRefused.Store(err != nil)

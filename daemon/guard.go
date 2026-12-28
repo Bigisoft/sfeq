@@ -318,7 +318,7 @@ var limitedChanged = func(on bool) {
 		callEnded() // nobody can tell when it ends
 	}
 	sweepAgain.Store(true)
-	go checkBtCodec()
+	beside(checkBtCodec)
 }
 
 func liveGuardOps() guardOps {

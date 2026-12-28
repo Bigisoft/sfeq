@@ -22,6 +22,7 @@ func useTempSettings(t *testing.T, s settings) {
 	migrateSounds(&cur)
 	mu.Unlock()
 	t.Cleanup(func() {
+		endBeside()
 		settingsPath, bandsPath = oldS, oldB
 		mu.Lock()
 		cur, outs = oldCur, oldOuts

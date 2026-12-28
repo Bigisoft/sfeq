@@ -340,7 +340,7 @@ func checkOutput() {
 			if err := writeSpeakerFlag(); err != nil {
 				log.Printf("bands: %v", err)
 			}
-			time.AfterFunc(time.Second, checkOutput)
+			after(time.Second, checkOutput)
 			return
 		}
 		mu.Lock()
@@ -379,7 +379,7 @@ func checkOutput() {
 	o.active = pickActive(o.phone, o.bt, playing, was, shown)
 	setOutputs(o, rewrite)
 	if len(o.bt) > 1 && was != o.active {
-		go checkBtCodec() // the quality shown is the one of the output in use
+		beside(checkBtCodec) // the quality shown is the one of the output in use
 	}
 }
 
@@ -450,7 +450,7 @@ const goneTold = 2 * time.Second
 // tests.
 var tellGone = func(key string, came, now time.Time) {
 	source := bluez
-	time.AfterFunc(goneTold, func() {
+	after(goneTold, func() {
 		info, err := source.lookup(key)
 		t := goneText(now.Sub(came), info, err, liveBluez.dropped(key, came))
 		mu.Lock()

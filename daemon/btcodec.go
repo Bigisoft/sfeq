@@ -323,7 +323,7 @@ func cardAddr(card string) string {
 var checkLater func(time.Duration) *time.Timer
 
 func init() {
-	checkLater = func(d time.Duration) *time.Timer { return time.AfterFunc(d, checkBtCodec) }
+	checkLater = func(d time.Duration) *time.Timer { return after(d, checkBtCodec) }
 }
 
 // lookAgain runs checkBtCodec later, once however often it is asked; btc is
@@ -866,7 +866,7 @@ func (api) SetBtDeviceCodec(addr, codec string) *dbus.Error {
 		}
 	})
 	wantLevel(a, codec)
-	go checkBtCodec()
+	beside(checkBtCodec)
 	if err != nil {
 		return dbus.MakeFailedError(err)
 	}

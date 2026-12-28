@@ -87,7 +87,7 @@ func newFakeSound(t *testing.T) *fakeSound {
 	clear(pausedEq)
 	tracker.reset()
 	t.Cleanup(func() {
-		time.Sleep(20 * time.Millisecond) // what was started beside
+		endBeside()
 		routeMu.Lock()
 		defer routeMu.Unlock()
 		looks.reset(time.Now)
@@ -101,7 +101,7 @@ func newFakeSound(t *testing.T) *fakeSound {
 // usePactl answers pactl in this test.
 func usePactl(t *testing.T, f func(...string) (string, error)) {
 	old := fakePactl.Swap(&f)
-	t.Cleanup(func() { fakePactl.Store(old) })
+	t.Cleanup(func() { endBeside(); fakePactl.Store(old) })
 }
 
 func useFakeSound(t *testing.T) *fakeSound {
