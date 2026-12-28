@@ -8,8 +8,10 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const buds2 = "00:11:22:DD:EE:FF" // invented, like the other one
@@ -346,4 +348,44 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// Why music came back to the speaker: the device went, or only its output.
+func TestWhatBecameOfADevice(t *testing.T) {
+	useTempSettings(t, rock())
+	old := tellGone
+	t.Cleanup(func() { tellGone = old })
+	var told []string
+	tellGone = func(k string, came, now time.Time) {
+		if came.IsZero() || now.Before(came) {
+			t.Errorf("%v, %v", came, now)
+		}
+		told = append(told, k)
+	}
+	both := outputs{phone: outSpeaker, active: soundcore, bt: map[string]int{soundcore: 1, buds2: 2}}
+	setOutputs(both, false)
+	setOutputs(outputs{phone: outWired, active: soundcore, bt: map[string]int{soundcore: 2, buds2: btNoEq}}, false)
+	if told != nil {
+		t.Errorf("both are there: %v", told)
+	}
+	setOutputs(outputs{phone: outSpeaker, active: soundcore, bt: map[string]int{soundcore: 1}}, false)
+	setOutputs(outputs{phone: outSpeaker, active: outSpeaker}, false)
+	if !slices.Equal(told, []string{buds2, soundcore}) {
+		t.Error(told)
+	}
+	for _, c := range []struct {
+		info   btDeviceInfo
+		err    error
+		reason string
+		want   string
+	}{
+		{btDeviceInfo{}, nil, "org.bluez.Reason.Remote", "not connected, music channel none, the connection ended: Remote"},
+		{btDeviceInfo{connected: true}, nil, "", "connected, music channel none"},
+		{btDeviceInfo{connected: true, transport: "idle"}, nil, "", "connected, music channel idle"},
+		{btDeviceInfo{Name: "Test Buds"}, errors.New("BlueZ does not know " + buds2), "", "BlueZ does not say more"},
+	} {
+		if got := goneText(1400*time.Millisecond, c.info, c.err, c.reason); got != "the output of a Bluetooth device is gone after 1s; "+c.want {
+			t.Error(got)
+		}
+	}
 }

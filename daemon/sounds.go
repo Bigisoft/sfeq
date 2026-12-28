@@ -18,9 +18,11 @@ package main
 // use, so a version before this one finds a file it can work with.
 
 import (
+	"cmp"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"log"
 	"maps"
@@ -406,6 +408,18 @@ func setOutputs(o outputs, rewrite bool) {
 		knowOutput(k)
 	}
 	moved := outs.active != o.active
+	now := time.Now()
+	for k := range outs.bt {
+		if _, ok := o.bt[k]; !ok {
+			tellGone(k, btCame[k], now)
+			delete(btCame, k)
+		}
+	}
+	for k := range o.bt {
+		if _, ok := outs.bt[k]; !ok {
+			btCame[k] = now
+		}
+	}
 	outs = o
 	cur.setSound(cur.Sounds[o.active])
 	mu.Unlock()
@@ -423,6 +437,37 @@ func setOutputs(o outputs, rewrite bool) {
 		log.Printf("output in use: %s", kind)
 	}
 	outputChanged()
+}
+
+// btCame: when the output of a Bluetooth device appeared. mu is held.
+var btCame = map[string]time.Time{}
+
+// goneTold: BlueZ needs a moment to say why a connection ended.
+const goneTold = 2 * time.Second
+
+// tellGone notes in the log what became of a device whose output is gone: did
+// its connection end, and through whom, or only its music channel. Replaced in
+// tests.
+var tellGone = func(key string, came, now time.Time) {
+	source := bluez
+	time.AfterFunc(goneTold, func() {
+		info, err := source.lookup(key)
+		log.Print(goneText(now.Sub(came), info, err, liveBluez.dropped(key, came)))
+	})
+}
+
+// goneText has no address or name of the device.
+func goneText(there time.Duration, info btDeviceInfo, err error, reason string) string {
+	t := fmt.Sprintf("the output of a Bluetooth device is gone after %v; ", there.Round(time.Second))
+	if err != nil {
+		return t + "BlueZ does not say more"
+	}
+	t += map[bool]string{true: "connected", false: "not connected"}[info.connected]
+	t += ", music channel " + cmp.Or(info.transport, "none")
+	if reason != "" {
+		t += ", the connection ended: " + strings.TrimPrefix(reason, "org.bluez.Reason.")
+	}
+	return t
 }
 
 // knowOutput gives a Bluetooth device that is new the sound in use now. It

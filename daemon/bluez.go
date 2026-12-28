@@ -28,6 +28,7 @@ const (
 
 type btDeviceInfo struct {
 	Name, Alias string
+	connected   bool
 	caps        []sbcInfo // of its SBC endpoints; none: not known
 	conf        sbcInfo   // the transport's configuration, if confOK
 	confOK      bool
@@ -240,6 +241,7 @@ func deviceInfo(objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant, add
 		if d, ok := ifs["org.bluez.Device1"]; ok && strings.EqualFold(variantString(d["Address"]), addr) {
 			dev = p
 			info.Name, info.Alias = variantString(d["Name"]), variantString(d["Alias"])
+			info.connected, _ = d["Connected"].Value().(bool)
 			break
 		}
 	}
