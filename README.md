@@ -123,7 +123,7 @@ The package installs `/usr/bin/sfeq`, `/usr/lib64/ladspa/sfeq-<revision>.so` wit
 
 - **Install:** (re)starts the service. The service loads the equalizer into the running sound service (see above). Installing over an older script install removes its copies in `/usr/local` and its wants link and keeps your settings; the old sink keeps playing until the next start of the sound service, which loads the plugin from the new path.
 - **Update:** restarts the service with the new version, which loads a changed plugin beside the old one.
-- **Uninstall:** stops the service, moves the streams playing through an equalizer to the output it plays on, or to the phone's output when that is gone (`sfeq --release`, from each sink's `device.master_device`) so nothing goes silent, takes the rule for where music starts away and disables the service. The idle sinks stay loaded until the next start of the sound service or until their Bluetooth sink goes away.
+- **Uninstall:** stops the service, moves the streams playing through an equalizer to the output it plays on, or to the phone's output when that is gone (`sfeq --release`, from each sink's `device.master_device`) so nothing goes silent, takes the rule for where music starts away and disables the service. The idle sinks stay loaded until the next start of the sound service or until their Bluetooth sink goes away. The log and what the service noted about the running phone are deleted from every home folder, as its owner and never as root; the settings stay.
 
 To build locally on Linux, install `rpm`, Go and zig, then follow the steps in the workflow file.
 
