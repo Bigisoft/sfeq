@@ -95,6 +95,8 @@ jobs:
             --define "_topdir $PWD/rpmbuild" --define "_sourcedir $PWD/src" \
             --define "ver $VER" --define "pluginrev $PLUGIN_REV" rpm/sfeq.spec
           rpm -qpil --scripts rpmbuild/RPMS/aarch64/*.rpm
+      - name: Test what is left after the package is gone
+        run: sudo bash rpm/test_uninstall.sh "$(ls "$PWD"/rpmbuild/RPMS/aarch64/*.rpm)"
       - name: Checksums
         run: |
           cd rpmbuild/RPMS/aarch64

@@ -218,8 +218,14 @@ fi
 # routing and the link bluez5_discover_custom.pa are package files
 # and are already gone.
 if [ "$1" -eq 0 ]; then
-    rm -f /var/lib/sfeq/route.conf /home/*/.config/sfeq/route-failed /home/*/.config/sfeq/guard.json
-    rm -f /var/lib/sfeq/bluez5-hdvoice.pa /home/*/.config/sfeq/hdvoice /home/*/.cache/sfeq/service.log
+    rm -f /var/lib/sfeq/route.conf /var/lib/sfeq/bluez5-hdvoice.pa
+    # as the user: a folder there may be a link to somewhere else
+    for h in /home/*; do
+        [ -d "$h" ] && [ ! -L "$h" ] || continue
+        u=$(stat -c %%U "$h")
+        case "$u" in ''|root|UNKNOWN) continue ;; esac
+        runuser -u "$u" -- rm -f "$h/.config/sfeq/route-failed" "$h/.config/sfeq/guard.json" "$h/.config/sfeq/hdvoice" "$h/.cache/sfeq/service.log" </dev/null >/dev/null 2>&1 || :
+    done
     echo "$(date +%%s) - /etc/pulse/xpolicy.conf.d/zz-sfeq-voip.conf" >> /run/sfeq/replaced 2>/dev/null || :
 fi
 exit 0
