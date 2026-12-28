@@ -375,7 +375,8 @@ func TestAutoLevel(t *testing.T) {
 		{"not offered now", "sbc", btDevice{Codec: high, Proven: []string{high}}, map[string]int{"sbc": 328}, ""},
 		{"Standard was chosen", high, btDevice{Codec: "sbc", Proven: []string{high}}, nil, "sbc"},
 		{"at a level that failed, never chosen", highest, btDevice{Failed: []string{highest}, Proven: []string{high}}, all, ""},
-		{"at the chosen one that failed", highest, btDevice{Failed: []string{highest}, Proven: []string{high}, ChoiceFailed: true}, all, "sbc"},
+		{"at the chosen one that failed", highest, btDevice{Failed: []string{highest}, Proven: []string{high}, FailedChoice: highest}, all, "sbc"},
+		{"at another one that failed", highest, btDevice{Failed: []string{high, highest}, FailedChoice: high}, all, ""},
 	} {
 		if got := autoLevel(c.have, c.rec, c.rates); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
@@ -477,6 +478,69 @@ func TestADeviceWithoutAChoiceIsNeverSwitched(t *testing.T) {
 		if st := currentBtDevice(); w.sent != 0 || levelWaits.Load() || st == nil || st.auto != "" {
 			t.Errorf("%s: switched %d times, %+v", name, w.sent, st)
 		}
+	}
+}
+
+// An early look may get no answer: the step still comes. One that waits already
+// is not lost by it either.
+func TestAnEarlyLookWithoutAnAnswer(t *testing.T) {
+	for _, waited := range []bool{false, true} {
+		for what, spoil := range map[string]func(*btDeviceInfo) error{
+			"an error":   func(*btDeviceInfo) error { return errors.New("timeout") },
+			"no answers": func(i *btDeviceInfo) error { i.caps = nil; return nil },
+		} {
+			w := newPauseWorld(t)
+			wantLevel(pauseAddr, "")
+			liveBluez.connected(pauseAddr, true, time.Now().Add(-autoCalm/2))
+			w.pause()
+			if waited {
+				w.quiet(time.Hour)
+				w.want("waits", "sbc_xq_453")
+			}
+			good := bluez
+			bluez = spoilt{good, spoil}
+			btc.Lock()
+			btc.again = time.Time{}
+			btc.Unlock()
+			looked := 0
+			checkLater = func(time.Duration) *time.Timer { looked++; return time.NewTimer(time.Hour) }
+			w.quiet(time.Hour)
+			if looked == 0 || w.sent != 0 {
+				t.Errorf("%s, waited %v: looks again %d times, sent %d", what, waited, looked, w.sent)
+			}
+			bluez = good
+			liveBluez.connected(pauseAddr, true, time.Now().Add(-autoCalm))
+			w.quiet(time.Hour)
+			w.want("then", "", "sbc_xq_453")
+		}
+	}
+}
+
+type spoilt struct {
+	bluezSource
+	spoil func(*btDeviceInfo) error
+}
+
+func (s spoilt) lookup(addr string) (btDeviceInfo, error) {
+	i, _ := s.bluezSource.lookup(addr)
+	return i, s.spoil(&i)
+}
+
+// The user taps another level just before a switch without a tap.
+func TestATapRightBeforeTheStep(t *testing.T) {
+	w := newPauseWorld(t)
+	wantLevel(pauseAddr, "")
+	lookup, n := bluez.(stubBluez), 0
+	bluez = stubBluez{func() btDeviceInfo {
+		if n++; n > 1 {
+			saveBtDevice(pauseAddr, func(d *btDevice) { d.Codec = "sbc" })
+		}
+		return lookup.info()
+	}}
+	liveBluez.connected(pauseAddr, true, time.Now().Add(-time.Hour))
+	w.pause()
+	if w.quiet(time.Hour); w.sent != 0 || n < 2 {
+		t.Errorf("sent %d, looked %d times", w.sent, n)
 	}
 }
 

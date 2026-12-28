@@ -584,6 +584,7 @@ def test_what_plays_and_what_was_chosen():
         (dev(choice="sbc_xq_453", reason="reconnected"), "Standard now, High chosen", "Choose High again to use it, or tap Standard to keep it."),
         (dev(**waits), "Standard now, High at the next pause", "Pause the music for about ten seconds."),
         (dev(auto=True, **waits), "Standard now, High in a longer pause", "It comes by itself"),
+        (dev(choice="sbc_xq_453", reason="unknown"), "Standard now, High chosen", "did not say which higher levels"),
         # something else explains the difference: no second name
         (dev(choice="sbc_xq_453", reason="unsupported"), "Standard, 328 kbit/s", "cannot play a higher level"),
         # the longest there is
@@ -622,6 +623,21 @@ def test_what_plays_and_what_was_chosen():
     a.js("choose(0)", box)
     assert a.calls("SetBtDeviceCodec") == [[SPK, "sbc"]]
     a.clean()
+    # one that would come by itself: a tap asks for it now
+    a = App(**dict(BT, btDevice=dev(auto=True, **waits)))
+    open_device(a)
+    a.js("choose(1)", a.with_prop("label", "Bluetooth quality"))
+    assert a.calls("SetBtDeviceCodec") == [[SPK, "sbc_xq_453"]]
+    a.clean()
+    # a newer state is not lost when the question is left
+    a = App(**dict(BT, btDevice=dev(auto=True, **waits)))
+    open_device(a)
+    a.js("choose(2)", a.with_prop("label", "Bluetooth quality"))
+    a.service(btDevice=dev(codecNow="sbc_xq_453", level="sbc_xq_453", choice="sbc_xq_453", kbps=452))
+    a.js("pageStack.currentPage.rejected()")
+    wait(50)
+    assert a.js("btNowText()") == "High, 452 kbit/s", a.js("btNowText()")
+    a.clean()
     # stay at what plays while a level waits
     a = App(**dict(BT, btDevice=dev(**waits)))
     open_device(a)
@@ -655,6 +671,12 @@ def test_unknown_sound_system():
     a = App(limited="phone", limitedNow=True)
     a.tap(a.item("status"))
     assert any("until you restart the phone" in t for t in a.texts())
+    a.clean()
+    a = App(**BT)
+    a.service(limited="phone", limitedNow=True)     # while the app is open
+    assert a.js("limitedNow") is True
+    a.service(limited="", limitedNow=False)
+    assert a.js("limitedNow") is False
     a.clean()
     a = App(limited="nothing")
     assert a.item("statusText").property("text") == "Paused on this phone"

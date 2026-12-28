@@ -288,7 +288,8 @@ func guardNow(want bool) {
 		if guardWaits++; there || !guardAgain.Load() {
 			guardWaits = 0
 		}
-		setLimited(want && !there && (!guardAgain.Load() || guardWaits >= guardGives))
+		// not lifted before the module is there
+		setLimited(want && !there && (limited.Load() || !guardAgain.Load() || guardWaits >= guardGives))
 	}
 }
 

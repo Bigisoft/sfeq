@@ -311,6 +311,7 @@ ApplicationWindow {
             appCall = s.appCall === true
             btDev = s.btDevice || null
             limited = s.limited || ""
+            limitedNow = !!s.limitedNow
             readSilent(s)
             soundAdvice = s.soundAdvice === true
             soundSince = s.soundSince || 0
@@ -482,13 +483,18 @@ ApplicationWindow {
                   : l.state === "maybe" ? " (may not work)" : "")
     }
 
+    // it plays another level than the chosen one, and no other reason says enough
+    function otherChoice() {
+        return (btDev.reason === "reconnected" || btDev.reason === "unknown")
+               && !!btDev.choice && btDev.choice !== btDev.codecNow
+    }
     // what the connected device plays and, if that differs, what was chosen: for
     // the first page and the device's own
     function btNowText() {
         var now = btLevelName(btDev.codecNow), l = btLevel(btDev.codecNow)
         if (btDev.later)
             return now + " now, " + btLevelName(btDev.later) + (btDev.auto ? " in a longer pause" : " at the next pause")
-        if (btDev.reason === "reconnected")
+        if (otherChoice())
             return now + " now, " + btLevelName(btDev.choice) + " chosen"
         return now + (l && l.state === "testing" ? ", being tested" : btDev.kbps > 0 ? ", " + btDev.kbps + " kbit/s" : "")
     }
@@ -498,7 +504,7 @@ ApplicationWindow {
         if (!btDev)
             return ""
         var now = btLevelName(btDev.codecNow), l = btLevel(btDev.codecNow)
-        var t = (btDev.later || btDev.reason === "reconnected" ? "" : "Playing now: ") + btNowText() + "."
+        var t = (btDev.later || otherChoice() ? "" : "Playing now: ") + btNowText() + "."
         if (btDev.auto)
             return t + " It comes by itself, once, when the music pauses for about half a minute."
         if (btDev.later)
@@ -614,7 +620,8 @@ ApplicationWindow {
         if (!btDev)
             return
         var was = btDev, old = was.level
-        if (id === old && !(btDev.choice && btDev.choice !== id && id === btDev.codecNow))
+        // one that comes by itself may be asked for sooner
+        if (id === old && !btDev.auto && !(btDev.choice && btDev.choice !== id && id === btDev.codecNow))
             return
         var addr = btDev.addr, l = btLevel(id), state = l && l.state || ""
         showBtDevLevel(id)
@@ -625,7 +632,7 @@ ApplicationWindow {
         var dialog = pageStack.push(btWarning, { "warn": state, "level": btLevelName(id), "slowRadio": btDev.slowRadio === true,
                                                  "deviceName": btDev.name || "this device" })
         dialog.accepted.connect(function () { app.sendBtDevCodec(addr, id) })
-        dialog.rejected.connect(function () { if (app.btDev && app.btDev.addr === addr) app.btDev = was })
+        dialog.rejected.connect(function () { if (app.btDev && app.btDev.addr === addr) app.btDev = was; app.refreshStatus() })
     }
 
     function sendBtDevCodec(addr, id) {

@@ -452,7 +452,13 @@ var tellGone = func(key string, came, now time.Time) {
 	source := bluez
 	time.AfterFunc(goneTold, func() {
 		info, err := source.lookup(key)
-		log.Print(goneText(now.Sub(came), info, err, liveBluez.dropped(key, came)))
+		t := goneText(now.Sub(came), info, err, liveBluez.dropped(key, came))
+		mu.Lock()
+		if _, back := outs.bt[key]; back {
+			t += ", the output is back" // as after a change of the quality
+		}
+		mu.Unlock()
+		log.Print(t)
 	})
 }
 

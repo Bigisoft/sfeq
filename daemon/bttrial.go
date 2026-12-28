@@ -327,7 +327,7 @@ func failLevel(key, level string) bool {
 		}
 		d.Proven, d.Failed = without(d.Proven, level), with(d.Failed, level)
 		if d.Codec == level {
-			d.Codec, d.ChoiceFailed = "", true
+			d.Codec, d.FailedChoice = "", level
 		}
 	})
 	return isNew

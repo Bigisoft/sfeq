@@ -309,3 +309,15 @@ func TestStrayBtEqualizer(t *testing.T) {
 		t.Errorf("its headphones are not there: %v", got)
 	}
 }
+
+// Before rule 2 the service itself made Standard the choice after a refused
+// switch: that is no choice of the user.
+func TestAnOldRefusalIsNoChoice(t *testing.T) {
+	m, _ := migrateBtDevices(map[string]btDevice{earbuds: {Codec: "sbc", Refused: []string{"sbc_xq_453"}}, soundcore: {Codec: "sbc"}})
+	if d := m[earbuds]; d.Codec != "" || autoLevel("sbc_xq_453", d, nil) != "" {
+		t.Errorf("%+v", d)
+	}
+	if m[soundcore].Codec != "sbc" {
+		t.Error("a real one is kept")
+	}
+}

@@ -178,8 +178,8 @@ func (b *btDeviceState) show(choice, waits string) {
 type btDevice struct {
 	Name  string `json:"name,omitempty"`
 	Codec string `json:"codec,omitempty"` // the user's choice, "" for none
-	// the last level the user chose failed on it, so there is no choice now
-	ChoiceFailed bool `json:"choiceFailed,omitempty"`
+	// the last level the user chose, if it failed: there is no choice now
+	FailedChoice string `json:"failedChoice,omitempty"`
 
 	Told   bool     `json:"told,omitempty"`   // the SBC XQ notification was shown
 	Failed []string `json:"failed,omitempty"` // levels that did not work, until chosen again
@@ -338,17 +338,24 @@ func lookAgain(d time.Duration) {
 }
 
 // autoLevel: where a device goes without a tap, "" nowhere: to the chosen level
-// that has worked on it, or to Standard from a failed one the user's choice led
-// to. A device the user never chose a level for is never switched.
+// that has worked on it, or to Standard from that one if it failed since. A
+// device the user never chose a level for is never switched.
 func autoLevel(have string, rec btDevice, rates map[string]int) string {
 	to := rec.Codec
-	if to == "" && rec.ChoiceFailed && slices.Contains(rec.Failed, have) {
+	if to == "" && rec.FailedChoice == have && slices.Contains(rec.Failed, have) {
 		to = "sbc"
 	}
 	if to == have || to != "sbc" && (rates[to] == 0 || needsTrial(rec, to) || slices.Contains(rec.Failed, to)) {
 		return ""
 	}
 	return to
+}
+
+// tooEarly: the device may have to go to its choice, but no answer tells yet what
+// it can take: then it is asked again, in the first minutes of a connection.
+func tooEarly(addr string, rec btDevice, have string) bool {
+	d, ok := liveBluez.connectedFor(addr, time.Now())
+	return ok && d < 2*autoCalm && mayStep(addr) && rec.Codec != "" && rec.Codec != have
 }
 
 // noStep: nothing is switched without a tap any more until the device connects
@@ -389,7 +396,7 @@ func migrateBtDevices(old map[string]btDevice) (map[string]btDevice, bool) {
 	for k, d := range old {
 		if d.Rule < 2 {
 			d.Proven = nil
-			if len(d.Failed) > 0 {
+			if len(d.Failed)+len(d.Refused) > 0 {
 				d.Forget = true
 				if d.Codec == "sbc" {
 					d.Codec = ""
@@ -553,7 +560,7 @@ func checkBtCodec() {
 		c, err := readBtCard(card)
 		if c.key == "" {
 			unread = true
-			if levelWanted(cardAddr(card.name)) != "" {
+			if a := cardAddr(card.name); levelWanted(a) != "" || tooEarly(a, btDeviceRecord(a), "") {
 				lookAgain(btRetry)
 			}
 			continue // unknown codec or not ready: leave it alone
@@ -600,6 +607,16 @@ func checkBtCodec() {
 		tapped := to != ""
 		if !tapped && mayStep(c.key) {
 			to, calm, pause = autoLevel(c.have, c.rec, c.rates), autoCalm, autoPause
+			if to == "" && c.rec.Codec != "" && c.rec.Codec != c.have && (err != nil || len(c.rates) == 0) {
+				unread = true // one that waited still does
+				if tooEarly(c.key, c.rec, c.have) {
+					lookAgain(btRetry)
+				}
+				if shown && prev != nil && prev.card == card.name {
+					live.auto = prev.auto
+				}
+				continue
+			}
 			if shown {
 				live.auto = to
 			}
@@ -774,6 +791,8 @@ func switchLevel(card string, c btCardState, level string, tapped bool) (tried, 
 			return errPlays
 		} else if !btQualityOn() {
 			return errPlays // limited meanwhile
+		} else if !tapped && (levelWanted(c.key) != "" || btDeviceRecord(c.key).Codec != c.rec.Codec) {
+			return errPlays // the user has chosen meanwhile: that one comes
 		}
 		tried = true
 		// before the switch: it may be the last thing that works
@@ -838,7 +857,7 @@ func (api) SetBtDeviceCodec(addr, codec string) *dbus.Error {
 		return dbus.MakeFailedError(errors.New("the Bluetooth quality cannot be chosen in this sound service"))
 	}
 	err := updateBtDevice(a, func(d *btDevice) {
-		d.Codec, d.ChoiceFailed = codec, false
+		d.Codec, d.FailedChoice = codec, ""
 		d.Failed = without(d.Failed, codec)
 		if codec != "" {
 			// BlueZ may remember another level, also when this one plays
